@@ -1,14 +1,11 @@
 import { createRawTextMapper, type RawTextMapper } from '../../../lib/editor-coords.ts';
-import { isAmbiguousMention, termSegments } from '../../../lib/long-review.ts';
+import { isAmbiguousMention, type TermSegment } from '../../../lib/long-review.ts';
 import type { judgedReport, StructureView } from '../../../lib/structure-layer';
 import {
   scalarOffset,
-  type Draft,
   type Finding,
   type Span,
-  type LongState,
   type Placed,
-  type SessionBasis,
   type Snapshot,
 } from '../../../lib/workbench-model.ts';
 import type { EditorHighlight } from '../editor-surface';
@@ -16,14 +13,10 @@ import type { EditorHighlight } from '../editor-surface';
 export type WorkspaceHighlightInput = {
   source: string;
   target: string;
-  draft: Draft;
-  basis: SessionBasis;
-  reviewFeatures: string[] | null;
   current: boolean;
   judged: ReturnType<typeof judgedReport> | null;
   latest: Snapshot | null;
-  longDocument: boolean;
-  long: LongState;
+  termRows: readonly TermSegment[];
   layer1: StructureView[];
   placed: Placed[];
   activeSemanticId: string | null;
@@ -104,9 +97,8 @@ export function buildWorkspaceHighlights(
 
   if (snap.judged && snap.current && snap.latest && snap.latest.source === snap.source && snap.latest.target === snap.target) {
     for (const f of snap.judged.report.findings) markTerm(f);
-  } else if (snap.longDocument) {
-    const segs = termSegments(snap.long, { draft: snap.draft, basis: snap.basis, features: snap.reviewFeatures });
-    for (const seg of segs) {
+  } else {
+    for (const seg of snap.termRows) {
       if (seg.state !== 'current' && seg.state !== 'saved') continue;
       for (const f of seg.report.findings) {
         if (!isAmbiguousMention(f)) markTerm(f, seg.source_start, seg.target_start);

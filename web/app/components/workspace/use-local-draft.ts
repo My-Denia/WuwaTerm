@@ -6,6 +6,8 @@ import {
   LOCAL_DRAFT_MAX_WAIT_MS,
   clearAllDrafts,
   deleteUnheldDrafts,
+  draftSnippet,
+  draftWriteAction,
   holdDraft,
   isLocalDraftEnabled,
   localDraftSupported,
@@ -28,6 +30,7 @@ export type LocalDraftStatus =
   | 'saved'
   | 'cleared'
   | 'quota'
+  | 'too_large'
   | 'failed'
   | 'not_serializable'
   | 'delete_failed'
@@ -45,6 +48,7 @@ type LocalDraftView = {
 export type LocalDraftControls = LocalDraftView & {
   toggleEnabled: (next: boolean) => void;
   clearStoredDraft: () => void;
+  retrySave: () => void;
   restoreDraft: (summary: LocalDraftSummary) => void;
   deleteRecoverableDraft: (id: string) => void;
   markConfirmedRestore: (record: LocalDraftRecord) => void;
@@ -58,6 +62,7 @@ type UseLocalDraftOptions = {
   holdsWork: boolean;
   saveInput: CanonicalInput | null;
   canonical: string | null;
+  capExceeded: boolean;
   canonicalHash: string | null;
   computeCanonicalAsync: () => Promise<CanonicalResult>;
   saveView: string;
@@ -71,8 +76,9 @@ type DraftRuntime = {
   lastEpoch: number;
   maxWaitTimer: ReturnType<typeof setTimeout> | null;
   seq: number;
+  computation: number;
   enabled: boolean;
-  lastSaved: string | null;
+  attempted: string | null;
   // A clear can precede serialization. Remember that exact edit until its
   // file is available, then compare bytes as usual (including after undo).
   cleared: CanonicalInput | string | null;
@@ -83,7 +89,7 @@ type SetView = Dispatch<SetStateAction<LocalDraftView>>;
 async function releaseDraft(runtime: DraftRuntime): Promise<void> {
   const lock = runtime.lock;
   runtime.lock = null;
-  runtime.lastSaved = null;
+  runtime.attempted = null;
   runtime.seq += 1;
   stopTimers(runtime);
   await (await lock)?.release();
@@ -113,7 +119,7 @@ function takeDraft(runtime: DraftRuntime, source: LocalDraftRecord | string, set
 }
 
 function removeCurrent(runtime: DraftRuntime): Promise<boolean> {
-  runtime.lastSaved = null;
+  runtime.attempted = null;
   runtime.options.onSavedCanonicalChange(null);
   return runtime.lock?.then<boolean>(held => held?.remove() ?? true) ?? Promise.resolve(true);
 }
@@ -148,14 +154,24 @@ async function saveCurrent(
   runtime: DraftRuntime,
   setView: SetView,
 ): Promise<void> {
-  const { quick, holdsWork, saveInput, canonical, canonicalHash, computeCanonicalAsync, saveView } = runtime.options;
-  if (!runtime.enabled || quick || !holdsWork || saveInput === runtime.cleared) return;
+  const { quick, holdsWork, saveInput, computeCanonicalAsync, saveView } = runtime.options;
+  if (!runtime.enabled || quick || !holdsWork || !saveInput || saveInput === runtime.cleared) return;
   stopTimers(runtime);
-  const seq = ++runtime.seq;
-  const computed: CanonicalResult = canonical !== null && canonicalHash !== null
-    ? { canonical, digest: canonicalHash }
-    : await computeCanonicalAsync();
-  if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== seq) {
+  const before = runtime.seq;
+  const computation = ++runtime.computation;
+  const computed = await computeCanonicalAsync();
+  if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== before || runtime.computation !== computation) {
+    return;
+  }
+  const textDigest = computed.digest;
+  if (textDigest !== null && textDigest === runtime.cleared) return;
+  const action = draftWriteAction(computed, runtime.attempted);
+  if (action === 'skip') return;
+  if (action === 'too_large') {
+    runtime.seq += 1;
+    runtime.attempted = textDigest;
+    runtime.options.onSavedCanonicalChange(null);
+    setView(prev => ({ ...prev, status: 'too_large' }));
     return;
   }
   const text = computed.canonical;
@@ -166,20 +182,19 @@ async function saveCurrent(
     }
     return;
   }
-  const textDigest = computed.digest;
-  if (textDigest !== null && (textDigest === runtime.lastSaved || textDigest === runtime.cleared)) return;
 
   // Undo can return to the last confirmed bytes before this write
   // finishes. They are no longer safe to skip or to leave unguarded.
-  runtime.lastSaved = null;
+  const seq = ++runtime.seq;
+  runtime.attempted = textDigest;
   runtime.options.onSavedCanonicalChange(null);
   setView(prev => ({ ...prev, status: 'saving' }));
   const held = await (runtime.lock ?? takeDraft(runtime, text, setView));
   if (!held || runtime.seq !== seq) return;
-  const result = await held.write(text);
+  const { source, target } = saveInput.draft;
+  const result = await held.write(text, draftSnippet(source, target));
   if (runtime.seq !== seq) return;
   if (result.ok) {
-    runtime.lastSaved = textDigest;
     runtime.cleared = null;
     runtime.options.onSavedCanonicalChange(textDigest);
     setView(prev => ({ ...prev, status: 'saved', savedAt: result.savedAt }));
@@ -205,15 +220,16 @@ export function useLocalDraftView() {
 }
 
 export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: ReturnType<typeof useLocalDraftView>): LocalDraftControls {
-  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, canonicalHash, saveView } = options;
+  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, saveView } = options;
   const runtimeRef = useRef<DraftRuntime>({
     options,
     lock: null,
     lastEpoch: documentEpoch,
     maxWaitTimer: null,
     seq: 0,
+    computation: 0,
     enabled: false,
-    lastSaved: null,
+    attempted: null,
     cleared: null,
   });
 
@@ -280,8 +296,8 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
 
     // Rule 1: handle manuscript replacement (or quick-mode edits/emptying) before checking emptiness;
     // the old record stays recoverable, and only the explicit "clear" button deletes it.
-    const otherInQuick = quick && runtime.lastSaved !== null
-      && (!holdsWork || (canonicalHash !== null && canonicalHash !== runtime.lastSaved));
+    const otherInQuick = quick && runtime.attempted !== null
+      && (!holdsWork || (canonicalHash !== null && canonicalHash !== runtime.attempted));
     if (documentEpoch !== runtime.lastEpoch || otherInQuick) {
       runtime.lastEpoch = documentEpoch;
       runtime.cleared = null;
@@ -303,7 +319,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     if (!holdsWork) {
       stopTimers(runtime);
       const seq = ++runtime.seq;
-      if (!runtime.lock) return;
+      if (!runtime.lock && runtime.attempted === null) return;
       runtime.cleared = null;
       void removeCurrent(runtime).then(ok => {
         if (runtime.seq !== seq || !runtime.enabled) return;
@@ -318,7 +334,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     }
 
     if (saveInput === runtime.cleared && canonicalHash !== null) runtime.cleared = canonicalHash;
-    const alreadyHandled = canonicalHash !== null && (canonicalHash === runtime.lastSaved || canonicalHash === runtime.cleared);
+    const alreadyHandled = canonicalHash !== null && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared);
     if (saveInput === runtime.cleared || alreadyHandled) {
       stopTimers(runtime);
       return;
@@ -326,7 +342,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
 
     // The leave guard already waits for idle before preparing this exact
     // file. Persist it now. Only continuous typing needs a separate deadline.
-    if (canonical !== null) {
+    if (canonical !== null || capExceeded) {
       void saveCurrent(runtime, setView);
     } else if (runtime.maxWaitTimer === null) {
       runtime.maxWaitTimer = setTimeout(() => {
@@ -334,7 +350,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
         void saveCurrent(runtime, setView);
       }, LOCAL_DRAFT_MAX_WAIT_MS);
     }
-  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, canonicalHash, saveView]);
+  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, saveView]);
 
   const completeRestore = (record: LocalDraftRecord) => {
     const runtime = runtimeRef.current;
@@ -352,6 +368,13 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     }));
   };
 
+  function retrySave() {
+    const runtime = runtimeRef.current;
+    if (!runtime.enabled || (view.status !== 'quota' && view.status !== 'failed')) return;
+    runtime.attempted = null;
+    void saveCurrent(runtime, setView);
+  }
+
   const status: LocalDraftStatus = view.enabled && !quick && holdsWork && saveView === 'not-serializable'
     ? 'not_serializable'
     : view.status;
@@ -360,6 +383,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     ...view,
     status,
     markConfirmedRestore: completeRestore,
+    retrySave,
     deleteOwnDraft() {
       const runtime = runtimeRef.current;
       if (!runtime.enabled) return;
@@ -462,9 +486,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
           return;
         }
         setView(prev => ({ ...prev, recoverable: prev.recoverable.filter(item => item.id !== id) }));
-        if (retryQuotaSave && runtimeRef.current.enabled) {
-          void saveCurrent(runtimeRef.current, setView);
-        }
+        if (retryQuotaSave) retrySave();
       });
     },
   };

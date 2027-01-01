@@ -45,7 +45,11 @@ function reviewGroups(segments, source, target, direction, unchecked = []) {
     draft.source += '\n\n' + sourceCore;
     return { index, source: [start, start + scalars(sourceCore).length] };
   });
-  return L.groupTermOccurrences(segments, draft, ranges);
+  const groups = L.groupTermOccurrences(segments, draft, ranges);
+  const attention = groups.flatMap(g => g.occurrences).filter(o =>
+    o.attention !== 'ok' && o.attention !== 'settled' && (o.verdict !== 'verified_constraint' || o.choice));
+  assert.equal(L.openTermPlaces(segments), attention.length, 'closed badge agrees with the grouped review');
+  return groups;
 }
 
 const SOURCE = '椿站在声骸旁边。香椿很好吃。椿回头看了看。';

@@ -415,3 +415,39 @@ test('6. default off writes zero storage; when enabled, saved draft excludes per
   expect(stored.drafts[0].text).not.toContain('PRIVATE_TM_NOTE');
   expect(apiRequests.some(url => url.includes('/api/documents') || url.includes('/api/reviews'))).toBe(false);
 });
+
+test('a failed draft write keeps the last copy, guards leaving and waits for explicit retry', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '已保存');
+  await page.getByTestId('local-draft-toggle').check();
+  const saved = page.getByTestId('local-draft-status');
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  const before = await readStorage(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    window.attempts = 0;
+    window.retry = () => { IDBObjectStore.prototype.put = put; };
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name !== 'drafts') return put.apply(this, args);
+      window.attempts++;
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+  });
+  await fillEditor(page, '#review-source', '下一次修订');
+  await expect(page.getByTestId('local-draft-error')).toContainText('浏览器空间已满');
+  expect(await page.evaluate(async () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return event.defaultPrevented;
+  })).toBe(true);
+  expect((await readStorage(page)).drafts).toEqual(before.drafts);
+  expect(await page.evaluate(() => window.attempts)).toBe(1);
+  await page.evaluate(() => window.retry());
+  await page.getByRole('button', { name: '重试暂存' }).click();
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  expect((await readStorage(page)).drafts.map(row => row.snippet)).toEqual(['下一次修订']);
+});

@@ -194,8 +194,10 @@ export type LayerTwoRow = {
   covered: boolean;
 };
 
+type ReviewPair = Pick<PairView, 'pair'>;
+
 /** The layer 2 rows of a session, in text order; the one list the semantic track and the review overview both read. */
-export function layerTwoRows(semantic: SemanticState, views: readonly PairView[], layer1: readonly StructureView[]): LayerTwoRow[] {
+export function layerTwoRows(semantic: SemanticState, views: readonly ReviewPair[], layer1: readonly StructureView[]): LayerTwoRow[] {
   const overlaps = (a: Region, b: Region) => a.start < b.end && b.start < a.end;
   const resultById = new Map<string, SemanticState['results'][number]>();
   for (const r of semantic.results) if (!resultById.has(r.id)) resultById.set(r.id, r);
@@ -215,7 +217,7 @@ export function layerTwoRows(semantic: SemanticState, views: readonly PairView[]
     }
     return lo;
   };
-  const coreIndexOf = (get: (v: PairView) => Region) => {
+  const coreIndexOf = (get: (v: ReviewPair) => Region) => {
     const starts: number[] = [];
     const ends: number[] = [];
     for (const v of views) {
@@ -227,7 +229,7 @@ export function layerTwoRows(semantic: SemanticState, views: readonly PairView[]
   };
   const sourceCoreIndex = coreIndexOf(v => ({ start: v.pair.source.core_start, end: v.pair.source.core_end }));
   const targetCoreIndex = coreIndexOf(v => ({ start: v.pair.target.core_start, end: v.pair.target.core_end }));
-  const containedIn = (side: 'source' | 'target', span: Region): PairView | null => {
+  const containedIn = (side: 'source' | 'target', span: Region): ReviewPair | null => {
     const idx = side === 'source' ? sourceCoreIndex : targetCoreIndex;
     if (!idx.monotone) {
       return views.find(v => {
@@ -242,7 +244,7 @@ export function layerTwoRows(semantic: SemanticState, views: readonly PairView[]
     const c = side === 'source' ? v.pair.source : v.pair.target;
     return c.core_start <= span.start && span.end <= c.core_end ? v : null;
   };
-  const firstOverlappingSource = (region: Region): PairView | null => {
+  const firstOverlappingSource = (region: Region): ReviewPair | null => {
     if (!sourceCoreIndex.monotone) {
       return views.find(v => overlaps(region, { start: v.pair.source.core_start, end: v.pair.source.core_end })) ?? null;
     }
@@ -250,7 +252,7 @@ export function layerTwoRows(semantic: SemanticState, views: readonly PairView[]
     if (at >= views.length) return null;
     return sourceCoreIndex.starts[at] < region.end ? views[at]! : null;
   };
-  const segmentOf = (p: Placed): PairView | null => {
+  const segmentOf = (p: Placed): ReviewPair | null => {
     const span = p.live.source_span ?? p.live.target_span;
     const found = span ? containedIn(p.live.source_span ? 'source' : 'target', span) : null;
     if (found) return found;

@@ -2,14 +2,14 @@
 // Small drafts compute asynchronously on a microtask without spawning a Worker
 // (avoiding unnecessary worker script fetches during lightweight quick-mode work);
 // large or multi-segment manuscripts offload to a dedicated module Worker.
-// Transparently falls back to synchronous canonicalOf() in Node/test/SSR or on
+// Transparently falls back to synchronous canonicalSnapshotOf() in Node/test/SSR or on
 // async Worker error, preserving exact canonical results for in-flight requests.
 // Zero React imports.
 import type { EntityProfile } from './entity-profiles.ts';
 import { translationStateFor } from './draft-ownership.ts';
 import { fileProtection } from './workbench-protection.ts';
 import { canonicalDigestAsync, validManuscriptText } from './manuscript.js';
-import { canonicalOf } from './workbench-store.ts';
+import { canonicalSnapshotOf } from './workbench-store.ts';
 import { startKernelWorker } from './structure-worker-client.ts';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 
@@ -49,6 +49,7 @@ export function needsCanonicalCheck(
 }
 
 export type CanonicalResult = {
+  capExceeded?: true;
   canonical: string | null;
   digest: string | null;
 };
@@ -87,19 +88,18 @@ export function shouldOffloadCanonicalToWorker(
     || input.semantic.results.length > 2;
 }
 
-function runSync(input: CanonicalInput): string | null {
-  return canonicalOf(input.draft, input.choices, input.reports, input.semantic, input.basis, {
+function runSync(input: CanonicalInput) {
+  return canonicalSnapshotOf(input.draft, input.choices, input.reports, input.semantic, input.basis, {
     formatEnvelope: input.formatEnvelope ?? null,
     entityProfiles: input.entityProfiles ?? [],
   });
 }
 
 async function runResultAsync(input: CanonicalInput, includeCanonical: boolean): Promise<CanonicalResult> {
-  const canonical = runSync(input);
-  return {
-    canonical: includeCanonical ? canonical : null,
-    digest: await canonicalDigestAsync(canonical),
-  };
+  const snapshot = runSync(input);
+  const digest = await canonicalDigestAsync(snapshot?.canonical);
+  if (snapshot?.capExceeded) return { canonical: null, digest, capExceeded: true };
+  return { canonical: includeCanonical ? snapshot?.canonical ?? null : null, digest };
 }
 
 export function createCanonicalComputer(options: CanonicalComputerOptions = {}): CanonicalComputer {
@@ -142,7 +142,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
       const instance = options.workerFactory
         ? options.workerFactory()
         : new Worker(new URL('./canonical.worker.ts', import.meta.url), { type: 'module' });
-      instance.addEventListener('message', (event: MessageEvent<{ id: number; canonical: string | null; digest?: string | null }>) => {
+      instance.addEventListener('message', (event: MessageEvent<{ id: number; canonical: string | null; digest?: string | null; capExceeded?: boolean }>) => {
         const entry = pending.get(event.data.id);
         if (!entry) return;
         pending.delete(event.data.id);
@@ -151,6 +151,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
           entry.resolve({
             canonical: entry.includeCanonical ? rawCanonical : null,
             digest: event.data.digest,
+            ...(event.data.capExceeded ? { capExceeded: true } : {}),
           });
         } else {
           void canonicalDigestAsync(rawCanonical).then(digest => {
@@ -212,7 +213,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
     if (inFlightFull && inFlightFull.input === input) {
       return includeCanonical
         ? inFlightFull.promise
-        : inFlightFull.promise.then(result => ({ canonical: null, digest: result.digest }));
+        : inFlightFull.promise.then(result => ({ ...result, canonical: null }));
     }
     if (!includeCanonical && inFlightDigest && inFlightDigest.input === input) {
       return inFlightDigest.promise;
@@ -229,7 +230,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
   return {
     computeResult,
     computeSync(input: CanonicalInput): string | null {
-      return runSync(input);
+      return runSync(input)?.canonical ?? null;
     },
     dispose(): void {
       disposed = true;

@@ -11,7 +11,7 @@ import {
   itemDisplayState, runProgress,
 } from '../../lib/semantic-run.js';
 import {
-  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, resolveReviewWindow, sessionReviewFeatures, splitAmbiguousSegments,
+  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, segmentInputs, restorableHistory, resolveReviewWindow, sessionReviewFeatures, splitAmbiguousSegments,
   summarizeTermCandidates, termGroupCounts, termPlan, termSegments, uncheckedTermSegments,
 } from '../../lib/long-review.ts';
 import { layerTwoCounts, layerTwoRows, structureViews } from '../../lib/structure-layer';
@@ -86,7 +86,7 @@ type Props = {
   onTranslateSegment: (view: PairView) => void;
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;
-  /** What waits in the panel: parts to split by hand, and long-document places still to handle. */
+  /** What waits in the panel: parts to split by hand, and outstanding semantic issues. */
   onAttentionChange: (manualSplits: number, openPlaces: number, manualDetail?: ManualAttentionDetail) => void;
   termbaseEntries: readonly TermbaseEntry[];
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
@@ -249,8 +249,8 @@ export function SemanticWorkbench(props: Props) {
     [deferredDraft, deferredBasis, deferredFeatures],
   );
   const layer1 = useMemo(
-    () => (panelActive && deferredSemantic.placed.length > 0 ? structureViews(deferredDraft, deferredStructure) : EMPTY_STRUCTURE_VIEWS),
-    [panelActive, deferredSemantic.placed.length, deferredDraft, deferredStructure],
+    () => (deferredSemantic.placed.length > 0 ? structureViews(deferredDraft, deferredStructure) : EMPTY_STRUCTURE_VIEWS),
+    [deferredSemantic.placed.length, deferredDraft, deferredStructure],
   );
   const selectedSegment = long ? semantic.long.progress.current : localSegment;
   const selectSegment = useCallback((index: number | null, view?: PairView) => {
@@ -330,12 +330,14 @@ export function SemanticWorkbench(props: Props) {
   // Layer 1 wins an overlap (Core ADR 0022): an unhandled issue that a structure finding of its segment already describes is not
   // raised again. Its decisions and the saved manuscript are untouched; only the list leaves it out, and says how many it left out.
   const placedRows = useMemo(
-    () => (panelActive && deferredSemantic.placed.length > 0 ? layerTwoRows(deferredSemantic, views, layer1) : EMPTY_PLACED_ROWS),
-    [panelActive, deferredSemantic, views, layer1],
+    () => deferredSemantic.placed.length
+      ? layerTwoRows(deferredSemantic, panelActive ? views : segmentInputs(deferredDraft).items, layer1)
+      : EMPTY_PLACED_ROWS,
+    [panelActive, deferredDraft, deferredSemantic, views, layer1],
   );
   const rows = placedRows.filter(r => !r.covered);
   const coveredCount = placedRows.length - rows.length;
-  const { high, medium } = layerTwoCounts(placedRows);
+  const { high, medium, pending } = layerTwoCounts(placedRows);
   const statusMatch = (status: string, filter: typeof statusFilter) => filter === 'all'
     || (filter === 'handled' ? isHandled(status) : filter === 'reconfirm' ? status === 'needs_reconfirmation' || status === 'previously_applied' : !isHandled(status));
   const filtered = rows.filter(r => statusMatch(r.status, statusFilter)
@@ -394,7 +396,7 @@ export function SemanticWorkbench(props: Props) {
     const el = event.target as HTMLElement | null;
     const typing = !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
       || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes((el as HTMLInputElement).type)));
-    if (typing || document.querySelector('dialog[open]') || !rows.length) return;
+    if ((!panelActive && !onReveal) || typing || document.querySelector('dialog[open]') || !rows.length) return;
     const key = event.key.toLowerCase();
     if (key === 'j' || key === 'k') {
       // Leave single letters to the focused control, including custom widgets and editors.
@@ -542,15 +544,15 @@ export function SemanticWorkbench(props: Props) {
   );
   const poolData = pool.kind === 'success' ? pool.data : null;
   const runItemsByIndex = useMemo(() => {
-    if (!run.review) return null;
+    if (!panelActive || !run.review) return null;
     const map = new Map<number, RunItem>();
     for (const item of run.items) {
       const index = resolveReviewWindow(run.review.draft, item.index, deferredDraft);
       if (index !== null) map.set(index, item);
     }
     return map;
-  }, [run, deferredDraft]);
-  const deferredSourceLength = useMemo(() => scalarLength(deferredSource), [deferredSource]);
+  }, [panelActive, run, deferredDraft]);
+  const deferredSourceLength = useMemo(() => panelActive ? scalarLength(deferredSource) : 0, [panelActive, deferredSource]);
   const translateBlankLong = useMemo(
     () => deferredSourceLength > 2000 && !deferredTarget.trim() && !!deferredSource.trim(),
     [deferredSourceLength, deferredSource, deferredTarget],
@@ -608,24 +610,29 @@ export function SemanticWorkbench(props: Props) {
     () => (panelActive && long ? filterTermGroups(termGroups, groupFilter, { segment: selectedSegment, expanded: openGroups }) : EMPTY_FILTERED_GROUPS),
     [panelActive, long, termGroups, groupFilter, selectedSegment, openGroups],
   );
-  const openPlaces = useMemo(() => termGroups.reduce((n, g) => n + g.occurrences.filter(o => o.attention !== 'ok' && o.attention !== 'settled'
-    && (o.verdict !== 'verified_constraint' || o.choice)).length, 0), [termGroups]);
-  const manualSplits = translationUnfinished ? 0 : manualViews.length;
+  // Hidden panels still feed the review button and mismatch notice. Only
+  // the pairing status and reason are needed, without per-segment results.
+  const manualPairs = useMemo(() => {
+    if (translationUnfinished) return [];
+    return panelActive ? manualViews
+      : segmentInputs(deferredDraft).items.filter(item => item.pair.status === 'needs_manual_split');
+  }, [panelActive, manualViews, translationUnfinished, deferredDraft]);
+  const manualSplits = manualPairs.length;
   const manualDetail = useMemo<ManualAttentionDetail>(() => {
     if (manualSplits === 0) return null;
-    const orderCrossedCount = manualViews.filter(v => v.manualReason === 'order_crossed').length;
-    if (orderCrossedCount > 0 && orderCrossedCount === manualViews.length) {
+    const orderCrossedCount = manualPairs.filter(v => v.manualReason === 'order_crossed').length;
+    if (orderCrossedCount > 0 && orderCrossedCount === manualPairs.length) {
       return { kind: 'order', n: orderCrossedCount };
     }
-    if (manualViews.length === 1) {
-      const sh = pairShape(deferredSource, deferredTarget, manualViews[0]!.pair);
+    if (manualPairs.length === 1) {
+      const sh = pairShape(deferredSource, deferredTarget, manualPairs[0]!.pair);
       if (sh.sourceParagraphs !== sh.targetParagraphs) {
         return { kind: 'counts', sp: sh.sourceParagraphs, tp: sh.targetParagraphs };
       }
     }
     return null;
-  }, [manualSplits, manualViews, deferredSource, deferredTarget]);
-  useEffect(() => { if (panelActive && !isDeferred) onAttentionChange(manualSplits, openPlaces, manualDetail); }, [panelActive, isDeferred, manualSplits, openPlaces, manualDetail, onAttentionChange]);
+  }, [manualSplits, manualPairs, deferredSource, deferredTarget]);
+  useEffect(() => { if (!isDeferred) onAttentionChange(manualSplits, pending, manualDetail); }, [isDeferred, manualSplits, pending, manualDetail, onAttentionChange]);
   const places = useMemo(() => {
     const list = filteredGroups.flatMap(g => g.occurrences);
     return termView === 'groups' ? list : list.sort((a, b) => a.docSource.start - b.docSource.start);

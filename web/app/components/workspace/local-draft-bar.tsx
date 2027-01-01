@@ -67,6 +67,7 @@ export function LocalDraftBar({
 
   const errorLines: Partial<Record<LocalDraftStatus, string>> = {
     quota: ld.errorQuota,
+    too_large: ld.errorTooLarge,
     failed: ld.errorFailed,
     not_serializable: ld.errorNotSerializable,
     delete_failed: ld.errorDeleteFailed,
@@ -125,6 +126,9 @@ export function LocalDraftBar({
       {errorLine && (
         <p className="local-draft-error" role="alert" data-testid="local-draft-error">
           {errorLine}
+          {enabled && !quick && (status === 'quota' || status === 'failed') && (
+            <button type="button" className="text-button" onClick={localDraft.retrySave}>{ld.retry}</button>
+          )}
         </p>
       )}
       {recoverable.length > 0 && (

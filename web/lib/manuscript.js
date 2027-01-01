@@ -1048,7 +1048,7 @@ function writeWorkfile(input, limited, fromEditor) {
   }
   if (limited && capExceeded) throw fail('workfile_too_large');
   readWrittenWorkfile({ value, content }, limited);
-  return content;
+  return { canonical: content, capExceeded };
 }
 
 /** @param {ParsedWorkfile} file @param {string} key */
@@ -1116,7 +1116,7 @@ function withFileFeatures(payload) {
 /** Only a live editor or its worker has an already verified kernel snapshot.
  * @param {Record<string, any>} payload @param {{fromEditor?: boolean}} [options] @returns {string} */
 export function serializeWorkfile(payload, { fromEditor = false } = {}) {
-  return writeWorkfile(payload, true, fromEditor);
+  return writeWorkfile(payload, true, fromEditor).canonical;
 }
 
 /**
@@ -1209,7 +1209,13 @@ export function sanitizeDuplicateChoices({ source, direction, choices = [], sema
 /** The string serializeWorkfile writes for a valid manuscript. Save still rejects a string over the size cap;
  *  this returns that string so an imported file can stay the restore baseline.
  * @param {Record<string, any>} payload @param {{fromEditor?: boolean}} [options] @returns {string | null} */
-export function canonicalManuscript(payload, { fromEditor = false } = {}) {
+export function canonicalManuscript(payload, options) {
+  return canonicalSnapshot(payload, options)?.canonical ?? null;
+}
+
+/** Keep the final byte-cap decision alongside the comparison text, after history trimming.
+ * @param {Record<string, any>} payload @param {{fromEditor?: boolean}} [options] */
+export function canonicalSnapshot(payload, { fromEditor = false } = {}) {
   try {
     return writeWorkfile(payload, false, fromEditor);
   } catch { return null; }

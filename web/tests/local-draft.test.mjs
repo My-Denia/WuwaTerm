@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { makeDraftFile } from '../lib/local-draft.ts';
+import { draftSnippet, draftWriteAction, makeDraftFile } from '../lib/local-draft.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 
 test('makeDraftFile restores through importFile, keeps in-manuscript profiles, leaves importedCanonical null, and guards overwrite', async () => {
@@ -31,4 +31,22 @@ test('makeDraftFile restores through importFile, keeps in-manuscript profiles, l
   doc1.dispose();
   doc2.dispose();
   doc3.dispose();
+});
+
+test('over-cap comparisons never admit draft writes and a failed digest waits for retry or edits', () => {
+  const large = { digest: 'oversize', capExceeded: true };
+  assert.equal(draftWriteAction(large, 'saved'), 'too_large');
+  assert.equal(draftWriteAction(large, large.digest), 'skip');
+  const failed = { digest: 'quota' };
+  assert.equal(draftWriteAction(failed, failed.digest), 'skip');
+  assert.equal(draftWriteAction(failed, null), 'write');
+  assert.equal(draftWriteAction({ digest: 'edit' }, failed.digest), 'write');
+});
+
+test('draft previews count Unicode scalars, fold whitespace and stop after the first extra character', () => {
+  assert.equal(draftSnippet(' \r\n', '\t 一  二 '), '一 二');
+  const prefix = '😀'.repeat(48);
+  assert.equal(draftSnippet(prefix + '   ', ''), prefix);
+  assert.equal(draftSnippet(prefix + '一'.repeat(1_000_000), ''), prefix + '…');
+  assert.equal(draftSnippet('a'.repeat(47) + '\r\n b', ''), 'a'.repeat(47) + ' …');
 });

@@ -143,7 +143,9 @@ file to resume. Clearing site data removes the personal reference preference and
 **Auto-save draft in this browser** also stores the preference and manuscript
 drafts in IndexedDB. Drafts are saved after one second idle and every five seconds
 while typing, can be restored after reload and are never uploaded. They exclude
-standalone My terms and Translation memory. Turning off the switch clears all
+standalone My terms and Translation memory. Drafts over the 44 MiB restore
+limit leave the previous copy intact. Failed writes wait for an edit or an
+explicit retry after freeing space. Turning off the switch clears all
 stored drafts immediately. The page can show whether current work still
 matches the latest manuscript download, the file imported in this visit, or a
 browser-local draft, but it cannot confirm that download reached disk. Link

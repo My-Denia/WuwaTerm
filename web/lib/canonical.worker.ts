@@ -4,7 +4,7 @@ import type { CanonicalInput } from './canonical-worker-client.ts';
 import { releaseDocument } from './draft-ownership.ts';
 import { canonicalDigestAsync } from './manuscript.js';
 import { installEditorModule } from './structure-worker-client.ts';
-import { canonicalOf, type WorkfileExtras } from './workbench-store.ts';
+import { canonicalSnapshotOf, type WorkfileExtras } from './workbench-store.ts';
 
 type CanonicalWorkerRequest = CanonicalInput & WorkfileExtras & { id: number; includeCanonical?: boolean };
 
@@ -14,12 +14,14 @@ self.addEventListener('message', async (event: MessageEvent<WebAssembly.Module |
     return;
   }
   const { id, draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = event.data;
-  let canonical;
+  let snapshot;
   try {
-    canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
+    snapshot = canonicalSnapshotOf(draft, choices, reports, semantic, basis, extras);
   } finally {
     releaseDocument(draft);
   }
-  const digest = await canonicalDigestAsync(canonical);
-  self.postMessage({ id, canonical: includeCanonical ? canonical : null, digest });
+  const digest = await canonicalDigestAsync(snapshot?.canonical);
+  // A comparison digest is useful even when the bytes cannot be restored.
+  const canonical = includeCanonical && !snapshot?.capExceeded ? snapshot?.canonical ?? null : null;
+  self.postMessage({ id, canonical, digest, capExceeded: snapshot?.capExceeded });
 });

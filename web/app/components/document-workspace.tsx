@@ -8,7 +8,7 @@ import {
   type OfficialTermIndex,
 } from '../../lib/consistency-lqa';
 import { documentOf, hasDocument } from '../../lib/draft-ownership';
-import { prepareEditorKernel, warmupTextKernel } from '../../lib/structure-worker-client';
+import { createAutoScan, prepareEditorKernel, retainSharedTextKernelClient, warmupTextKernel } from '../../lib/structure-worker-client';
 import { liveReferences, selectionReferences } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
 import {
@@ -21,8 +21,8 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/editor-coords';
-import { isLong, sessionReviewFeatures } from '../../lib/long-review';
-import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
+import { isLong, openTermPlaces, sessionReviewFeatures, termSegments } from '../../lib/long-review';
+import { judgedReport, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_PROMPT_REFERENCES,
@@ -82,13 +82,11 @@ import { directionOf } from '../../lib/direction.js';
 
 const EMPTY_LAYER1: ReturnType<typeof structureViews> = [];
 const EMPTY_CONSISTENCY: ConsistencyScanResult = { issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0 };
-const EMPTY_LAYER2 = { listed: 0, pending: 0, high: 0, medium: 0, low: 0, covered: 0 };
 const EMPTY_FINDINGS: Finding[] = [];
 const EMPTY_RECONCILED: ReturnType<typeof reconcileChoices> = [];
 const EMPTY_READY: Resolution[] = [];
 const EMPTY_PAIR_VIEWS: PairView[] = [];
 const EMPTY_SEGMENT_STATUS_ROWS: SegmentStatusRow[] = [];
-const LARGE_DOC_CHAR_THRESHOLD = 20_000;
 
 const selectWorkspaceCore = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
@@ -197,15 +195,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   const [pendingImport, setPendingImport] = useState<PendingReplacement | null>(null);
   const subtitleQaPreset = effectiveSubtitleQaPreset({ draft, subtitleQaPresetChoice });
-  const [waitTick, setWaitTick] = useState<{ since: number; now: number } | null>(null);
-  useEffect(() => {
-    if (!translating) return;
-    const since = Date.now();
-    const timer = setInterval(() => setWaitTick({ since, now: Date.now() }), 1000);
-    return () => { clearInterval(timer); setWaitTick(null); };
-  }, [translating]);
-  const waitedSeconds = translating && waitTick ? Math.floor((waitTick.now - waitTick.since) / 1000) : 0;
-
   const importDialog = useRef<HTMLDialogElement>(null);
   const keepImportButton = useRef<HTMLButtonElement>(null);
   const [verdictFilter, setVerdictFilter] = useState<(typeof FILTERS)[number]['id']>('actionable');
@@ -290,9 +279,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   // Once mounted a reload can lose work, so a file that fails to load is only reported (lib/load-guard.ts).
   useEffect(() => {
     window.wuwatermStarted = true;
+    const releaseKernel = retainSharedTextKernelClient();
     doc.activate();
     void doc.loadCapabilities();
-    return () => doc.dispose();
+    return () => { doc.dispose(); releaseKernel(); };
   }, [doc]);
   useEffect(() => { doc.setLang(lang); }, [doc, lang]);
   useEffect(() => { if (runtimeCapabilities !== null) doc.setCapabilities(runtimeCapabilities); }, [doc, runtimeCapabilities]);
@@ -419,7 +409,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const lagging = useDeferredValue(deferredInput);
   const deferred = lagging.draft === draft ? lagging : deferredInput;
   const reviewTabActive = !quick && activeTab === 'review';
-  const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
   const effectiveReviewDraft = useMemo<SegmentRowSnapshotStamp>(() => ({
     documentEpoch: deferred.documentEpoch, sourceRevision: deferred.sourceRevision, targetRevision: deferred.targetRevision,
     draft: deferred.draft,
@@ -455,7 +444,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   >(null);
   const [scanRetry, setScanRetry] = useState(0);
   const retryScan = useCallback(() => { setScanRetry(n => n + 1); }, []);
-  const consistencySeqRef = useRef(0);
+  const lastPreset = useRef(subtitleQaPreset);
+  const lastRetry = useRef(scanRetry);
+  const [scheduleSubtitle] = useState(createAutoScan);
+  const [scheduleConsistency] = useState(createAutoScan);
   const hasConsistencyContent = !quick && Boolean(draft.source.trim() && draft.target.trim());
   const shouldScheduleConsistency = reviewTabActive && Boolean(effectiveReviewDraft.draft.source.trim() && effectiveReviewDraft.draft.target.trim());
 
@@ -467,13 +459,11 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   useEffect(() => {
     if (quick || structuredFormat?.kind !== 'srt') return;
-    const abort = new AbortController();
-    void doc.runSubtitleQa({ signal: abort.signal });
-    return () => {
-      abort.abort();
-    };
+    const changedPreset = lastPreset.current !== subtitleQaPreset;
+    lastPreset.current = subtitleQaPreset;
+    return scheduleSubtitle(signal => doc.runSubtitleQa({ signal }), changedPreset ? 0 : undefined);
   }, [
-    quick,
+    scheduleSubtitle, quick,
     doc,
     structuredFormat,
     documentEpoch,
@@ -483,36 +473,29 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   useEffect(() => {
     if (!shouldScheduleConsistency) return;
-    const seq = ++consistencySeqRef.current;
-    const abort = new AbortController();
+    const retry = lastRetry.current !== scanRetry;
+    lastRetry.current = scanRetry;
     const scanKey = {
       ...effectiveReviewDraft,
       scanRetry,
       termbaseEntries: termbase.termbaseEntries,
       officialTerms: knownOfficialTerms,
     };
-    const scan = () => {
+    return scheduleConsistency(async signal => {
       if (doc.getSnapshot().draft !== scanKey.draft) return;
-      void scanConsistencyLqa(scanKey.draft, {
-        termbaseEntries: scanKey.termbaseEntries,
-        officialTerms: scanKey.officialTerms,
-        signal: abort.signal,
-      }).then(result => {
-        if (abort.signal.aborted || consistencySeqRef.current !== seq) return;
-        setConsistencyState({ status: 'ready', ...scanKey, result });
-      }).catch(() => {
-        if (abort.signal.aborted || consistencySeqRef.current !== seq) return;
-        setConsistencyState({ status: 'error', ...scanKey });
-      });
-    };
-    const timer = isLargeDraft ? setTimeout(scan, 150) : undefined;
-    if (!isLargeDraft) scan();
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
+      try {
+        const result = await scanConsistencyLqa(scanKey.draft, {
+          termbaseEntries: scanKey.termbaseEntries,
+          officialTerms: scanKey.officialTerms,
+          signal,
+        });
+        if (!signal.aborted) setConsistencyState({ status: 'ready', ...scanKey, result });
+      } catch {
+        if (!signal.aborted) setConsistencyState({ status: 'error', ...scanKey });
+      }
+    }, retry ? 0 : undefined);
   }, [
-    shouldScheduleConsistency, doc, isLargeDraft,
+    shouldScheduleConsistency, doc, scheduleConsistency,
     scanRetry,
     effectiveReviewDraft,
     termbase.termbaseEntries,
@@ -525,25 +508,24 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     && consistencyState.scanRetry === scanRetry
     && consistencyState.termbaseEntries === termbase.termbaseEntries
     && consistencyState.officialTerms === knownOfficialTerms;
+  if (consistencyState && (!hasConsistencyContent || consistencyState.documentEpoch !== documentEpoch)) {
+    setConsistencyState(null);
+  }
   const consistencyScan = consistencyMatchesLive && consistencyState.status === 'ready'
     ? consistencyState.result
     : EMPTY_CONSISTENCY;
   const consistencyScanError = consistencyMatchesLive && consistencyState.status === 'error';
   const consistencyScanReady = consistencyMatchesLive && consistencyState.status === 'ready';
-  const { layer2, segmentStatusRows } = useMemo(() => {
-    const showRows = !quick && reviewOpen && activeTab === 'review';
-    const showIssues = !quick && deferred.semantic.placed.length > 0;
-    const pairViews = showIssues || (showRows && (deferred.longDocument || deferred.semantic.results.length))
+  const segmentStatusRows = useMemo(() => {
+    if (!reviewOpen || !reviewTabActive) return EMPTY_SEGMENT_STATUS_ROWS;
+    const pairViews = deferred.longDocument || deferred.semantic.results.length || deferred.semantic.placed.length
       ? semanticSegmentViews(deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures).items as PairView[]
       : EMPTY_PAIR_VIEWS;
-    return {
-      layer2: showIssues ? layerTwoCounts(layerTwoRows(deferred.semantic, pairViews, layer1)) : EMPTY_LAYER2,
-      segmentStatusRows: showRows ? buildSegmentStatusRows({
-        draft: effectiveReviewDraft.draft, layer1, consistencyScan, latestReport: deferred.latest,
-        semantic: deferred.semantic, pairViews, tmEntries: tm.tmEntries, pendingSource: doc.pendingTranslateSources(run),
-      }) : EMPTY_SEGMENT_STATUS_ROWS,
-    };
-  }, [quick, reviewOpen, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred, tm.tmEntries, doc, run]);
+    return buildSegmentStatusRows({
+      draft: effectiveReviewDraft.draft, layer1, consistencyScan, latestReport: deferred.latest,
+      semantic: deferred.semantic, pairViews, tmEntries: tm.tmEntries, pendingSource: doc.pendingTranslateSources(run),
+    });
+  }, [reviewOpen, reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred, tm.tmEntries, doc, run]);
   const segmentRowStamp = effectiveReviewDraft;
   const segmentRowsStale = !isSegmentRowSnapshotCurrent(
     { documentEpoch, sourceRevision, targetRevision, draft },
@@ -558,13 +540,13 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   const draftView = useLocalDraftView();
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
-  const { saveInput, canonical, canonicalHash, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const { saveInput, canonical, capExceeded, canonicalHash, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
     localDraftEnabled: draftView[0].enabled,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, quick, documentEpoch, holdsWork, saveInput, canonical, canonicalHash, computeCanonicalAsync, saveView,
+    doc, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localRecord) => setPendingImport({ kind: 'workfile', workfile, localRecord }),
   }, draftView);
@@ -888,23 +870,24 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   }, [activeInspectTrigger, promptRefsOn, draft, direction, documentPromptReference, segmentPromptReferences]);
   const contextOn = !!capabilities?.includes(CAPABILITY_DOCUMENT_TRANSLATION);
 
+  // The closed review badge and editor marks need the same term evidence.
+  const termRows = useMemo(() => !quick && deferred.longDocument && deferred.semantic.long.records.length
+    ? termSegments(deferred.semantic.long, { draft: deferred.draft, basis: deferred.basis, features: deferred.reviewFeatures })
+    : [], [quick, deferred.longDocument, deferred.semantic.long, deferred.draft, deferred.basis, deferred.reviewFeatures]);
+  const termAttention = useMemo(() => openTermPlaces(termRows), [termRows]);
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
     () => buildWorkspaceHighlights({
       source: deferred.draft.source,
       target: deferred.draft.target,
-      draft: deferred.draft,
-      basis: deferred.basis,
-      reviewFeatures: deferred.reviewFeatures,
       current: deferred.reportCurrent,
       judged: deferred.judged,
       latest: deferred.latest,
-      longDocument: deferred.longDocument,
-      long: deferred.semantic.long,
+      termRows,
       layer1,
       placed: deferred.semantic.placed,
       activeSemanticId: deferred.activeSemanticId,
     }, quick, source, target, { rules: sm.layers.rules, categories: sm.categories }),
-    [quick, deferred, layer1, source, target, sm.layers.rules, sm.categories],
+    [quick, deferred, termRows, layer1, source, target, sm.layers.rules, sm.categories],
   );
 
   const subtitleQaView = quick
@@ -922,9 +905,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     + (layer1Summary.findings + layer1Summary.omitted)
     + consistencyScan.issues.length
     + (longDocument ? 0 : findingCounts.actionable)
-    + layer2.pending
     + reconciled.filter(item => item.status === 'pending').length
-    + panelAttention.manualSplits + panelAttention.openPlaces;
+    + panelAttention.manualSplits + panelAttention.openPlaces + termAttention;
   const { setTermbaseOpen } = termbase;
   const { setTmOpen } = tm;
   const selectInspectorTab = useCallback((tab: 'review' | 'terms' | 'memory') => {
@@ -1147,7 +1129,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           sourceLength={sourceLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          waitedSeconds={waitedSeconds} copied={copy?.targetRevision === targetRevision ? copy.result : null} saveStateText={saveStateText}
+          copied={copy?.targetRevision === targetRevision ? copy.result : null} saveStateText={saveStateText}
           localDraft={localDraft.status === 'saved' && holdsWork && !manuscriptSavedLocally
             ? { ...localDraft, status: 'saving' } : localDraft}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}

@@ -135,8 +135,9 @@ function KnowledgePanel({ quick, embedded, tools }: { quick: boolean; embedded?:
   />;
 }
 
-function TermsPanel({ tools, onPreview }: { tools: SharedToolsProps; onPreview?: (entry: TermbaseEntry) => void }) {
+function TermsPanel({ tools, active, onPreview }: { tools: SharedToolsProps; active?: boolean; onPreview?: (entry: TermbaseEntry) => void }) {
   return <MyTerms
+    active={active}
     onPreview={onPreview}
     source={tools.source}
     direction={tools.effectiveTermbaseDirection}
@@ -155,8 +156,9 @@ function TermsPanel({ tools, onPreview }: { tools: SharedToolsProps; onPreview?:
   />;
 }
 
-function MemoryPanel({ tools, showPreview }: { tools: SharedToolsProps; showPreview?: boolean }) {
+function MemoryPanel({ tools, active, showPreview }: { tools: SharedToolsProps; active?: boolean; showPreview?: boolean }) {
   return <MyMemory
+    active={active}
     showPreview={showPreview}
     sourceText={tools.activeTmSegment.sourceText}
     targetText={tools.activeTmSegment.targetText}
@@ -512,7 +514,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
         termbaseEntries={tools.termbaseEntries}
         onPromoteToTermbase={onPromoteToTermbase}
         onActiveSemanticChange={onActiveSemanticChange}
-        active={reviewActive}
+        active={open && reviewActive}
       />
     </div>
     <div
@@ -525,7 +527,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
       {tools.onReturnToSelection && <button className="text-button" type="button" onClick={tools.onReturnToSelection}>{m.consistency.back}</button>}
       <LookupPanel quick={false} embedded tools={tools} />
       <KnowledgePanel quick={false} embedded tools={tools} />
-      <TermsPanel tools={tools} onPreview={entry => openPreview({
+      <TermsPanel tools={tools} active={open && inspectorTab === 'terms'} onPreview={entry => openPreview({
         kind: 'termbase_drift', entryId: entry.id, source: entry.source, rawTarget: entry.target,
         expectedTarget: entry.kind === 'do_not_translate' ? entry.source : entry.target, entryKind: entry.kind,
       })} />
@@ -546,7 +548,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
       hidden={inspectorTab !== 'memory'}
     >
       <ConcordanceSection embedded tools={tools} />
-      <MemoryPanel tools={tools} />
+      <MemoryPanel tools={tools} active={open && inspectorTab === 'memory'} />
     </div>
   </aside>;
 });

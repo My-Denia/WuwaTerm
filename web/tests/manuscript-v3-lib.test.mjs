@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  MAX_SEGMENTS, MAX_SEGMENT_HISTORY, MAX_V3_WORKFILE_BYTES, MAX_WORKFILE_BYTES, WORKFILE_FORMAT_V3, canonicalManuscript, parseWorkfile, serializeWorkfile,
+  MAX_SEGMENTS, MAX_SEGMENT_HISTORY, MAX_V3_WORKFILE_BYTES, MAX_WORKFILE_BYTES, WORKFILE_FORMAT_V3, canonicalManuscript, canonicalSnapshot, parseWorkfile, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 
@@ -151,8 +151,11 @@ test('lib: semantic_history is dropped oldest-first only above 44 MiB, then the 
   const second = snapshot('c'.repeat(8_000_000));
   // 38 + 8 + 8 million bytes is over the cap (46.1 million): the oldest snapshot goes, and 46 million fit. 30 + 8 + 8 fit as they are.
   assert.deepEqual(parseWorkfile(serializeWorkfile(payload(30_000_000, [first, second]))).semantic_history, [first, second]);
-  assert.deepEqual(parseWorkfile(serializeWorkfile(payload(38_000_000, [first, second]))).semantic_history, [second]);
+  const trimmed = canonicalSnapshot(payload(38_000_000, [first, second]));
+  assert.equal(trimmed.capExceeded, false);
+  assert.deepEqual(parseWorkfile(trimmed.canonical).semantic_history, [second]);
   assert.equal(codeOf(() => serializeWorkfile(payload(MAX_V3_WORKFILE_BYTES, [first, second]))), 'workfile_too_large');
   // The draft keeps a canonical string for the restore baseline even when the save would fail.
   assert.equal(typeof canonicalManuscript(payload(MAX_V3_WORKFILE_BYTES, [])), 'string');
+  assert.equal(canonicalSnapshot(payload(MAX_V3_WORKFILE_BYTES, [first])).capExceeded, true);
 });

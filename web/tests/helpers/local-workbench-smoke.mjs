@@ -85,11 +85,26 @@ try {
     }
   });
 
+  await page.clock.install();
   await page.goto(origin + '/?q=Rover');
   const init = page.getByRole('button', { name: '初始化词典' });
   await expect(init).toBeVisible();
   await expect(page.locator('.local-workbench-toggle')).toHaveCount(0);
   assert.ok(calls.every(path => path === '/v1/local/data/status'));
+  const reads = calls.length;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.clock.fastForward(3_600_000);
+  assert.equal(calls.length, reads);
+  await page.evaluate(() => {
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect.poll(() => calls.length).toBe(reads + 1);
   await init.click();
   await expect(page.getByText(/将自动重试/)).toBeVisible();
   // Allow both automatic retries (2s + 5s) and CI scheduling overhead.

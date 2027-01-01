@@ -69,11 +69,12 @@ export function useCanonicalAndLeaveGuard(options: {
   );
   const computer = useRef<CanonicalComputer | null>(null);
   const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
-  const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null } | null>(null);
+  const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null; capExceeded?: true } | null>(null);
   const current = result?.input === input;
   const canonical = current && localDraftEnabled ? (result?.value ?? null) : null;
   const digest = current ? result.digest : null;
-  const needsValue = localDraftEnabled && current && canonical === null && digest !== null;
+  const capExceeded = current && result.capExceeded === true;
+  const needsValue = localDraftEnabled && current && !capExceeded && canonical === null && digest !== null;
   const hasCachedValue = result !== null && result.value !== null;
   const saveView = !input ? 'empty' : current
     ? manuscriptSaveView({ holdsWork, canonical: digest, importedCanonical, downloadedCanonical })
@@ -115,7 +116,7 @@ export function useCanonicalAndLeaveGuard(options: {
         return;
       }
       void computer.current!.computeResult(input, { includeCanonical: localDraftEnabled }).then(next => {
-        if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest });
+        if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest, capExceeded: next.capExceeded });
       });
     }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
@@ -123,6 +124,7 @@ export function useCanonicalAndLeaveGuard(options: {
 
   function computeCanonicalAsync(): Promise<CanonicalResult> {
     if (!input) return Promise.resolve({ canonical: null, digest: null });
+    if (capExceeded) return Promise.resolve({ canonical: null, digest, capExceeded: true });
     if (current && (canonical !== null || digest === null)) {
       return Promise.resolve({ canonical, digest });
     }
@@ -132,7 +134,7 @@ export function useCanonicalAndLeaveGuard(options: {
   // Navigation can arrive before the debounced worker. Only an import
   // or a confirmed local save can make it safe to leave without asking.
   const shouldGuard = useEffectEvent(() => {
-    if (hasSidebarUnsaved || checkInFlight) return true;
+    if (hasSidebarUnsaved || checkInFlight || capExceeded) return true;
     if (!input) return false;
     if (importedCanonical === null && localDraftSavedCanonical === null) return true;
     const previousDigest = result ? { input: result.input, value: result.digest } : null;
@@ -193,7 +195,7 @@ export function useCanonicalAndLeaveGuard(options: {
   }
 
   return {
-    saveInput: input, canonical, canonicalHash: digest, computeCanonicalAsync,
+    saveInput: input, canonical, capExceeded, canonicalHash: digest, computeCanonicalAsync,
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };

@@ -235,12 +235,15 @@ export function createStructureKernelClient(options: StructureKernelClientOption
           teardownWorker('timeout');
         }, timeoutMs);
       }
-      signal?.addEventListener('abort', onAbort, { once: true });
+      const request = buildPayload({ id });
+      // Aborting the UI cannot interrupt WASM already running in the Worker.
+      // Keep a scan's slot (and timeout) until the actual reply or teardown.
+      const scan = request.op === 'lqa_scan' || request.op === 'formats_srt_qa' || request.op === 'formats_srt_qa_handle';
+      if (!scan) signal?.addEventListener('abort', onAbort, { once: true });
       pending.set(id, {
-        resolve: resolve as (outcome: TextKernelOutcome<unknown>) => void,
+        resolve: outcome => resolve(signal?.aborted ? { ok: false, reason: 'aborted' } : outcome as TextKernelOutcome<T>),
         cleanup,
       });
-      const request = buildPayload({ id });
       try {
         instance.postMessage(request);
       } catch {
@@ -343,6 +346,45 @@ export function createStructureKernelClient(options: StructureKernelClientOption
 }
 
 // ---- Shared runtime facade (Browser Web Worker + direct Node / no-Worker real WASM) ----
+
+// One queue per automatic check and workspace. Prepare even the snapshot
+// only when ready to send. Manual exports and review plans bypass the queue.
+export function createAutoScan() {
+  let running = false;
+  let pending: (() => void) | null = null;
+  return (run: (signal: AbortSignal) => Promise<unknown>, delay = 200) => {
+    const controller = new AbortController();
+    const start = () => {
+      if (controller.signal.aborted) return;
+      if (running) {
+        pending = start;
+        return;
+      }
+      running = true;
+      const finish = () => {
+        running = false;
+        const next = pending;
+        pending = null;
+        next?.();
+      };
+      void run(controller.signal).then(finish, finish);
+    };
+    const timer = setTimeout(start, delay);
+    return () => {
+      clearTimeout(timer);
+      if (pending === start) pending = null;
+      controller.abort();
+    };
+  };
+}
+
+let sharedConsumers = 0;
+export function retainSharedTextKernelClient() {
+  sharedConsumers++;
+  return () => {
+    if (--sharedConsumers === 0) disposeSharedTextKernelClient();
+  };
+}
 
 let sharedWorkerClient: StructureKernelClient | null = null;
 let sharedClientOverride: StructureKernelClient | null = null;

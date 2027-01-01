@@ -274,8 +274,8 @@ export function openTmStore(filename) {
     return { ...(includeEntries ? { entries } : {}), storageVersion: bumpVersionInternal() };
   }
 
-  function withImmediateTransaction(fn) {
-    sqlite.exec('BEGIN IMMEDIATE');
+  function withTransaction(fn, begin = 'BEGIN IMMEDIATE') {
+    sqlite.exec(begin);
     try {
       const value = fn();
       sqlite.exec('COMMIT');
@@ -289,16 +289,16 @@ export function openTmStore(filename) {
   return {
     path: filename,
     getSnapshot() {
-      const snapshot = withImmediateTransaction(() => ({
+      const snapshot = withTransaction(() => ({
         entries: readEntriesInternal(), storageVersion: readVersionInternal(),
-      }));
+      }), 'BEGIN');
       // Check older stores before the browser uses the entries for lookup.
       serializeTranslationMemory(tmFile(snapshot.entries));
       return snapshot;
     },
     replaceEntries(payload, { expectedVersion = null, forceReplace = false } = {}) {
       const entries = validatedEntries(payload);
-      return withImmediateTransaction(() => {
+      return withTransaction(() => {
         const storageVersion = readVersionInternal();
         const mismatched = expectedVersion === null ? storageVersion !== '0' : expectedVersion !== storageVersion;
         if (mismatched || (!forceReplace && countAndBytesStmt.get().cnt > 0)) {
@@ -315,7 +315,7 @@ export function openTmStore(filename) {
       if (probe.status === 'invalid') return probe;
       const keys = tmKeys(probe.entry.source_text);
       try {
-        return withImmediateTransaction(() => {
+        return withTransaction(() => {
           const row = find(probe.entry, keys);
           const { cnt, raw_bytes } = countAndBytesStmt.get();
           let result = probe;
@@ -342,7 +342,7 @@ export function openTmStore(filename) {
     },
     mergeEntries(payload, { includeEntries = true } = {}) {
       const incoming = validatedEntries(payload);
-      return withImmediateTransaction(() => {
+      return withTransaction(() => {
         if (!incoming.length) return {
           ...(includeEntries ? { entries: readEntriesInternal() } : {}), storageVersion: readVersionInternal(),
         };
@@ -380,7 +380,7 @@ export function openTmStore(filename) {
         throw new Error('tm_invalid_content');
       }
       const includeEntries = options.includeEntries ?? true;
-      return withImmediateTransaction(() => {
+      return withTransaction(() => {
         const result = deleteOneStmt.run(
           identity.direction,
           tmKeys(identity.source_text).source_hash,
@@ -398,7 +398,7 @@ export function openTmStore(filename) {
       });
     },
     clearEntries() {
-      return withImmediateTransaction(() => {
+      return withTransaction(() => {
         const result = deleteAllStmt.run();
         const storageVersion = Number(result?.changes ?? 0) > 0 ? bumpVersionInternal() : readVersionInternal();
         return { entries: [], storageVersion };

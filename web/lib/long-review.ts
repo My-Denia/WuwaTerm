@@ -1421,6 +1421,20 @@ export function termSegments(long: LongState, ctx: Context, views?: readonly { r
   });
 }
 
+/** The review badge counts individual unsettled findings. Grouping, spelling
+ * variants, contexts and unchecked passages cannot change this count. */
+export function openTermPlaces(segments: readonly TermSegment[]): number {
+  let count = 0;
+  for (const { report, choices, state } of segments) {
+    for (const finding of report.findings) {
+      if (isAmbiguousMention(finding)) continue;
+      const choice = choices.find(c => sameSpan(c.source_span, finding.source_span));
+      if (choice ? state !== 'current' || !choice.confirmed : finding.verdict !== 'verified_constraint') count++;
+    }
+  }
+  return count;
+}
+
 /**
  * termSegments split for the term view: `judged` keeps every finding but the ambiguous one-character names (`ambiguous_mention`),
  * which go to `ambiguous` on their own. Those are not evaluated and not a problem until the user resolves them, so they stay out of
