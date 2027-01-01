@@ -545,8 +545,18 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       reset.current = props.resetSignal;
       composingActiveRef.current = false;
       pendingCaretRef.current = null;
+      // Blink's native undo stack retains edited lines after setState.
+      // Removing the editing host releases its entries when changing files.
+      const focused = view.hasFocus;
+      const state = createEditorState.current!();
+      view.dom.remove();
       docTextRef.current = props.value;
-      view.setState(createEditorState.current!());
+      try {
+        view.setState(state);
+      } finally {
+        containerRef.current!.append(view.dom);
+      }
+      if (focused) view.contentDOM.focus({ preventScroll: true });
       suppressScrollBriefly();
       view.scrollDOM.scrollTop = 0;
       return;
