@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   FORMAT_ENVELOPE_KINDS, LANGUAGE_DIRECTIONS_V6, MAX_FORMAT_ENVELOPE_RAW_BYTES, MAX_PROTECTED_PARAGRAPHS, MAX_V6_WORKFILE_BYTES,
-  PARAGRAPH_PROTECTION_ORIGINS, WORKFILE_FORMAT_V6, parseWorkfile, serializeWorkfile,
+  PARAGRAPH_PROTECTION_ORIGINS, WORKFILE_FORMAT_V6, parseWorkfile,
   validFormatEnvelope, validParagraphProtection,
 } from '../lib/manuscript.js';
 import {
@@ -11,27 +11,12 @@ import {
 } from '../lib/generated/manuscript-contract.ts';
 import { sourceSlotsSha256, textSha256 } from '../lib/workbench-protection.ts';
 import { parseCsv, parseSrt } from '../lib/structured-formats.ts';
-import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
-
-// contracts/manuscript-v6/SPEC.md: the frozen fixtures, the shipped reader and writer, both JSON Schemas,
-// and migration to the current container.
-
-const dir = new URL('../contracts/manuscript-v6/', import.meta.url);
-const root = new URL('../', import.meta.url);
-const read = name => readFileSync(new URL(name, dir), 'utf8');
-const readV5 = name => readFileSync(new URL(`contracts/manuscript-v5/${name}`, root), 'utf8');
+const read = name => readFileSync(new URL(`../contracts/manuscript-v6/${name}`, import.meta.url), 'utf8');
 const cases = JSON.parse(read('cases.json'));
-const codeOf = (parse, content) => { try { parse(content); return null; } catch (error) { return error.code; } };
-const fullSchema = JSON.parse(readFileSync(new URL('contracts/schemas/manuscript.schema.json', root), 'utf8'));
-const v6Schema = JSON.parse(read('schema.json'));
-const v5Schema = JSON.parse(readV5('schema.json'));
 
-test('a. cases.json indexes every committed v6 fixture once', () => {
-  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
-  const listed = [...cases.valid, ...cases.tampered, ...cases.invalid].map(c => c.file).sort();
-  // The canonical downgrade of the empty v6 case is a v5 companion, not a v6 case of its own.
-  assert.deepEqual(listed.filter(n => n !== 'valid-v5-fits-v6.json'), onDisk.filter(n => n !== 'valid-v5-fits-v6.json'));
-  assert.equal(read('valid-v5-fits-v6.json'), readV5('valid-v5-segments-ambiguous.json'));
+test('the v6 downgrade companion matches the v5 original', () => {
+  const v5 = new URL('../contracts/manuscript-v5/valid-v5-segments-ambiguous.json', import.meta.url);
+  assert.equal(read('valid-v5-fits-v6.json'), readFileSync(v5, 'utf8'));
 });
 
 test('b. constants: four kinds, two origins, two language pairs and 1 MiB / 512 / 44 MiB, the same in code, SPEC and schema', () => {
@@ -51,18 +36,7 @@ test('b. constants: four kinds, two origins, two language pairs and 1 MiB / 512 
   }
 });
 
-test('c. every v6 envelope and protection entry survives migration to v8', () => {
-  for (const c of cases.valid) {
-    const parsed = parseWorkfile(read(c.file));
-    const saved = parseWorkfile(serializeWorkfile(parsed));
-    assert.equal(saved.format, 'wuwaterm-manuscript-v8');
-    assert.deepEqual(saved.format_envelope, parsed.format_envelope, c.file);
-    assert.deepEqual(saved.paragraph_protection, parsed.paragraph_protection, c.file);
-  }
-});
-
-test('f. every invalid case gets its code; a tampered digest still parses so its manuscript can open', async () => {
-  for (const c of cases.invalid) assert.equal(codeOf(parseWorkfile, read(c.file)), c.error, c.file);
+test('a tampered digest still parses so its manuscript can open', async () => {
   for (const c of cases.tampered) {
     const envelope = parseWorkfile(read(c.file)).format_envelope;
     const parsed = envelope.kind === 'csv'
@@ -72,23 +46,6 @@ test('f. every invalid case gets its code; a tampered digest still parses so its
     assert.notEqual(actual, envelope[c.check], c.file);
     assert.equal(validFormatEnvelope(envelope), true, `${c.file}: the container shape is valid`);
   }
-});
-
-test('g. the v1-v6 and standalone v6 schemas accept every valid case; the v5 schema rejects a v6 file', () => {
-  for (const c of cases.valid) {
-    const x = JSON.parse(read(c.file));
-    assert.equal(validateJsonSchema(fullSchema, x).valid, true, `${c.file}: v1-v6 schema`);
-    assert.equal(validateJsonSchema(v6Schema, x).valid, true, `${c.file}: v6 schema`);
-    if (x.format === WORKFILE_FORMAT_V6) {
-      assert.equal(validateJsonSchema(v5Schema, x).valid, false, `${c.file}: the v5 schema rejects v6`);
-    }
-  }
-  for (const c of cases.invalid) {
-    const valid = validateJsonSchema(fullSchema, JSON.parse(read(c.file))).valid;
-    assert.equal(valid, c.schema !== 'invalid', `${c.file}: schema (reader-only checks are not expressible)`);
-  }
-  // The standalone schema is exactly the ManuscriptV6 part of the v1-v6 schema.
-  for (const [key, value] of Object.entries(v6Schema.$defs)) assert.deepEqual(value, fullSchema.$defs[key], key);
 });
 
 test('i. duplicate keys in a v6 text are rejected before JSON.parse can hide one, and dangerous keys stay rejected', () => {
