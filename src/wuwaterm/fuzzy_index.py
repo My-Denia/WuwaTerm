@@ -172,31 +172,34 @@ class FuzzyIndex:
             exact, abbrev,
         )
 
-    def _pinyin_matches(self, query: str) -> dict[int, tuple[float, str]]:
-        matches: dict[int, tuple[float, str]] = {}
-        if allow_pinyin_abbrev(query):
-            for idx in self._abbrev.get(query, ()):
-                matches[idx] = (92.0, "pinyin-abbrev")
-        if allow_pinyin_partial(query):
-            for spelling, indices in self._exact.items():
-                if spelling.startswith(query):
-                    score = max(80.0, 96.0 - (len(spelling) - len(query)) * 0.5)
-                    for idx in indices:
-                        matches[idx] = (score, "pinyin-prefix")
-                elif query in spelling:
-                    for idx in indices:
-                        matches.setdefault(idx, (86.0, "pinyin-substring"))
-        for idx in self._exact.get(query, ()):
-            matches[idx] = (100.0, "pinyin")
-        return matches
-
     def search(self, query: str, *, limit: int = 5) -> list[LookupCandidate]:
         text = normalize_text(query)
         ascii_query = normalize_ascii(query)
         if not self._entries or not (text or ascii_query):
             return []
 
-        matches = self._pinyin_matches(ascii_query)
+        matches: dict[int, tuple[float, str]] = {}
+
+        # The published Web label contract reads the reason literals at these calls.
+        def record(idx: int, score: float, reason: str) -> None:
+            matches[idx] = (score, reason)
+
+        if allow_pinyin_abbrev(ascii_query):
+            for idx in self._abbrev.get(ascii_query, ()):
+                record(idx, 92.0, "pinyin-abbrev")
+        if allow_pinyin_partial(ascii_query):
+            for spelling, indices in self._exact.items():
+                if spelling.startswith(ascii_query):
+                    score = max(80.0, 96.0 - (len(spelling) - len(ascii_query)) * 0.5)
+                    for idx in indices:
+                        record(idx, score, "pinyin-prefix")
+                elif ascii_query in spelling:
+                    for idx in indices:
+                        if idx not in matches:
+                            record(idx, 86.0, "pinyin-substring")
+        for idx in self._exact.get(ascii_query, ()):
+            record(idx, 100.0, "pinyin")
+
         # Skip only disjoint alphabets. Punctuation and non-CJK Unicode can
         # also match, and a mixed query needs both complete sets of surfaces.
         zh = self._zh_with_ascii if text.isascii() else self._zh
@@ -217,7 +220,7 @@ class FuzzyIndex:
                 score = max(FUZZY_FLOOR, similarity * weight)
                 prev = matches.get(idx)
                 if prev is None or (prev[1] == "fuzzy" and score > prev[0]):
-                    matches[idx] = (score, "fuzzy")
+                    record(idx, score, "fuzzy")
 
         # A fixed per-language top K would lose tied or duplicate rows before
         # category, source and snapshot order can decide which pair wins.
