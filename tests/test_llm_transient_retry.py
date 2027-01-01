@@ -45,10 +45,10 @@ def _record_sleeps(monkeypatch) -> list[float]:
 
 def _refusal(monkeypatch, response, **options):
     sleeps = _record_sleeps(monkeypatch)
-    send = Mock(side_effect=[response])
+    send = Mock(side_effect=response) if isinstance(response, Exception) else Mock(return_value=response)
     with pytest.raises(lt.LLMTranslationError) as error:
         _post(send, purpose="translation", **options)
-    send.assert_called_once()
+    assert send.call_count == 1
     assert not sleeps
     return error.value.reason
 
