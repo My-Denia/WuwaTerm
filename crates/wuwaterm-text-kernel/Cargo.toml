@@ -18,6 +18,7 @@ structure-check = []
 # compatible with PyO3 (Linux/Windows) and wasm32-unknown-unknown.
 [dependencies]
 aho-corasick = "1.1"
+csv-core = "0.1.13"
 fst = { version = "0.4", default-features = false }
 memchr = "2.7"
 regex = { version = "1.11", default-features = false, features = ["std", "perf"] }

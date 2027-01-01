@@ -654,7 +654,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nTres (TM)');
 
   // Even when a segment's aligned target spans multiple paragraphs (targetSegmentTotal > sourceSegmentTotal),
-  // clear explicit alignment suppresses the false segmentUnalignedHint banner!
+  // clear explicit alignment suppresses the false alignment-hint banner!
   await fillEditor(page, '#review-source', '首段原文。\n\n末段原文。');
   await fillEditor(page, '#review-target', 'One A.\n\nOne B.\n\nTres (TM)');
   await openPairs(page);

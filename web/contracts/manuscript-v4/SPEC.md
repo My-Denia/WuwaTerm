@@ -3,9 +3,7 @@
 Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both parsers and both writers
 implement this file together with [`../manuscript-v3/SPEC.md`](../manuscript-v3/SPEC.md),
 which v4 changes only where this file says so. `cases.json` in this directory is the
-shared fixture index. Regenerate the fixtures with
-`node scripts/build-manuscript-v4-fixtures.mjs --write`; without `--write`, the script
-only checks that the committed bytes are current.
+shared frozen fixture index.
 
 v4 exists because one review can now return, and one person can now decide, more than 32
 things at once. The v1 to v3 formats cap every list of findings, choices and resolutions
@@ -175,8 +173,8 @@ the v4 size.
 and a `note`. A valid case also has `canonical`, and an invalid case also has `error`;
 these have the meaning of v3 "Fixtures".
 
-All text is synthetic or public game terms. The generator computes all hashes, digests and
-candidate ids; none are typed. The valid cases:
+All text is synthetic or public game terms. All hashes, digests and candidate ids in
+these frozen fixtures were computed when generated; none are typed. The valid cases:
 
 - `valid-v4-document-dense.json`: document mode with 40 findings in a history report
   (five of them `not_evaluated`, one per reason code), 40 resolutions and 40 choices. The

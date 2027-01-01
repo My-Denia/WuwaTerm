@@ -91,6 +91,7 @@ const WEB_PREFIX = 'web/';
 const WEB_CI_FILES = new Set([
   '.github/actions/setup-node-env/action.yml',
   '.github/scripts/install-playwright-chromium.sh',
+  '.github/scripts/web-browser-shards.mjs',
   '.github/scripts/web-classify-ci-changes.mjs',
   '.github/workflows/web.yml',
   '.github/workflows/web-dependency-audit.yml',

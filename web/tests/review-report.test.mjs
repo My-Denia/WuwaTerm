@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { limitsMsg } from '../app/limits/messages.ts';
+import { msg } from '../lib/messages.ts';
 import {
   containsForbiddenPassPhrase,
   exportReview,
@@ -127,11 +129,10 @@ test('review UI does not insert manuscripts as HTML', () => {
   const limits = readFileSync(fileURLToPath(new URL('../app/components/limits-body.tsx', import.meta.url)), 'utf8');
   assert.match(limits, /reviewsPerDay/u);
   assert.match(limits, /rowReviewCeiling/u);
-  // The review quota copy contract lives in the zh catalog since the
-  // bilingual refactor.
-  const zhCatalog = readFileSync(fileURLToPath(new URL('../lib/messages.ts', import.meta.url)), 'utf8');
-  assert.match(zhCatalog, /rowReview: '术语检查'/u);
-  assert.match(zhCatalog, /rowReviewCeiling: '\{n\} 次 \/ UTC 日'/u);
+  // The review quota and counter copy contracts live in the route and shared catalogs.
+  const publicLimitsZh = limitsMsg('zh', false);
+  assert.equal(publicLimitsZh.rowReview, '术语检查');
+  assert.equal(publicLimitsZh.rowReviewCeiling, '{n} 次 / UTC 日');
   assert.match(component, /fill\(m\.review\.charCounts/u);
-  assert.match(zhCatalog, /charCounts: '原文 \{s\} 字符 · 译文 \{t\} 字符'/u);
+  assert.equal(msg('zh').review.charCounts, '原文 {s} 字符 · 译文 {t} 字符');
 });

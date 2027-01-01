@@ -3,10 +3,10 @@
 import { normMatch } from './content-intent.ts';
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { offsets, reuse, strip, type HistoryGroup, type Reuse } from './ownership.ts';
-import { textParagraphs } from './segmentation.ts';
+import { WHITESPACE, textSpans } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
 import { spanAt as span } from './editor-coords.ts';
-import type { Draft, PromptReferenceRecord, ScalarOffset, Span } from './workbench-model.ts';
+import { scalarOffset, type Draft, type PromptReferenceRecord, type ScalarOffset, type Span } from './workbench-model.ts';
 
 export type TmSegment = {
   index: number;
@@ -41,8 +41,50 @@ export type TmSegmentAlignmentStatus = {
   status: 'ok' | 'updating' | 'alignment_ambiguous' | 'partly_translated' | 'target_cursor_unaligned';
 };
 
+// Every spec whitespace code point is BMP (<= U+3000), so trimming paragraph
+// bounds returned by the Rust kernel steps one UTF-16 code unit and one scalar.
+const SPEC_WS_TABLE = new Uint8Array(0x3001);
+for (const code of WHITESPACE) SPEC_WS_TABLE[code] = 1;
+const isSpecWs = (code: number): boolean => code <= 0x3000 && SPEC_WS_TABLE[code] === 1;
+
 export function segmentParagraphs(text: string): TmSegment[] {
-  return textParagraphs(text).map((paragraph, index): TmSegment => ({ index, ...paragraph }));
+  if (!text) return [];
+  const ranges = textSpans(text).paragraphs;
+  if (!ranges.length) return [];
+  const at = offsets(text);
+  return ranges.map(([start, end], index): TmSegment => {
+    let u16Start = at.unit(start);
+    const u16End = at.unit(end);
+    let coreStart = start;
+    while (u16Start < u16End && isSpecWs(text.charCodeAt(u16Start))) {
+      u16Start += 1;
+      coreStart += 1;
+    }
+    if (u16Start === u16End) {
+      return {
+        index,
+        start: scalarOffset(start),
+        end: scalarOffset(end),
+        coreStart: scalarOffset(start),
+        coreEnd: scalarOffset(start),
+        text: '',
+      };
+    }
+    let u16CoreEnd = u16End;
+    let coreEnd = end;
+    while (u16CoreEnd > u16Start && isSpecWs(text.charCodeAt(u16CoreEnd - 1))) {
+      u16CoreEnd -= 1;
+      coreEnd -= 1;
+    }
+    return {
+      index,
+      start: scalarOffset(start),
+      end: scalarOffset(end),
+      coreStart: scalarOffset(coreStart),
+      coreEnd: scalarOffset(coreEnd),
+      text: text.slice(u16Start, u16CoreEnd),
+    };
+  });
 }
 
 export type MemorySlot = {

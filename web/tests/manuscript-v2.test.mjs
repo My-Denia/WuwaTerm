@@ -4,7 +4,6 @@ import test from 'node:test';
 import { WORKFILE_FORMAT_V2, parseWorkfile, semanticPartsOf, serializeWorkfile } from '../lib/manuscript.js';
 import { buildSemanticTexts, makeSemanticDecision, reconcileSemanticDecisions, toDocumentIssue } from '../lib/semantic-decisions.js';
 import { revisionOf } from '../lib/review-report.js';
-import { buildFixtures } from '../scripts/build-manuscript-v2-fixtures.mjs';
 
 const dir = new URL('../contracts/manuscript-v2/', import.meta.url);
 const read = name => readFileSync(new URL(name, dir), 'utf8');
@@ -34,12 +33,6 @@ test('every invalid fixture is rejected with its code', () => {
   assert.equal(cases.invalid.length, 6);
   for (const c of cases.invalid) assert.throws(() => parseWorkfile(read(c.file)), { code: c.error }, c.file);
   assert.throws(() => parseWorkfile(JSON.stringify({ ...valid, extra: 1 })), { code: 'workfile_unsupported_format' });
-});
-
-test('the fixture generator output equals the committed bytes', async () => {
-  const files = await buildFixtures();
-  assert.ok(files.size >= 8);
-  for (const [name, content] of files) assert.equal(read(name), content, name);
 });
 
 test('history above the old 1 MiB cap survives alongside decisions', () => {

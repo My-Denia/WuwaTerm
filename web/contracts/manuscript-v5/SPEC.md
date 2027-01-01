@@ -4,9 +4,7 @@ Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both parsers and both wr
 implement this file. It changes [`../manuscript-v4/SPEC.md`](../manuscript-v4/SPEC.md)
 only where this file says so, and v4 in turn changes
 [`../manuscript-v3/SPEC.md`](../manuscript-v3/SPEC.md). `cases.json` in this directory is
-the shared fixture index. Regenerate the fixtures with
-`node scripts/build-manuscript-v5-fixtures.mjs --write`; without `--write`, the script
-only checks that the committed bytes are current. `schema.json` is the Draft 2020-12
+the shared frozen fixture index. `schema.json` is the Draft 2020-12
 schema of a v5 file alone. `npm run generate:contracts` cuts it from
 `contracts/schemas/manuscript.schema.json` together with the TypeScript and Python
 types, and `npm run check:contracts` fails when any of them drifts.
@@ -213,8 +211,8 @@ code.
 
 `cases.json` lists every case with `file`, an optional `pad_to_bytes` and a `note`;
 a valid case also has `canonical`, an invalid case `error`. All text is
-synthetic or public game terms; the generator computes every hash, digest and candidate
-id.
+synthetic or public game terms; every hash, digest and candidate id in these frozen
+fixtures was computed when generated.
 
 - `valid-v5-document-ambiguous.json`: Core's enumeration case in document mode, two
   judged names and one `ambiguous_mention` finding, with an adopted candidate that waits

@@ -164,6 +164,7 @@ def test_web_documentation_skips_the_web_contract():
 
 
 def test_web_ci_files_select_no_core_job():
+    assert ".github/scripts/web-browser-shards.mjs" in routing.WEB_ROOT_FILES
     for path in sorted(routing.WEB_ROOT_FILES):
         result = routing.route([path])
         assert result["mode"] == "none", path

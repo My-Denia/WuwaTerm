@@ -10,7 +10,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { semanticSegmentViews } from '../lib/semantic-state.js';
 import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { documentRoute, refusal } from './helpers/document-fake.mjs';
-import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
 // contracts/manuscript-v8/SPEC.md: the shared fixtures, the shipped reader and writer, both JSON Schemas, and what a

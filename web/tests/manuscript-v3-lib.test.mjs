@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   MAX_SEGMENTS, MAX_SEGMENT_HISTORY, MAX_V3_WORKFILE_BYTES, MAX_WORKFILE_BYTES, WORKFILE_FORMAT_V3, canonicalManuscript, canonicalSnapshot, parseWorkfile, serializeWorkfile,
 } from '../lib/manuscript.js';
-import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
 
 // The real lib/manuscript.js against the shared fixtures. tests/manuscript-v3.test.mjs checks the fixtures with a reference reader and
 // writer; this file checks that the shipped reader and writer agree with the contract.

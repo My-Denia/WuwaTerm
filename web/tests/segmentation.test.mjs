@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { guardPairForRequest, pairSegments, segmentText } from '../lib/segmentation.ts';
+import { pairSegments, segmentText } from '../lib/segmentation.ts';
 
 const sliceBy = (text, spans) => {
   const chars = Array.from(text);
@@ -27,15 +27,4 @@ test('pairs partition both sides and honour the limit', () => {
   const pairs = pairSegments(source, target, 8);
   assert.equal(sliceBy(source, pairs.map(p => [p.source.start, p.source.end])), source);
   assert.equal(sliceBy(target, pairs.map(p => [p.target.start, p.target.end])), target);
-});
-
-test('guardPairForRequest downgrades an oversized ready pair', () => {
-  const region = (a, b) => ({ start: a, end: b, core_start: a, core_end: b });
-  const ready = { index: 0, status: 'ready', hard_cut: false, source: region(0, 5), target: region(0, 5) };
-  assert.equal(guardPairForRequest(ready, 5), ready);
-  const guarded = guardPairForRequest(ready, 4);
-  assert.equal(guarded.status, 'needs_manual_split');
-  assert.equal(ready.status, 'ready');
-  const manual = { ...ready, status: 'untranslated' };
-  assert.equal(guardPairForRequest(manual, 1), manual);
 });

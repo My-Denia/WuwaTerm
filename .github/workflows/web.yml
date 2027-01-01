@@ -220,7 +220,10 @@ jobs:
       - run: node tests/helpers/local-workbench-smoke.mjs
         if: matrix.shard == 2
       - name: Run browser tests (shard ${{ matrix.shard }}/3)
-        run: npx playwright test --shard=${{ matrix.shard }}/3
+        run: |
+          mapfile -t specs < <(node "$GITHUB_WORKSPACE/.github/scripts/web-browser-shards.mjs" ${{ matrix.shard }} 3)
+          test "${#specs[@]}" -gt 0
+          npx playwright test "${specs[@]}"
         env:
           WUWATERM_BROWSER_BUILT: '1'
       # A browser flake that only passes on retry leaves the job green, so the

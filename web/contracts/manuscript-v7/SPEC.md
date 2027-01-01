@@ -4,9 +4,7 @@ Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both parsers and both wr
 implement this file. It changes [`../manuscript-v6/SPEC.md`](../manuscript-v6/SPEC.md)
 only where this file says so, and v6 in turn changes
 [`../manuscript-v5/SPEC.md`](../manuscript-v5/SPEC.md). `cases.json` in this directory is
-the shared fixture index. Regenerate the fixtures with
-`node scripts/build-manuscript-v7-fixtures.mjs --write`; without `--write`, the script
-only checks that the committed bytes are current. `schema.json` is the Draft 2020-12
+the shared frozen fixture index. `schema.json` is the Draft 2020-12
 schema of a v7 file alone. `npm run generate:contracts` cuts it from
 `contracts/schemas/manuscript.schema.json` together with the TypeScript and Python
 types, and `npm run check:contracts` fails when any of them drifts.
