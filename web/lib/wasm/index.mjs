@@ -237,6 +237,15 @@ export class ManuscriptSessionHandle {
   reviewKeys() { return this.request({ op: "review_keys" }); }
   undo() { return this.request({ op: "undo" }); }
   redo() { return this.request({ op: "redo" }); }
+  beginGroup() { return this.request({ op: "begin_group" }); }
+  endGroup() { return this.request({ op: "end_group" }); }
+  stepUnit(side, at, delta) { return this.request({ op: "step_unit", side, at, delta }); }
+  fork() {
+    const handle = this._kernel._exports.wasm_manuscript_session_fork(this._handle);
+    if (!handle) throw new WuwaTermKernelError(this._kernel._readResultString());
+    return new ManuscriptSessionHandle(this._kernel, handle);
+  }
+  redoTo(step_id) { return this.request({ op: "redo_to", step_id }); }
   undoTo(step_id) { return this.request({ op: "undo_to", step_id }); }
   saveStateJson(draft = false) { return this.request({ op: "save", draft }); }
   plan(split = false) { return this.request({ op: "plan", split }); }
@@ -274,18 +283,6 @@ export class WuwaTermTextKernel {
   openManuscriptSession(input) {
     const { handle } = this._openHandle("wasm_manuscript_session_open", { ...input, op: "open" });
     return new ManuscriptSessionHandle(this, handle);
-  }
-
-  /** One immutable bilingual snapshot per history step. The JS owner
-   * keeps it live while the editor, a request or undo still references it. */
-  manuscript(snapshot, action) {
-    if (snapshot && snapshot.kernel !== this) throw new WuwaTermKernelError("Invalid manuscript owner");
-    const [handle, result] = this._callHandle("wasm_manuscript", snapshot?.handle ?? 0, action);
-    if (!handle) return [null, result];
-    this._snapshots ??= new FinalizationRegistry(id => this._exports.wasm_manuscript_release(id));
-    const owned = Object.freeze({ kernel: this, handle });
-    this._snapshots.register(owned, handle);
-    return [owned, result];
   }
 
   _readResultString() {

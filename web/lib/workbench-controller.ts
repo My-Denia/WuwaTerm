@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, protectHistory, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
@@ -123,13 +123,13 @@ import {
   manuscriptBody,
   reviewSelection,
   snapshotMatchesDocument,
+  undoEntry,
   workPresent,
   type CommitInput,
   type CurrentSubtitleQaView,
   type QuickTranslation,
   type SubtitleQaState,
   type TranslationStreamState,
-  type UndoEntry,
   type WorkbenchClock,
   type WorkbenchControllerOptions,
   type WorkbenchFetchCapabilities,
@@ -488,9 +488,8 @@ export class WorkbenchController {
     if (next.draft !== prev.draft || next.semantic.long.records !== prev.semantic.long.records) {
       captureChoiceBases(next.draft, next.semantic.long);
     }
-    if (next.draft !== prev.draft) {
-      if (!sameSession(prev.draft, next.draft)) closeFile(prev.draft, [...next.history, ...this.rt.future]);
-      protectHistory(next.draft, next.history, MAX_UNDO, false);
+    if (next.draft !== prev.draft && !sameSession(prev.draft, next.draft)) {
+      closeFile(prev.draft, [...next.history, ...this.rt.future]);
     }
     this.state = next;
     for (const listener of this.listeners) listener();
@@ -574,6 +573,7 @@ export class WorkbenchController {
     this.rt.tmPrepareAbort = null;
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
+    this.rt.translateRun?.group.end?.();
     if (this.rt.translateRun?.staged) releaseDocument(this.rt.translateRun.staged.draft);
     this.rt.translateRun = null;
   }
@@ -625,51 +625,22 @@ export class WorkbenchController {
     }
   }
 
-  private pushUndo(): { history: UndoEntry[]; serial: number } {
+  private pushUndo(replace = false) {
     this.rt.activeTypingTx = null;
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles } = this.state;
-    return {
-      serial,
-      history: [...history.slice(-(MAX_UNDO - 1)), {
-        draft,
-        choices,
-        imported,
-        semantic,
-        serial,
-        formatEnvelope: formatEnvelope ?? null,
-        entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-      }],
-    };
+    const saved = undoEntry(this.state, serial, replace);
+    return { serial, saved, history: [...this.state.history.slice(-(MAX_UNDO - 1)), saved] };
   }
 
-  private pushDocumentUndo(kind?: DocumentCheckpoint['kind']): { history: UndoEntry[]; checkpoint: DocumentCheckpoint | null } {
-    this.rt.activeTypingTx = null;
-    this.rt.composition = null;
-    this.rt.future = [];
-    const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = this.state;
-    const saved: UndoEntry = {
-      draft,
-      choices,
-      imported,
-      reports,
-      semantic,
-      serial,
-      replacedDocument: true,
-      structuredFormat,
-      formatEnvelope: formatEnvelope ?? null,
-      entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-      importedCanonical,
-      downloadedCanonical,
-    };
-    const nextHistory = [...history.slice(-(MAX_UNDO - 1)), saved];
+  private pushDocumentUndo(kind?: DocumentCheckpoint['kind']) {
+    const { saved, history } = this.pushUndo(true);
+    const { draft, choices, reports, semantic, documentCheckpoint, formatEnvelope, entityProfiles } = this.state;
     const checkpoint = kind && workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles)
       ? { entry: saved, kind, createdAt: this.clock.now() }
       : documentCheckpoint;
-    return { history: nextHistory, checkpoint };
+    return { history, checkpoint };
   }
 
   private applySemantic(update: (state: SemanticState) => SemanticState): void {
@@ -778,7 +749,16 @@ export class WorkbenchController {
 
   private executeRunItem(kind: RunKind, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void> {
     if (kind === 'term') return sendTerm(this.host, item, signal, generation, epoch);
-    if (kind === 'translate') return sendTranslate(this.host, item, signal, generation, epoch);
+    if (kind === 'translate') {
+      const group = this.rt.translateRun?.group;
+      const close = () => group?.end?.();
+      signal.addEventListener('abort', close, { once: true });
+      return sendTranslate(this.host, item, signal, generation, epoch).finally(() => {
+        signal.removeEventListener('abort', close);
+        // A partial response can dispatch its continuation synchronously.
+        if (this.rt.runAbort?.signal === signal) close();
+      });
+    }
     return sendSemantic(this.host, item, signal, generation, epoch);
   }
 

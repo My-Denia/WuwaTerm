@@ -599,8 +599,6 @@ export class FormatsDocumentHandle {
   free(): void;
 }
 
-/** An opaque reference. Keep the reference itself for undo, never serialize it. */
-export interface ManuscriptSnapshot { readonly kernel: WuwaTermTextKernel; readonly handle: number }
 export type ManuscriptSide = "source" | "target";
 export type ManuscriptSpan = [number, number];
 interface SelectionRange { start: number; end: number; text?: string }
@@ -628,6 +626,8 @@ export interface ManuscriptOverview {
 }
 export interface ManuscriptStep {
   step_id: number;
+  stats: ManuscriptStats;
+  info: ManuscriptInfo;
   delta: {
     changed_units: number[];
     unit_count: number;
@@ -670,6 +670,14 @@ export class ManuscriptSessionHandle {
   reviewKeysForRanges(ranges: readonly (readonly [ManuscriptSpan, ManuscriptSpan])[]): (string | null)[];
   undo(): ManuscriptStep;
   redo(): ManuscriptStep;
+  beginGroup(): null;
+  endGroup(): null;
+  stepUnit(side: ManuscriptSide, at: number, delta: number): null | {
+    index: number; count: number; source_start: number; source_end: number;
+    target_start: number | null; target_end: number | null;
+  };
+  fork(): ManuscriptSessionHandle;
+  redoTo(stepId: number): ManuscriptStep;
   undoTo(stepId: number): ManuscriptStep;
   saveStateJson(draft?: boolean): string;
   plan(split?: boolean): object;
@@ -685,8 +693,6 @@ export class WuwaTermTextKernel {
   openManuscriptSession(input: { key: string; source: string; target: string; state?: object;
     units?: object[]; alignments?: object[] | null; confirmed?: ManuscriptSpan[] }): ManuscriptSessionHandle;
   constructor(instance: WebAssembly.Instance);
-  manuscript<Info, Value>(snapshot: ManuscriptSnapshot | null, action: object):
-    [ManuscriptSnapshot | null, [Info | null, Value]];
   version(): KernelVersionInfo;
   tmDispatch(request: { op: string; [field: string]: unknown }):
     | { ok: true; data: unknown }

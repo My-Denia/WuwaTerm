@@ -106,6 +106,13 @@ test('WASM manifest, committed binary, wrapper files, and pinned client metadata
   assert.equal(byName.get('wuwaterm_text_kernel_wasm.wasm').sha256, STRUCTURE_KERNEL_WASM_SHA256);
 });
 
+test('the shipped manuscript ABI only exposes session operations', () => {
+  const wasm = new WebAssembly.Module(readFileSync(WASM_PATH));
+  const exports = new Map(WebAssembly.Module.exports(wasm).map(({ name, kind }) => [name, kind]));
+  for (const op of ['open', 'call', 'free']) assert.equal(exports.get('wasm_manuscript_session_' + op), 'function');
+  for (const name of ['wasm_manuscript', 'wasm_manuscript_release']) assert.equal(exports.has(name), false, name);
+});
+
 test('real WASM kernel 0.4.0 advertises all capabilities and runs structure-check, structured-formats, subtitle-qa, proofsheet-export, rfc4180, consistency-lqa, and anchor-extract', async () => {
   const kernel = await loadLocalTestKernel();
   const ver = kernel.version();

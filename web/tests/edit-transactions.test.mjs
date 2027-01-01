@@ -499,17 +499,20 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
   }
 });
 
-test('52 typed characters use one native step and pending imports release their own session', async () => {
+test('52 typed characters use one native step and pending imports release their own session', async t => {
   const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
   const current = () => documentOf(doc.getSnapshot().draft);
   const handle = current().session;
   const start = handle.saveStateJson(true);
+  const request = t.mock.method(handle, 'request');
   let first;
   for (let i = 0; i < MAX_UNDO + 2; i++) {
     if (i === 1) first = current();
     const base = current().source;
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
+  const operations = request.mock.calls.map(({ arguments: [action] }) => action.op);
+  assert.deepEqual(operations.filter(op => ['edit', 'info', 'unit_stats'].includes(op)), Array(MAX_UNDO + 2).fill('edit'));
   const end = current().session.saveStateJson(true);
   assert.equal(current().step, 1);
   assert.equal(first.step, current().step);
