@@ -14,11 +14,13 @@ fail-wide:
 * a consumer pin selects its own contract plus the product-metadata gate, so a
   pin that drifts from ``contracts/products.json`` or
   ``contracts/ci-source-epochs.json`` is caught on the pull request;
-* a path in the Web workspace (``web/``) selects the Web contract job, except
-  Web documentation and the Web CI files that live at the repository root:
-  the Web workflow covers those itself, so they select no Core job; a push
-  to the default branch keeps the full set unless every changed path is one
-  of those Web paths, because a Core change is what the release receipt
+* a path in the Web workspace (``web/``) selects no Core job because the Web
+  workflow (``.github/workflows/web.yml``) runs Web build, checks, self-host,
+  browser and contract suites itself, except Web documentation (Markdown
+  outside ``web/contracts/``, ``web/LICENSE``, ``web/licenses/``), which keeps
+  Core's cheap docs gate because the Web workflow skips docs-only changes; a
+  push to the default branch keeps the full set unless every changed path is
+  one of those Web paths, because a Core change is what the release receipt
   binds;
 * an empty path list selects every job.
 
@@ -69,6 +71,7 @@ WEB_PREFIX = "web/"
 WEB_ROOT_FILES = frozenset((
     ".github/actions/setup-node-env/action.yml",
     ".github/scripts/install-playwright-chromium.sh",
+    ".github/scripts/web-browser-shards.mjs",
     ".github/scripts/web-classify-ci-changes.mjs",
     ".github/workflows/web.yml",
     ".github/workflows/web-dependency-audit.yml",
@@ -135,19 +138,22 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
         # Selecting no Core job keeps a Web CI edit out of the Core suite.
         return "jobs", frozenset()
     if path.startswith(WEB_PREFIX):
-        # The merged Web workspace. Its own workflow runs the frontend, build
-        # and browser suites; Core still runs the Web contract, because that
-        # is the API surface the workbench consumes. A normal Web change must
-        # never select the Core suite, the lock job or the package build.
+        # The merged Web workspace. Its own workflow (`web.yml`) runs build,
+        # checks, self-host, browser and contract validation (against pinned
+        # Core and Windows). Only Web documentation still needs Core's cheap
+        # docs/hygiene gate; all other Web-only changes select no Core job,
+        # avoiding a redundant native wheel build and double Web contract run.
+        # Any change outside web/ (Core, contracts/, pins) still triggers Core
+        # CI's `web-contract` for both pinned and same-commit Web.
         if path.startswith(WEB_CONTRACT_PREFIX):
-            return "jobs", frozenset(("web",))
+            return "jobs", frozenset()
         if (
             path.endswith(".md")
             or path in WEB_DOCS_FILES
             or path.startswith(WEB_DOCS_PREFIXES)
         ):
             return "docs", frozenset()
-        return "jobs", frozenset(("web",))
+        return "jobs", frozenset()
     if path in CONTRACT_PINS:
         return "jobs", frozenset((CONTRACT_PINS[path], "metadata"))
     if path in CONTRACT_TESTS:

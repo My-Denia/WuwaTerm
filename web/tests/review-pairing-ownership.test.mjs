@@ -12,6 +12,7 @@ import { pairSegments } from '../lib/segmentation.ts';
 import { editorKernel } from '../lib/structure-worker-client.ts';
 import { structurePlan, structureViews } from '../lib/structure-layer.ts';
 import { canonicalOf, createWorkbenchController } from '../lib/workbench-controller.ts';
+import { allowsSingleRequestTranslation } from '../lib/workbench-document-ops.ts';
 import { documentResponse } from './helpers/document-fake.mjs';
 
 const fileFromText = (name, text) => ({
@@ -26,11 +27,13 @@ async function waitDone(doc) {
   }
 }
 
-test('main translation keeps short CSV rows and SRT cues separate for original-format export', async t => {
+test('main translation keeps short CSV rows, SRT cues and single-slot structured files on the unit-planned run path', async t => {
   const srt = '1\r\n00:00:01,000 --> 00:00:03,000\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n';
-  for (const [name, raw, expected] of [
-    ['lines.csv', 'id,zh,en\r\n1,今汐,\r\n2,声骸,\r\n', 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n'],
-    ['lines.srt', srt, srt.replace('今汐', 'Jinhsi').replace('声骸', 'Echo')],
+  for (const [name, raw, expected, expectedScope] of [
+    ['lines.csv', 'id,zh,en\r\n1,今汐,\r\n2,声骸,\r\n', 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n', [{ start: 0, end: 2 }, { start: 4, end: 6 }]],
+    ['single.csv', 'id,zh,en\r\n1,今汐,\r\n', 'id,zh,en\r\n1,今汐,Jinhsi\r\n', [{ start: 0, end: 2 }]],
+    ['single.json', '{"hero": "今汐"}\n', '{"hero": "Jinhsi"}\n', [{ start: 0, end: 2 }]],
+    ['lines.srt', srt, srt.replace('今汐', 'Jinhsi').replace('声骸', 'Echo'), [{ start: 0, end: 2 }, { start: 4, end: 6 }]],
   ]) {
     const scopes = [];
     const doc = createWorkbenchController({
@@ -44,9 +47,36 @@ test('main translation keeps short CSV rows and SRT cues separate for original-f
     assert.equal((await doc.importFile(fileFromText(name, raw))).status, 'imported');
     await doc.translateInReview();
     await waitDone(doc);
-    assert.deepEqual(scopes, [[{ start: 0, end: 2 }, { start: 4, end: 6 }]], name);
+    assert.deepEqual(scopes, [expectedScope], name);
+    assert.equal(doc.getSnapshot().run.phase, 'done', name);
     assert.equal((await doc.exportStructured())?.content, expected, name);
   }
+});
+
+test('allowsSingleRequestTranslation whitelists only unstructured short plain prose without omitted or multi-unit TM conflicts', () => {
+  const base = {
+    source: '今汐。',
+    target: '',
+    workspaceMode: 'manuscript',
+    structuredFormat: null,
+    formatEnvelope: null,
+    unitCount: 1,
+    omittedCount: 0,
+    hasTmEntries: false,
+    replace: false,
+    priorQuick: false,
+  };
+  assert.equal(allowsSingleRequestTranslation(base), true);
+  assert.equal(allowsSingleRequestTranslation({ ...base, structuredFormat: { slotCount: 1 } }), false);
+  assert.equal(allowsSingleRequestTranslation({ ...base, formatEnvelope: { kind: 'csv' } }), false);
+  assert.equal(allowsSingleRequestTranslation({ ...base, source: '甲'.repeat(2001) }), false);
+  assert.equal(allowsSingleRequestTranslation({ ...base, omittedCount: 1 }), false);
+  assert.equal(allowsSingleRequestTranslation({ ...base, unitCount: 2, hasTmEntries: true }), false);
+  assert.equal(allowsSingleRequestTranslation({ ...base, unitCount: 2, hasTmEntries: false }), true);
+  assert.equal(allowsSingleRequestTranslation({ ...base, target: 'Hand translation.' }), false);
+  assert.equal(allowsSingleRequestTranslation({ ...base, target: 'Hand translation.', replace: true }), true);
+  assert.equal(allowsSingleRequestTranslation({ ...base, target: 'Quick reply.', priorQuick: true }), true);
+  assert.equal(allowsSingleRequestTranslation({ ...base, workspaceMode: 'quick', target: 'Old quick.' }), true);
 });
 
 test('translated oversized paragraphs with unequal sentence counts and paragraph shifts pair with 0 needs_manual_split, while pasting without record still prompts', async () => {

@@ -87,3 +87,9 @@ def test_windows_contract_follows_its_routing_flag():
     errors = ci_pr_gate.check(_needs(flags={"windows": "true"}))
     assert any("windows-contract was selected but ended 'skipped'" in error for error in errors)
     assert ci_pr_gate.check(_needs(results={"windows-contract": "success"})) == []
+
+
+def test_pure_web_pr_skips_native_wheel_and_web_contract_cleanly():
+    needs = _needs(flags={"native": "false", "web": "false"})
+    needs["source"]["outputs"]["route_mode"] = "none"
+    assert ci_pr_gate.check(needs) == []

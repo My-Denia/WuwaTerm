@@ -30,7 +30,7 @@ function parseJobs(source) {
   return jobs;
 }
 
-test('Web CI browser shards match --shard denominator and produce unique artifact names', () => {
+test('Web CI browser shards match LPT shard count, cover every spec once and produce unique artifact names', async () => {
   const jobs = parseJobs(ciSource);
   assert.ok(jobs.browser, 'browser job must exist');
   const matrixMatch = /^\s+shard:\s*\[([^\]]+)\]/m.exec(jobs.browser);
@@ -38,9 +38,28 @@ test('Web CI browser shards match --shard denominator and produce unique artifac
   const shards = matrixMatch[1].split(',').map(part => Number(part.trim()));
   assert.deepEqual(shards, shards.map((_, i) => i + 1), 'shards must be 1..N without gaps');
 
-  const shardCmdMatch = /npx playwright test --shard=\$\{\{\s*matrix\.shard\s*\}\}\/(\d+)/.exec(jobs.browser);
-  assert.ok(shardCmdMatch, 'browser job must invoke playwright test with matrix.shard/total');
-  assert.equal(Number(shardCmdMatch[1]), shards.length, 'playwright --shard total must match matrix.shard count');
+  const shardCmdMatch = /web-browser-shards\.mjs"\s+\$\{\{\s*matrix\.shard\s*\}\}\s+(\d+)/.exec(jobs.browser);
+  assert.ok(shardCmdMatch, 'browser job must invoke web-browser-shards.mjs with matrix.shard and total');
+  assert.equal(Number(shardCmdMatch[1]), shards.length, 'web-browser-shards.mjs total must match matrix.shard count');
+  assert.match(jobs.browser, /npx playwright test "\$\{specs\[@\]\}"/, 'browser job must pass sharded specs to playwright test');
+
+  const shardScript = fileURLToPath(new URL('../../.github/scripts/web-browser-shards.mjs', import.meta.url));
+  const { discoverBrowserSpecs, partitionBrowserSpecs } = await import('../../.github/scripts/web-browser-shards.mjs');
+  const allSpecs = discoverBrowserSpecs().map(name => `tests/browser/${name}`);
+  assert.ok(allSpecs.length > 0, 'expected browser specs');
+  const partitioned = partitionBrowserSpecs(discoverBrowserSpecs(), shards.length);
+  assert.equal(partitioned.length, shards.length);
+  const cliAssigned = [];
+  for (const shard of shards) {
+    const out = spawnSync(process.execPath, [shardScript, String(shard), String(shards.length)], { encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    const listed = out.stdout.split(/\r?\n/).filter(Boolean);
+    assert.deepEqual(listed, partitioned[shard - 1], `CLI shard ${shard} must match partitionBrowserSpecs`);
+    assert.ok(listed.length > 0, `shard ${shard} must not be empty`);
+    cliAssigned.push(...listed);
+  }
+  assert.equal(new Set(cliAssigned).size, cliAssigned.length, 'no browser spec may run twice across shards');
+  assert.deepEqual([...cliAssigned].sort(), [...allSpecs].sort(), 'shards must partition every browser spec exactly once');
 
   assert.match(
     jobs.browser,
@@ -151,6 +170,9 @@ test('Web CI path classifier routes docs, app, contract, self-host and unknown c
     public: false, checks: false, browser: false, selfhost: false, contract: false,
   });
   assert.deepEqual(classify(['.github/workflows/web.yml']), {
+    public: true, checks: true, browser: true, selfhost: true, contract: true,
+  });
+  assert.deepEqual(classify(['.github/scripts/web-browser-shards.mjs']), {
     public: true, checks: true, browser: true, selfhost: true, contract: true,
   });
   // The workbench archive reader is shared with the Web release script.
