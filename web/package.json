@@ -71,6 +71,7 @@
     "braces": "$braces",
     "@vercel/og": "1.0.3",
     "fflate": "0.7.5",
-    "minimatch": "$minimatch"
+    "minimatch": "$minimatch",
+    "ws": "8.23.4"
   }
 }

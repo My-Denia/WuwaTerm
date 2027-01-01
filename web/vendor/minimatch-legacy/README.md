@@ -2,11 +2,12 @@
 
 This adapter keeps `require('minimatch')(path, pattern)` available to the older
 ESLint plugins in this project. It delegates every matching operation to the
-unmodified npm `minimatch` 11.0.13 package, installed under `minimatch-modern`.
+unmodified npm `minimatch` 11.0.25 package, installed under `minimatch-modern`.
 Named exports remain available to consumers of the modern API.
 
 The patched implementation addresses
 [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
+The pinned upstream patch also resolves [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr).
 A plain override to v11 passes the current lint command but breaks callable
 plugin paths (for example React's `jsx-pascal-case` ignore patterns), and no
 test catches that: check such a change by hand.
