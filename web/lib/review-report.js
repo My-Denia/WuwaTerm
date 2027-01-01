@@ -1,4 +1,6 @@
 // @ts-check
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { offsets } from './text-offsets.js';
 /**
  * @typedef {import('./workbench-model.ts').Report} Report
@@ -14,10 +16,32 @@ function hexSha256(bytes) {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Synchronous lowercase hex SHA-256 of UTF-8 text or raw bytes, backed by `@noble/hashes`.
+ * Works identically in browsers (including non-HTTPS self-host), Node, and Workers.
+ * @param {string | Uint8Array} input
+ * @returns {string}
+ */
+export function sha256Hex(input) {
+  return bytesToHex(sha256(typeof input === 'string' ? utf8ToBytes(input) : input));
+}
+
+/**
+ * Asynchronous lowercase hex SHA-256 using native Web Crypto `crypto.subtle.digest`,
+ * falling back to synchronous `sha256Hex` when SubtleCrypto is absent (non-HTTPS browser).
+ * @param {string | Uint8Array} input
+ * @returns {Promise<string>}
+ */
+export async function sha256HexAsync(input) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return sha256Hex(input);
+  const bytes = typeof input === 'string' ? utf8ToBytes(input) : input;
+  return hexSha256(await subtle.digest('SHA-256', /** @type {BufferSource} */ (bytes)));
+}
+
 /** @param {string} text @returns {Promise<string>} */
 export async function revisionOf(text) {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return hexSha256(digest);
+  return sha256HexAsync(text);
 }
 
 /**

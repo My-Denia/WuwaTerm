@@ -3,7 +3,16 @@
 // wire rules for GET /v1/terms/localized.
 // Pure and browser-safe: the BFF validates with it and the quick lookup UI reuses it.
 // Lengths are counted in Unicode scalars (Array.from), matching Core.
-import { wireShape } from './wire-pick.js';
+import {
+  ISOLATED_SURROGATE,
+  matches,
+  scalarCount,
+  schemaKeys,
+  z,
+  zBoundedText,
+  zNullableBoundedText,
+  zRequestId,
+} from './wire-schema.js';
 
 export const CAPABILITY_LOCALIZED_TERMS = 'localized-terms-v1';
 export const CAPABILITY_LOCALIZED_TERMS_CANDIDATES = 'localized-terms-candidates-v1';
@@ -25,46 +34,46 @@ export const LOCALIZED_TERM_LIMITS = Object.freeze({
   defaultLimit: 5,
 });
 
-const MATCH_KEYS = Object.freeze(['category', 'en', 'ja', 'ko', 'zh']);
-const CANDIDATE_MATCH_KEYS = Object.freeze(['category', 'en', 'ja', 'ko', 'match_kind', 'zh']);
-const RESPONSE_KEYS = Object.freeze(['matches', 'query', 'request_id', 'source_lang']);
+const SURFACE_FIELDS = {
+  category: zBoundedText(256),
+  en: zBoundedText(2_000),
+  ja: zNullableBoundedText(2_000),
+  ko: zNullableBoundedText(2_000),
+  zh: zBoundedText(2_000),
+};
+
+const MATCH_SCHEMA = z.strictObject(SURFACE_FIELDS);
+const CANDIDATE_MATCH_SCHEMA = z.strictObject({
+  ...SURFACE_FIELDS,
+  match_kind: z.enum(LOCALIZED_MATCH_KINDS),
+});
+
+const zResponseQuery = zBoundedText(LOCALIZED_TERM_LIMITS.queryRawChars).check(
+  z.refine((value) => value === value.trim() && scalarCount(value) <= LOCALIZED_TERM_LIMITS.query),
+);
+
+/** @param {any} matchSchema */
+const envelopeSchema = (matchSchema) => z.strictObject({
+  matches: z.array(matchSchema),
+  query: zResponseQuery,
+  request_id: zRequestId,
+  source_lang: z.enum(LOCALIZED_SOURCE_LANGS),
+});
+
+export const LOCALIZED_TERMS_SCHEMA = envelopeSchema(MATCH_SCHEMA);
+export const LOCALIZED_TERM_CANDIDATES_SCHEMA = envelopeSchema(CANDIDATE_MATCH_SCHEMA);
 
 /** Property-name sets of the exact wire schemas, keyed by Core's OpenAPI schema name (checked by the contract test). */
 export const LOCALIZED_TERMS_WIRE_KEYS = Object.freeze({
-  LocalizedTermsResponseBody: RESPONSE_KEYS,
-  LocalizedTermMatchBody: MATCH_KEYS,
+  LocalizedTermsResponseBody: schemaKeys(LOCALIZED_TERMS_SCHEMA),
+  LocalizedTermMatchBody: schemaKeys(MATCH_SCHEMA),
 });
 
 /** Property-name sets of the candidate wire schemas, keyed by Core's OpenAPI schema name (checked by the contract test). */
 export const LOCALIZED_TERM_CANDIDATES_WIRE_KEYS = Object.freeze({
-  LocalizedTermCandidatesResponseBody: RESPONSE_KEYS,
-  LocalizedTermCandidateMatchBody: CANDIDATE_MATCH_KEYS,
+  LocalizedTermCandidatesResponseBody: schemaKeys(LOCALIZED_TERM_CANDIDATES_SCHEMA),
+  LocalizedTermCandidateMatchBody: schemaKeys(CANDIDATE_MATCH_SCHEMA),
 });
-
-export const LOCALIZED_TERMS_SHAPE = wireShape(RESPONSE_KEYS, { matches: wireShape(MATCH_KEYS) });
-export const LOCALIZED_TERM_CANDIDATES_SHAPE = wireShape(RESPONSE_KEYS, { matches: wireShape(CANDIDATE_MATCH_KEYS) });
-
-const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-
-/** @param {unknown} value @returns {value is Record<string, any>} */
-function plainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** @param {unknown} value @param {readonly string[]} keys @returns {value is Record<string, any>} */
-function exactKeys(value, keys) {
-  return plainObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
-/** @param {unknown} value @param {number} [maxLength] @returns {value is string} */
-function boundedText(value, maxLength = 256) {
-  return typeof value === 'string'
-    && value.trim().length > 0
-    && value.length <= maxLength
-    && !ISOLATED_SURROGATE.test(value)
-    && !CONTROL_CHARS.test(value);
-}
 
 /** @param {unknown} value @returns {value is 'zh' | 'en' | 'ja' | 'ko'} */
 export function isLocalizedSourceLang(value) {
@@ -87,7 +96,7 @@ export function validLocalizedTermQuery(value) {
     && value.trim().length > 0
     && !ISOLATED_SURROGATE.test(value)
     && value.length <= LOCALIZED_TERM_LIMITS.queryRawChars
-    && Array.from(value.trim()).length <= LOCALIZED_TERM_LIMITS.query;
+    && scalarCount(value.trim()) <= LOCALIZED_TERM_LIMITS.query;
 }
 
 /** @param {unknown} value @returns {boolean} */
@@ -97,51 +106,32 @@ export function validLocalizedTermLimit(value) {
     && /** @type {number} */ (value) <= LOCALIZED_TERM_LIMITS.maxLimit;
 }
 
-/** @param {Record<string, any>} value @returns {boolean} */
-function validLocalizedTermSurfaces(value) {
-  return boundedText(value.zh, 2_000)
-    && boundedText(value.en, 2_000)
-    && (value.ja === null || boundedText(value.ja, 2_000))
-    && (value.ko === null || boundedText(value.ko, 2_000))
-    && boundedText(value.category, 256);
-}
-
 /** @param {unknown} value @returns {boolean} */
 export function validLocalizedTermMatch(value) {
-  return exactKeys(value, MATCH_KEYS) && validLocalizedTermSurfaces(value);
+  return matches(MATCH_SCHEMA, value);
 }
 
 /** @param {unknown} value @returns {boolean} */
 export function validLocalizedTermCandidateMatch(value) {
-  return exactKeys(value, CANDIDATE_MATCH_KEYS)
-    && validLocalizedTermSurfaces(value)
-    && isLocalizedMatchKind(value.match_kind);
+  return matches(CANDIDATE_MATCH_SCHEMA, value);
 }
 
 /**
+ * @param {any} schema
  * @param {unknown} value
  * @param {{ query?: string, sourceLang?: 'zh' | 'en' | 'ja' | 'ko', limit?: number } | undefined} expected
- * @param {(match: unknown) => boolean} matchValidator
  * @returns {boolean}
  */
-function validLocalizedEnvelope(value, expected, matchValidator) {
-  if (!exactKeys(value, RESPONSE_KEYS)) return false;
-  if (
-    !boundedText(value.query, LOCALIZED_TERM_LIMITS.queryRawChars)
-    || !validLocalizedTermQuery(value.query)
-    || value.query !== value.query.trim()
-  ) return false;
-  if (expected?.query !== undefined && value.query !== expected.query) return false;
-  if (!isLocalizedSourceLang(value.source_lang)) return false;
-  if (expected?.sourceLang !== undefined && value.source_lang !== expected.sourceLang) return false;
+function validLocalizedEnvelope(schema, value, expected) {
+  if (!matches(schema, value)) return false;
+  const body = /** @type {any} */ (value);
+  if (expected?.query !== undefined && body.query !== expected.query) return false;
+  if (expected?.sourceLang !== undefined && body.source_lang !== expected.sourceLang) return false;
   const ceiling = expected?.limit !== undefined && validLocalizedTermLimit(expected.limit)
     ? expected.limit
     : LOCALIZED_TERM_LIMITS.maxLimit;
-  const matchedLang = value.source_lang;
-  return Array.isArray(value.matches)
-    && value.matches.length <= ceiling
-    && value.matches.every(match => matchValidator(match) && typeof match[matchedLang] === 'string')
-    && boundedText(value.request_id, 256);
+  return body.matches.length <= ceiling
+    && body.matches.every((/** @type {any} */ match) => typeof match[body.source_lang] === 'string');
 }
 
 /**
@@ -151,7 +141,7 @@ function validLocalizedEnvelope(value, expected, matchValidator) {
  * @returns {boolean}
  */
 export function validLocalizedTermsBody(value, expected) {
-  return validLocalizedEnvelope(value, expected, validLocalizedTermMatch);
+  return validLocalizedEnvelope(LOCALIZED_TERMS_SCHEMA, value, expected);
 }
 
 /**
@@ -161,7 +151,7 @@ export function validLocalizedTermsBody(value, expected) {
  * @returns {boolean}
  */
 export function validLocalizedTermCandidatesBody(value, expected) {
-  return validLocalizedEnvelope(value, expected, validLocalizedTermCandidateMatch);
+  return validLocalizedEnvelope(LOCALIZED_TERM_CANDIDATES_SCHEMA, value, expected);
 }
 
 /**
@@ -169,12 +159,12 @@ export function validLocalizedTermCandidatesBody(value, expected) {
  * from `localized-terms-candidates-v1`) may feed the session official-term collision index.
  * Non-exact candidates (`prefix` / `contains`) are lexical suggestions and must never be treated as exact official hits.
  * @template {{ match_kind?: 'exact' | 'prefix' | 'contains' }} T
- * @param {readonly T[] | null | undefined} matches
+ * @param {readonly T[] | null | undefined} matchesList
  * @returns {T[] | null}
  */
-export function filterExactLocalizedMatches(matches) {
-  if (!Array.isArray(matches) || matches.length === 0) return null;
-  const exact = matches.filter((match) => match.match_kind === undefined || match.match_kind === 'exact');
+export function filterExactLocalizedMatches(matchesList) {
+  if (!Array.isArray(matchesList) || matchesList.length === 0) return null;
+  const exact = matchesList.filter((match) => match.match_kind === undefined || match.match_kind === 'exact');
   return exact.length > 0 ? exact : null;
 }
 

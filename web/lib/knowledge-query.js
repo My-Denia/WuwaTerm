@@ -1,7 +1,23 @@
 // @ts-check
 // knowledge-retrieval-v1 and prompt-references-v1 wire rules (Core ADR 0025, MY-18).
 // Pure and browser-safe: zero runtime .ts imports; every length is counted in Unicode scalars (Array.from), as Core does.
-import { wireShape } from './wire-pick.js';
+import {
+  isUnique,
+  matches,
+  scalarCount,
+  schemaKeys,
+  UNICODE_BLANK,
+  z,
+  zCount,
+  zHex64,
+  zNonBlankNoControl,
+  zNonBlankSafeText,
+  zNonNegNumber,
+  zNullableNoControl,
+  zRequestId,
+  zSafeNoControl,
+  zSafeText,
+} from './wire-schema.js';
 
 export const CAPABILITY_KNOWLEDGE_RETRIEVAL = 'knowledge-retrieval-v1';
 export const CAPABILITY_PROMPT_REFERENCES = 'prompt-references-v1';
@@ -100,94 +116,183 @@ export const KNOWLEDGE_LIMITS = Object.freeze({
   promptReferenceItems: 128,
 });
 
-const CLIENT_REQUEST_KEYS = Object.freeze(['query', 'top_k', 'categories']);
+const REQUEST_SCHEMA = z.strictObject({
+  query: zNonBlankSafeText(KNOWLEDGE_LIMITS.query),
+  top_k: z.optional(z.int().check(z.gte(KNOWLEDGE_LIMITS.topKMin), z.lte(KNOWLEDGE_LIMITS.topKMax))),
+  categories: z.optional(z.nullable(
+    z.array(zNonBlankNoControl(KNOWLEDGE_LIMITS.categoryLength)).check(z.maxLength(KNOWLEDGE_LIMITS.categories)),
+  )),
+});
+
+const PROVENANCE_SCHEMA = z.strictObject({
+  source_profile: zNullableNoControl(),
+  source_commit: zNullableNoControl(),
+  source_game_version: zNullableNoControl(),
+  source_resource_version: zNullableNoControl(),
+  source_changelist: zNullableNoControl(),
+  terms_db_revision: zHex64,
+});
+
+const MATCHED_SPAN_SCHEMA = z.strictObject({
+  start: zCount,
+  end: zCount,
+}).check(z.refine((span) => span.start < span.end));
+
+const MATCH_REASON_SCHEMA = z.strictObject({
+  primary_channel: z.enum(KNOWLEDGE_RETRIEVAL_CHANNELS),
+  channels: z.array(z.enum(KNOWLEDGE_RETRIEVAL_CHANNELS)).check(
+    z.minLength(1),
+    z.maxLength(KNOWLEDGE_RETRIEVAL_CHANNELS.length),
+    z.refine(isUnique),
+  ),
+  evidence_kind: z.enum(KNOWLEDGE_EVIDENCE_KINDS),
+  matched_spans: z.array(MATCHED_SPAN_SCHEMA),
+  graph_boosted: z.boolean(),
+  anchor_entity_ids: z.array(zNonBlankNoControl(512)).check(z.refine(isUnique)),
+}).check(z.refine((reason) => (
+  reason.channels[0] === reason.primary_channel
+  && (reason.graph_boosted ? reason.anchor_entity_ids.length > 0 : reason.anchor_entity_ids.length === 0)
+)));
+
+const CONTEXT_SCHEMA = z.strictObject({
+  context_kind: zNonBlankNoControl(256),
+  source_file: zSafeNoControl(1_024),
+  text_key: zSafeNoControl(512),
+  zh_text: zSafeText(KNOWLEDGE_LIMITS.contextZhScalars),
+  en_text: zSafeText(KNOWLEDGE_LIMITS.contextEnScalars),
+  truncated: z.boolean(),
+});
+
+const RELATION_SCHEMA = z.strictObject({
+  relation_type: zNonBlankNoControl(256),
+  direction: z.enum(KNOWLEDGE_RELATION_DIRECTIONS),
+  related_entity_id: zNonBlankNoControl(512),
+  related_zh: zSafeText(2_000),
+  related_en: zSafeText(2_000),
+  source_file: zSafeNoControl(1_024),
+  evidence_key: zSafeNoControl(512),
+});
+
+const HIT_SCHEMA = z.strictObject({
+  entity_id: zNonBlankNoControl(512),
+  source_surface: zSafeText(2_000),
+  zh: zSafeText(2_000),
+  en: zSafeText(2_000),
+  entity_type: zNonBlankNoControl(256),
+  trust_tier: z.enum(KNOWLEDGE_TRUST_TIERS),
+  retrieval_channel: z.enum(KNOWLEDGE_RETRIEVAL_CHANNELS),
+  score: zNonNegNumber,
+  context_gloss: zSafeText(4_000),
+  lock_eligible: z.literal(false),
+  source_file: zSafeNoControl(1_024),
+  source_id: zSafeNoControl(512),
+  match_reason: MATCH_REASON_SCHEMA,
+  contexts: z.array(CONTEXT_SCHEMA).check(z.maxLength(KNOWLEDGE_LIMITS.contextsPerHit)),
+  relations: z.array(RELATION_SCHEMA).check(z.maxLength(KNOWLEDGE_LIMITS.relationsPerHit)),
+}).check(z.refine((hit) => hit.match_reason.primary_channel === hit.retrieval_channel));
+
+export const KNOWLEDGE_QUERY_SCHEMA = z.strictObject({
+  request_id: zRequestId,
+  knowledge_revision: zHex64,
+  mode_used: z.literal('lexical'),
+  source_provenance: PROVENANCE_SCHEMA,
+  hits: z.array(HIT_SCHEMA),
+  abstained: z.boolean(),
+  decision_reason: z.enum(KNOWLEDGE_DECISION_REASONS),
+}).check(z.refine((body) => (
+  body.abstained
+    ? body.decision_reason !== 'matched' && body.hits.length === 0
+    : body.decision_reason === 'matched' && body.hits.length > 0
+)));
+
+const PROMPT_CALL_SCHEMA = z.strictObject({
+  index: zCount,
+  attempt_kind: z.enum(PROMPT_CALL_ATTEMPT_KINDS),
+  outcome: z.enum(PROMPT_CALL_OUTCOMES),
+  knowledge_revision: z.nullable(zHex64),
+});
+
+const zTermbaseId = zSafeText(USER_MEMORY_CONTEXT_LIMITS.termbaseId).check(
+  z.refine((value) => !UNICODE_BLANK.test(value)),
+);
+
+const PROMPT_ITEM_SCHEMA = z.strictObject({
+  kind: z.enum(PROMPT_REFERENCE_KINDS),
+  source: zSafeText(2_000),
+  zh: zSafeText(2_000),
+  en: zSafeText(2_000),
+  category: z.nullable(z.string()),
+  entity_id: z.nullable(z.string()),
+  entity_type: z.nullable(z.string()),
+  trust_tier: z.nullable(z.enum(KNOWLEDGE_TRUST_TIERS)),
+  retrieval_channel: z.nullable(z.enum(KNOWLEDGE_RETRIEVAL_CHANNELS)),
+  gloss: z.nullable(zSafeText(4_000)),
+  call_indexes: z.array(zCount).check(z.minLength(1)),
+}).check(z.refine((item) => {
+  for (let i = 1; i < item.call_indexes.length; i += 1) {
+    if (item.call_indexes[i] <= item.call_indexes[i - 1]) return false;
+  }
+  const noKnowledge = item.entity_type === null && item.trust_tier === null && item.retrieval_channel === null;
+  if (item.kind === 'locked_term') {
+    return item.category === null && item.entity_id === null && noKnowledge && item.gloss === null;
+  }
+  if (item.kind === 'dictionary_reference') {
+    return (item.category === null || matches(zNonBlankNoControl(256), item.category))
+      && item.entity_id === null && noKnowledge && item.gloss === null;
+  }
+  if (item.kind === 'user_glossary') {
+    return item.category !== null && /** @type {readonly string[]} */ (USER_GLOSSARY_KINDS).includes(item.category)
+      && matches(zTermbaseId, item.entity_id) && noKnowledge
+      && (item.gloss === null || matches(zSafeText(USER_MEMORY_CONTEXT_LIMITS.termbaseNote), item.gloss));
+  }
+  if (item.kind === 'memory_reference') {
+    return item.category !== null && /** @type {readonly string[]} */ (MEMORY_REFERENCE_MATCH_KINDS).includes(item.category)
+      && item.entity_id === null && noKnowledge && item.gloss === null;
+  }
+  return item.category === null
+    && matches(zNonBlankNoControl(512), item.entity_id)
+    && matches(zNonBlankNoControl(256), item.entity_type)
+    && item.trust_tier !== null
+    && item.retrieval_channel !== null;
+}));
+
+export const PROMPT_REFERENCES_SCHEMA = z.strictObject({
+  calls: z.array(PROMPT_CALL_SCHEMA).check(z.maxLength(KNOWLEDGE_LIMITS.promptReferenceCalls)),
+  items: z.array(PROMPT_ITEM_SCHEMA).check(z.maxLength(KNOWLEDGE_LIMITS.promptReferenceItems)),
+  knowledge_revisions: z.array(zHex64),
+  truncated: z.boolean(),
+}).check(z.refine((body) => {
+  /** @type {string[]} */
+  const expectedRevisions = [];
+  for (let i = 0; i < body.calls.length; i += 1) {
+    const call = body.calls[i];
+    if (call.index !== i) return false;
+    if (call.knowledge_revision !== null && !expectedRevisions.includes(call.knowledge_revision)) {
+      expectedRevisions.push(call.knowledge_revision);
+    }
+  }
+  if (body.knowledge_revisions.length !== expectedRevisions.length) return false;
+  for (let i = 0; i < expectedRevisions.length; i += 1) {
+    if (body.knowledge_revisions[i] !== expectedRevisions[i]) return false;
+  }
+  return body.items.every((item) => item.call_indexes.length <= body.calls.length
+    && item.call_indexes[item.call_indexes.length - 1] < body.calls.length);
+}));
 
 /** Property-name sets of the Core OpenAPI wire schemas for knowledge query, prompt references, and translation context. */
 export const KNOWLEDGE_WIRE_KEYS = Object.freeze({
   KnowledgeQueryRequestBody: Object.freeze(['query', 'top_k', 'mode', 'categories']),
-  KnowledgeQueryResponseBody: Object.freeze([
-    'request_id', 'knowledge_revision', 'mode_used', 'source_provenance', 'hits',
-    'abstained', 'decision_reason',
-  ]),
-  KnowledgeSourceProvenanceBody: Object.freeze([
-    'source_profile', 'source_commit', 'source_game_version',
-    'source_resource_version', 'source_changelist', 'terms_db_revision',
-  ]),
-  KnowledgeHitBody: Object.freeze([
-    'entity_id', 'source_surface', 'zh', 'en', 'entity_type', 'trust_tier', 'retrieval_channel', 'score', 'context_gloss',
-    'lock_eligible', 'source_file', 'source_id', 'match_reason', 'contexts', 'relations',
-  ]),
-  KnowledgeMatchReasonBody: Object.freeze([
-    'primary_channel', 'channels', 'evidence_kind', 'matched_spans', 'graph_boosted', 'anchor_entity_ids',
-  ]),
-  KnowledgeMatchedSpanBody: Object.freeze(['start', 'end']),
-  KnowledgeContextBody: Object.freeze(['context_kind', 'source_file', 'text_key', 'zh_text', 'en_text', 'truncated']),
-  KnowledgeRelationBody: Object.freeze([
-    'relation_type', 'direction', 'related_entity_id', 'related_zh', 'related_en', 'source_file', 'evidence_key',
-  ]),
-  PromptReferencesBody: Object.freeze(['calls', 'items', 'knowledge_revisions', 'truncated']),
-  PromptReferenceCallBody: Object.freeze(['index', 'attempt_kind', 'outcome', 'knowledge_revision']),
-  PromptReferenceItemBody: Object.freeze([
-    'kind', 'source', 'zh', 'en', 'category', 'entity_id',
-    'entity_type', 'trust_tier', 'retrieval_channel', 'gloss', 'call_indexes',
-  ]),
+  KnowledgeQueryResponseBody: schemaKeys(KNOWLEDGE_QUERY_SCHEMA),
+  KnowledgeSourceProvenanceBody: schemaKeys(PROVENANCE_SCHEMA),
+  KnowledgeHitBody: schemaKeys(HIT_SCHEMA),
+  KnowledgeMatchReasonBody: schemaKeys(MATCH_REASON_SCHEMA),
+  KnowledgeMatchedSpanBody: schemaKeys(MATCHED_SPAN_SCHEMA),
+  KnowledgeContextBody: schemaKeys(CONTEXT_SCHEMA),
+  KnowledgeRelationBody: schemaKeys(RELATION_SCHEMA),
+  PromptReferencesBody: schemaKeys(PROMPT_REFERENCES_SCHEMA),
+  PromptReferenceCallBody: schemaKeys(PROMPT_CALL_SCHEMA),
+  PromptReferenceItemBody: schemaKeys(PROMPT_ITEM_SCHEMA),
 });
-
-const K = KNOWLEDGE_WIRE_KEYS;
-
-export const KNOWLEDGE_QUERY_SHAPE = wireShape(K.KnowledgeQueryResponseBody, {
-  source_provenance: wireShape(K.KnowledgeSourceProvenanceBody),
-  hits: wireShape(K.KnowledgeHitBody, {
-    match_reason: wireShape(K.KnowledgeMatchReasonBody, { matched_spans: wireShape(K.KnowledgeMatchedSpanBody) }),
-    contexts: wireShape(K.KnowledgeContextBody),
-    relations: wireShape(K.KnowledgeRelationBody),
-  }),
-});
-export const PROMPT_REFERENCES_SHAPE = wireShape(K.PromptReferencesBody, {
-  calls: wireShape(K.PromptReferenceCallBody),
-  items: wireShape(K.PromptReferenceItemBody),
-});
-const HEX64 = /^[0-9a-f]{64}$/u;
-const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const CONTROL = /[\u0000-\u001f\u007f]/u;
-const TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
-const UNICODE_BLANK = /^[\s\u001c-\u001f\u0085]*$/u;
-
-/** @param {unknown} x @returns {x is Record<string, any>} */
-function plain(x) { return Boolean(x) && typeof x === 'object' && !Array.isArray(x); }
-/** @param {unknown} x @param {readonly string[]} keys @returns {x is Record<string, any>} */
-function exactKeys(x, keys) {
-  return plain(x) && Object.keys(x).length === keys.length && keys.every(key => Object.hasOwn(x, key));
-}
-/** @param {unknown} x @returns {x is number} */
-function count(x) { return Number.isSafeInteger(x) && /** @type {number} */ (x) >= 0; }
-/** @param {string} x @returns {number} */
-function scalarCount(x) { return Array.from(x).length; }
-/** @param {unknown} x @returns {x is string} */
-function scalarString(x) { return typeof x === 'string' && !ISOLATED_SURROGATE.test(x); }
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function safeText(x, max) {
-  return scalarString(x) && !TEXT_CONTROL.test(x) && scalarCount(x) <= max;
-}
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function safeNoControl(x, max) {
-  return scalarString(x) && !CONTROL.test(x) && scalarCount(x) <= max;
-}
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function nonBlankNoControl(x, max) {
-  return safeNoControl(x, max) && x.trim().length > 0;
-}
-/** @param {unknown} x @param {number} [max] @returns {x is string | null} */
-function nullableNoControl(x, max = 256) {
-  return x === null || nonBlankNoControl(x, max);
-}
-/** @param {readonly string[]} list @param {unknown} value @returns {boolean} */
-function includesStr(list, value) { return typeof value === 'string' && list.includes(value); }
-/** @param {unknown} x @returns {x is string} */
-function requestId(x) {
-  return typeof x === 'string' && x.trim().length > 0 && x.length <= 256
-    && !ISOLATED_SURROGATE.test(x) && !CONTROL.test(x);
-}
 
 /**
  * Validate a client POST /api/knowledge/query payload.
@@ -197,20 +302,7 @@ function requestId(x) {
  * @returns {value is {query: string, top_k?: number, categories?: string[] | null}}
  */
 export function validKnowledgeQueryRequest(value) {
-  if (!plain(value)) return false;
-  const keys = Object.keys(value);
-  if (!Object.hasOwn(value, 'query') || keys.some(key => !CLIENT_REQUEST_KEYS.includes(key))) return false;
-  if (!safeText(value.query, KNOWLEDGE_LIMITS.query) || value.query.trim().length === 0) return false;
-  if (Object.hasOwn(value, 'top_k') && value.top_k !== undefined) {
-    if (!Number.isSafeInteger(value.top_k) || value.top_k < KNOWLEDGE_LIMITS.topKMin || value.top_k > KNOWLEDGE_LIMITS.topKMax) {
-      return false;
-    }
-  }
-  if (Object.hasOwn(value, 'categories') && value.categories !== undefined && value.categories !== null) {
-    if (!Array.isArray(value.categories) || value.categories.length > KNOWLEDGE_LIMITS.categories) return false;
-    if (!value.categories.every(item => nonBlankNoControl(item, KNOWLEDGE_LIMITS.categoryLength))) return false;
-  }
-  return true;
+  return matches(REQUEST_SCHEMA, value);
 }
 
 /**
@@ -225,102 +317,6 @@ export function buildUpstreamKnowledgeQueryBody(input) {
   return payload;
 }
 
-/** @param {unknown} value @returns {boolean} */
-function validProvenance(value) {
-  if (!exactKeys(value, K.KnowledgeSourceProvenanceBody)) return false;
-  return nullableNoControl(value.source_profile)
-    && nullableNoControl(value.source_commit)
-    && nullableNoControl(value.source_game_version)
-    && nullableNoControl(value.source_resource_version)
-    && nullableNoControl(value.source_changelist)
-    && typeof value.terms_db_revision === 'string' && HEX64.test(value.terms_db_revision);
-}
-
-/** @param {unknown} value @param {number | null} queryScalars @returns {boolean} */
-function validMatchedSpan(value, queryScalars) {
-  if (!exactKeys(value, K.KnowledgeMatchedSpanBody)) return false;
-  if (!count(value.start) || !count(value.end) || value.start >= value.end) return false;
-  return queryScalars === null || value.end <= queryScalars;
-}
-
-/** @param {unknown} value @param {string} retrievalChannel @param {number | null} queryScalars @returns {boolean} */
-function validMatchReason(value, retrievalChannel, queryScalars) {
-  if (!exactKeys(value, K.KnowledgeMatchReasonBody)) return false;
-  if (!includesStr(KNOWLEDGE_RETRIEVAL_CHANNELS, value.primary_channel) || value.primary_channel !== retrievalChannel) {
-    return false;
-  }
-  if (!Array.isArray(value.channels) || value.channels.length < 1 || value.channels.length > KNOWLEDGE_RETRIEVAL_CHANNELS.length) {
-    return false;
-  }
-  if (new Set(value.channels).size !== value.channels.length || value.channels[0] !== value.primary_channel) return false;
-  if (!value.channels.every(ch => includesStr(KNOWLEDGE_RETRIEVAL_CHANNELS, ch))) return false;
-  if (!includesStr(KNOWLEDGE_EVIDENCE_KINDS, value.evidence_kind)) return false;
-  if (!Array.isArray(value.matched_spans) || !value.matched_spans.every(span => validMatchedSpan(span, queryScalars))) {
-    return false;
-  }
-  if (typeof value.graph_boosted !== 'boolean') return false;
-  if (!Array.isArray(value.anchor_entity_ids) || new Set(value.anchor_entity_ids).size !== value.anchor_entity_ids.length) {
-    return false;
-  }
-  if (!value.anchor_entity_ids.every(id => nonBlankNoControl(id, 512))) return false;
-  return value.graph_boosted ? value.anchor_entity_ids.length > 0 : value.anchor_entity_ids.length === 0;
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validContext(value) {
-  return exactKeys(value, K.KnowledgeContextBody)
-    && nonBlankNoControl(value.context_kind, 256)
-    && safeNoControl(value.source_file, 1_024)
-    && safeNoControl(value.text_key, 512)
-    && safeText(value.zh_text, KNOWLEDGE_LIMITS.contextZhScalars)
-    && safeText(value.en_text, KNOWLEDGE_LIMITS.contextEnScalars)
-    && typeof value.truncated === 'boolean';
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validRelation(value) {
-  return exactKeys(value, K.KnowledgeRelationBody)
-    && nonBlankNoControl(value.relation_type, 256)
-    && includesStr(KNOWLEDGE_RELATION_DIRECTIONS, value.direction)
-    && nonBlankNoControl(value.related_entity_id, 512)
-    && safeText(value.related_zh, 2_000)
-    && safeText(value.related_en, 2_000)
-    && safeNoControl(value.source_file, 1_024)
-    && safeNoControl(value.evidence_key, 512);
-}
-
-/** @param {unknown} hit @param {number | null} queryScalars @returns {boolean} */
-function validHit(hit, queryScalars) {
-  if (!exactKeys(hit, K.KnowledgeHitBody)) return false;
-  if (!nonBlankNoControl(hit.entity_id, 512)) return false;
-  if (!safeText(hit.source_surface, 2_000) || !safeText(hit.zh, 2_000) || !safeText(hit.en, 2_000)) return false;
-  if (!nonBlankNoControl(hit.entity_type, 256)) return false;
-  if (!includesStr(KNOWLEDGE_TRUST_TIERS, hit.trust_tier)) return false;
-  if (!includesStr(KNOWLEDGE_RETRIEVAL_CHANNELS, hit.retrieval_channel)) return false;
-  if (typeof hit.score !== 'number' || !Number.isFinite(hit.score) || hit.score < 0) return false;
-  if (!safeText(hit.context_gloss, 4_000)) return false;
-  if (hit.lock_eligible !== false) return false;
-  if (!safeNoControl(hit.source_file, 1_024) || !safeNoControl(hit.source_id, 512)) return false;
-  if (!validMatchReason(hit.match_reason, hit.retrieval_channel, queryScalars)) return false;
-  if (!Array.isArray(hit.contexts) || hit.contexts.length > KNOWLEDGE_LIMITS.contextsPerHit
-    || !hit.contexts.every(validContext)) return false;
-  return Array.isArray(hit.relations) && hit.relations.length <= KNOWLEDGE_LIMITS.relationsPerHit
-    && hit.relations.every(validRelation);
-}
-
-/**
- * Core's abstain decision has to agree with what it returned: an abstention carries no references
- * and never claims a match, and a non-abstention claims `matched` with at least one hit.
- * @param {Record<string, any>} body
- * @returns {boolean}
- */
-function validAbstainDecision(body) {
-  if (typeof body.abstained !== 'boolean') return false;
-  if (!includesStr(KNOWLEDGE_DECISION_REASONS, body.decision_reason)) return false;
-  if (body.abstained) return body.decision_reason !== 'matched' && body.hits.length === 0;
-  return body.decision_reason === 'matched' && body.hits.length > 0;
-}
-
 /**
  * Validate a Core POST /v1/knowledge/query response: the source provenance, evidence-bearing hits and the abstain decision.
  * @param {unknown} body
@@ -328,68 +324,14 @@ function validAbstainDecision(body) {
  * @returns {boolean}
  */
 export function validKnowledgeQueryResponse(body, input) {
-  if (!exactKeys(body, K.KnowledgeQueryResponseBody)) return false;
-  if (!requestId(body.request_id)) return false;
-  if (typeof body.knowledge_revision !== 'string' || !HEX64.test(body.knowledge_revision)) return false;
-  if (body.mode_used !== 'lexical') return false;
-  if (!validProvenance(body.source_provenance)) return false;
+  if (!matches(KNOWLEDGE_QUERY_SCHEMA, body)) return false;
+  const parsed = /** @type {any} */ (body);
   const maxHits = input && input.top_k !== undefined ? input.top_k : (input ? KNOWLEDGE_LIMITS.defaultTopK : KNOWLEDGE_LIMITS.topKMax);
-  if (!Array.isArray(body.hits) || body.hits.length > maxHits) return false;
+  if (parsed.hits.length > maxHits) return false;
   const queryScalars = typeof input?.query === 'string' ? scalarCount(input.query) : null;
-  if (!body.hits.every(hit => validHit(hit, queryScalars))) return false;
-  return validAbstainDecision(body);
-}
-
-/** @param {unknown} value @param {number} expectedIndex @returns {boolean} */
-function validPromptReferenceCall(value, expectedIndex) {
-  if (!exactKeys(value, K.PromptReferenceCallBody)) return false;
-  if (value.index !== expectedIndex) return false;
-  if (!includesStr(PROMPT_CALL_ATTEMPT_KINDS, value.attempt_kind)) return false;
-  if (!includesStr(PROMPT_CALL_OUTCOMES, value.outcome)) return false;
-  return value.knowledge_revision === null
-    || (typeof value.knowledge_revision === 'string' && HEX64.test(value.knowledge_revision));
-}
-
-/** @param {unknown} value @param {number} callCount @param {boolean} [allowUserMemoryKinds] @returns {boolean} */
-function validPromptReferenceItem(value, callCount, allowUserMemoryKinds = true) {
-  if (!exactKeys(value, K.PromptReferenceItemBody)) return false;
-  const allowedKinds = allowUserMemoryKinds ? PROMPT_REFERENCE_KINDS : PROMPT_REFERENCE_KINDS_BASE;
-  if (!includesStr(allowedKinds, value.kind)) return false;
-  if (!safeText(value.source, 2_000) || !safeText(value.zh, 2_000) || !safeText(value.en, 2_000)) return false;
-  if (!Array.isArray(value.call_indexes) || value.call_indexes.length < 1 || value.call_indexes.length > callCount) {
-    return false;
-  }
-  for (let i = 0; i < value.call_indexes.length; i += 1) {
-    const idx = value.call_indexes[i];
-    if (!count(idx) || idx >= callCount) return false;
-    if (i > 0 && idx <= value.call_indexes[i - 1]) return false;
-  }
-  if (value.kind === 'locked_term') {
-    return value.category === null && value.entity_id === null && value.entity_type === null
-      && value.trust_tier === null && value.retrieval_channel === null && value.gloss === null;
-  }
-  if (value.kind === 'dictionary_reference') {
-    return (value.category === null || nonBlankNoControl(value.category, 256))
-      && value.entity_id === null && value.entity_type === null
-      && value.trust_tier === null && value.retrieval_channel === null && value.gloss === null;
-  }
-  if (value.kind === 'user_glossary') {
-    return includesStr(USER_GLOSSARY_KINDS, value.category)
-      && safeText(value.entity_id, USER_MEMORY_CONTEXT_LIMITS.termbaseId) && !UNICODE_BLANK.test(value.entity_id)
-      && value.entity_type === null && value.trust_tier === null && value.retrieval_channel === null
-      && (value.gloss === null || safeText(value.gloss, USER_MEMORY_CONTEXT_LIMITS.termbaseNote));
-  }
-  if (value.kind === 'memory_reference') {
-    return includesStr(MEMORY_REFERENCE_MATCH_KINDS, value.category)
-      && value.entity_id === null && value.entity_type === null
-      && value.trust_tier === null && value.retrieval_channel === null && value.gloss === null;
-  }
-  return value.category === null
-    && nonBlankNoControl(value.entity_id, 512)
-    && nonBlankNoControl(value.entity_type, 256)
-    && includesStr(KNOWLEDGE_TRUST_TIERS, value.trust_tier)
-    && includesStr(KNOWLEDGE_RETRIEVAL_CHANNELS, value.retrieval_channel)
-    && (value.gloss === null || safeText(value.gloss, 4_000));
+  return queryScalars === null || parsed.hits.every((/** @type {any} */ hit) => hit.match_reason.matched_spans.every(
+    (/** @type {{ end: number }} */ span) => span.end <= queryScalars,
+  ));
 }
 
 /**
@@ -399,23 +341,9 @@ function validPromptReferenceItem(value, callCount, allowUserMemoryKinds = true)
  * @returns {boolean}
  */
 export function validPromptReferences(value, { allowUserMemoryKinds = true } = {}) {
-  if (!exactKeys(value, K.PromptReferencesBody)) return false;
-  if (typeof value.truncated !== 'boolean') return false;
-  if (!Array.isArray(value.calls) || value.calls.length > KNOWLEDGE_LIMITS.promptReferenceCalls) return false;
-  if (!Array.isArray(value.items) || value.items.length > KNOWLEDGE_LIMITS.promptReferenceItems) return false;
-  if (!Array.isArray(value.knowledge_revisions) || value.knowledge_revisions.length > value.calls.length) return false;
-  /** @type {string[]} */
-  const expectedRevisions = [];
-  for (let i = 0; i < value.calls.length; i += 1) {
-    const call = value.calls[i];
-    if (!validPromptReferenceCall(call, i)) return false;
-    if (call.knowledge_revision !== null && !expectedRevisions.includes(call.knowledge_revision)) {
-      expectedRevisions.push(call.knowledge_revision);
-    }
-  }
-  if (value.knowledge_revisions.length !== expectedRevisions.length) return false;
-  for (let i = 0; i < expectedRevisions.length; i += 1) {
-    if (value.knowledge_revisions[i] !== expectedRevisions[i]) return false;
-  }
-  return value.items.every(item => validPromptReferenceItem(item, value.calls.length, allowUserMemoryKinds));
+  if (!matches(PROMPT_REFERENCES_SCHEMA, value)) return false;
+  if (allowUserMemoryKinds) return true;
+  return /** @type {any} */ (value).items.every((/** @type {{ kind: string }} */ item) => (
+    /** @type {readonly string[]} */ (PROMPT_REFERENCE_KINDS_BASE).includes(item.kind)
+  ));
 }

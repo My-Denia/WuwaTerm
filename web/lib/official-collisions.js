@@ -1,7 +1,16 @@
 // @ts-check
 // official-term-collisions-v1 wire rules for POST /v1/terms/official-collisions.
 // Pure and browser-safe: the BFF validates with it and the local workbench transport reuses it.
-import { wireShape } from './wire-pick.js';
+import {
+  CONTROL,
+  ISOLATED_SURROGATE,
+  matches,
+  scalarCount,
+  schemaKeys,
+  z,
+  zBoundedText,
+  zRequestId,
+} from './wire-schema.js';
 
 export const CAPABILITY_OFFICIAL_TERM_COLLISIONS = 'official-term-collisions-v1';
 
@@ -15,52 +24,40 @@ export const OFFICIAL_COLLISION_LIMITS = Object.freeze({
   responseBytes: 65_536,
 });
 
-const REQUEST_KEYS = Object.freeze(['direction', 'sources']);
-const MATCH_KEYS = Object.freeze(['direction', 'en', 'source', 'zh']);
-const RESPONSE_KEYS = Object.freeze(['direction', 'matches', 'request_id']);
+const zRequestSource = z.string().check(
+  z.maxLength(OFFICIAL_COLLISION_LIMITS.maxSourceRawChars),
+  z.refine((value) => !ISOLATED_SURROGATE.test(value) && !CONTROL.test(value)
+    && scalarCount(value.trim()) <= OFFICIAL_COLLISION_LIMITS.maxSourceScalars),
+);
+
+const REQUEST_SCHEMA = z.strictObject({
+  direction: z.enum(OFFICIAL_COLLISION_DIRECTIONS),
+  sources: z.array(zRequestSource).check(z.minLength(1), z.maxLength(OFFICIAL_COLLISION_LIMITS.maxSources)),
+});
+
+const MATCH_SCHEMA = z.strictObject({
+  direction: z.enum(['en', 'zh']),
+  en: zBoundedText(2_000),
+  source: zBoundedText(OFFICIAL_COLLISION_LIMITS.maxSourceRawChars),
+  zh: zBoundedText(2_000),
+});
+
+export const OFFICIAL_COLLISIONS_SCHEMA = z.strictObject({
+  direction: z.enum(OFFICIAL_COLLISION_DIRECTIONS),
+  matches: z.array(MATCH_SCHEMA),
+  request_id: zRequestId,
+});
 
 /** Property-name sets of the wire schemas, keyed by Core's OpenAPI schema name. */
 export const OFFICIAL_COLLISIONS_WIRE_KEYS = Object.freeze({
-  OfficialCollisionsRequestBody: REQUEST_KEYS,
-  OfficialCollisionMatchBody: MATCH_KEYS,
-  OfficialCollisionsResponseBody: RESPONSE_KEYS,
+  OfficialCollisionsRequestBody: schemaKeys(REQUEST_SCHEMA),
+  OfficialCollisionMatchBody: schemaKeys(MATCH_SCHEMA),
+  OfficialCollisionsResponseBody: schemaKeys(OFFICIAL_COLLISIONS_SCHEMA),
 });
-
-export const OFFICIAL_COLLISIONS_SHAPE = wireShape(RESPONSE_KEYS, { matches: wireShape(MATCH_KEYS) });
-
-const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-
-/** @param {unknown} value @returns {value is Record<string, any>} */
-function plainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** @param {unknown} value @param {readonly string[]} keys @returns {value is Record<string, any>} */
-function exactKeys(value, keys) {
-  return plainObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
-/** @param {unknown} value @param {number} [maxLength] @returns {value is string} */
-function boundedText(value, maxLength = 256) {
-  return typeof value === 'string'
-    && value.trim().length > 0
-    && value.length <= maxLength
-    && !ISOLATED_SURROGATE.test(value)
-    && !CONTROL_CHARS.test(value);
-}
 
 /** @param {unknown} value @returns {value is 'en_to_zh' | 'zh_to_en'} */
 export function isOfficialCollisionDirection(value) {
   return typeof value === 'string' && /** @type {readonly string[]} */ (OFFICIAL_COLLISION_DIRECTIONS).includes(value);
-}
-
-/** @param {unknown} value @returns {value is string} */
-function validRequestSource(value) {
-  if (typeof value !== 'string') return false;
-  if (value.length > OFFICIAL_COLLISION_LIMITS.maxSourceRawChars) return false;
-  if (ISOLATED_SURROGATE.test(value) || CONTROL_CHARS.test(value)) return false;
-  return Array.from(value.trim()).length <= OFFICIAL_COLLISION_LIMITS.maxSourceScalars;
 }
 
 /**
@@ -69,25 +66,7 @@ function validRequestSource(value) {
  * @returns {value is { direction: 'en_to_zh' | 'zh_to_en', sources: string[] }}
  */
 export function validOfficialCollisionsRequest(value) {
-  if (!exactKeys(value, REQUEST_KEYS)) return false;
-  if (!isOfficialCollisionDirection(value.direction)) return false;
-  return Array.isArray(value.sources)
-    && value.sources.length >= 1
-    && value.sources.length <= OFFICIAL_COLLISION_LIMITS.maxSources
-    && value.sources.every(validRequestSource);
-}
-
-/**
- * @param {unknown} value
- * @param {'en' | 'zh'} expectedSide
- * @returns {boolean}
- */
-function validOfficialCollisionMatch(value, expectedSide) {
-  return exactKeys(value, MATCH_KEYS)
-    && boundedText(value.source, OFFICIAL_COLLISION_LIMITS.maxSourceRawChars)
-    && boundedText(value.zh, 2_000)
-    && boundedText(value.en, 2_000)
-    && value.direction === expectedSide;
+  return matches(REQUEST_SCHEMA, value);
 }
 
 /**
@@ -98,11 +77,10 @@ function validOfficialCollisionMatch(value, expectedSide) {
  *   matches: Array<{ source: string, direction: 'en' | 'zh', zh: string, en: string }> }}
  */
 export function validOfficialCollisionsResponse(value, request) {
-  if (!exactKeys(value, RESPONSE_KEYS)) return false;
-  if (value.direction !== request.direction) return false;
+  if (!matches(OFFICIAL_COLLISIONS_SCHEMA, value)) return false;
+  const body = /** @type {any} */ (value);
   const expectedSide = request.direction === 'en_to_zh' ? 'en' : 'zh';
-  return Array.isArray(value.matches)
-    && value.matches.length <= request.sources.length
-    && value.matches.every(match => validOfficialCollisionMatch(match, expectedSide))
-    && boundedText(value.request_id, 256);
+  return body.direction === request.direction
+    && body.matches.length <= request.sources.length
+    && body.matches.every((/** @type {any} */ match) => match.direction === expectedSide);
 }

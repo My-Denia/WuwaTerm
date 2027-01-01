@@ -5,7 +5,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
-import { WORKER_LIB_MODULES, runtimeWorkerModules } from './helpers/runtime-worker-modules.mjs';
+import { runtimeWorkerModules, workerLibModules } from './helpers/runtime-worker-modules.mjs';
 
 const migrate = async db => {
   const files = new URL('../drizzle/', import.meta.url);
@@ -180,7 +180,7 @@ test('workerd + D1 stop Core when the client leaves, charge only what was finish
       modulesRoot: fileURLToPath(new URL('../', import.meta.url)),
       modules: [
         { type: 'ESModule', path: fileURLToPath(new URL('../__document-worker.mjs', import.meta.url)), contents: DOCUMENT_WORKER },
-        ...WORKER_LIB_MODULES.map(rel => ({ type: 'ESModule', path: fileURLToPath(new URL('../' + rel, import.meta.url)) })),
+        ...workerLibModules(),
       ],
       compatibilityDate: '2026-08-27',
       compatibilityFlags: ['nodejs_compat'],

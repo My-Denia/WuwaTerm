@@ -1,6 +1,6 @@
 import { directionOf } from './direction.js';
 import { documentOf, hasDocument } from './draft-ownership.ts';
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './review-report.js';
 import type { Draft } from './workbench-model.ts';
 
 const KEY = 'wuwaterm-unfinished-translation';
