@@ -29,7 +29,7 @@ import { sha256Hex } from '../lib/review-report.js';
 import { reconcileSemanticDecisions } from '../lib/semantic-decisions.js';
 import { semanticIssueId } from '../lib/semantic-review.js';
 import { emptySemantic } from '../lib/semantic-state.js';
-import { protectedParagraphs } from '../lib/workbench-protection.ts';
+import { paragraphProtectionOf, protectedParagraphs } from '../lib/workbench-protection.ts';
 import { fixture as manuscriptFixture } from './fixtures/manuscript.mjs';
 
 test('document-level EOL round-trip: CRLF plain text imports as LF, exports CRLF, and resets on clear/replace with undo', async () => {
@@ -432,9 +432,15 @@ test('corrupted v8 CRLF translation_state failing original decode is discarded i
   assert.equal(outcome.status, 'imported');
   const snap = doc.getSnapshot();
   assert.equal(snap.notice, 'manuscriptStateUnreadable');
-  assert.equal(protectedParagraphs(snap.draft), 0);
+  // Unreadable v8 state discards pairings/confirmations; baseline protection still guards unpaired target prose as manual (never confirmed).
+  assert.equal(protectedParagraphs(snap.draft), 1);
+  assert.deepEqual(paragraphProtectionOf(snap.draft).map(e => ({ origin: e.origin, direction: e.direction })), [
+    { origin: 'manual', direction: null },
+  ]);
   const saved = JSON.parse(doc.save().content);
-  assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
+  assert.notEqual(saved.translation_state.document, lfFile.translation_state.document);
+  assert.equal(saved.translation_state.flags, 4);
+  assert.ok(saved.translation_state.units.every(u => u.t === null && u.record.confirmed === undefined));
   doc.dispose();
 });
 
