@@ -14,7 +14,6 @@ import {
   EditorState,
   StateEffect,
   StateField,
-  RangeSet,
   type Range,
 } from '@codemirror/state';
 import {
@@ -149,6 +148,18 @@ const highlightField = StateField.define<DecorationSet>({
   },
   provide: field => EditorView.decorations.from(field),
 });
+
+// RangeSet.eq in the pinned state release compares point decorations only.
+// These are marks, including off-screen words and their click attributes.
+function sameMarks(left: DecorationSet, right: DecorationSet) {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  const a = left.iter(), b = right.iter();
+  for (; a.value && b.value; a.next(), b.next()) {
+    if (a.from !== b.from || a.to !== b.to || !a.value.eq(b.value)) return false;
+  }
+  return true;
+}
 
 function buildDecorations(text: string, docLength: number, highlights?: readonly EditorHighlight[] | null): DecorationSet {
   if (!highlights || highlights.length === 0 || docLength === 0) return Decoration.none;
@@ -567,7 +578,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     if (props.value !== docTextRef.current) return;
     const nextDecos = buildDecorations(props.value, view.state.doc.length, props.highlights);
     const currentDecos = view.state.field(highlightField);
-    if (RangeSet.eq([currentDecos], [nextDecos])) return;
+    if (sameMarks(currentDecos, nextDecos)) return;
     view.dispatch({ effects: setHighlightsEffect.of(nextDecos), annotations: externalSync.of(true) });
   }, [props.resetSignal, props.value, props.highlights]);
 
