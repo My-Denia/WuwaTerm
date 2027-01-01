@@ -5,8 +5,9 @@ from contextlib import closing
 
 from tests.conftest import make_knowledge_db, make_terms_db
 from wuwaterm.knowledge_builder import AliasSpec, EntitySpec
-from wuwaterm.models import TermRecord
+from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.term_matching import GlossarySense, UnifiedLexiconScanner
 from wuwaterm.translation_plan import build_translation_prompt
 
 
@@ -112,3 +113,30 @@ def test_equal_length_overlaps_use_spelling_order(tmp_path):
     # 丙丁 sorts before 乙丙 and wins even though it starts later.
     unit = translator._prepare_unit("乙丙丁", to_chinese=False)
     assert [r.en for r in unit.locked.references] == ["West"]
+
+
+def test_scanner_projects_compositions_and_expansions_to_source():
+    scanner = UnifiedLexiconScanner(
+        (), (), frozenset(),
+        (
+            (False, GlossarySense("鸣潮", "Wuthering Waves", "term")),
+            (True, GlossarySense("Game Mode", "游戏模式", "official_phrase")),
+            (True, GlossarySense("Café", "咖啡馆", "location")),
+        ),
+    )
+    for text in ("e\u0301鸣潮ﬁ", "ﬁ鸣潮e\u0301", "\u1100\u1161鸣潮ﬁ"):
+        assert [ref.source for ref in scanner.scan(text, to_chinese=False)] == ["鸣潮"]
+    for expansion in ("ﬁ", "ß"):
+        text = f"Cafe\u0301 Game Mode {expansion}"
+        assert [ref.zh for ref in scanner.scan(text, to_chinese=True)] == ["咖啡馆", "游戏模式"]
+        assert [ref.zh for ref in scanner.scan(text.lower(), to_chinese=True)] == ["咖啡馆"]
+
+
+def test_scanner_skips_orphaned_traditional_rows():
+    scanner = UnifiedLexiconScanner(
+        (TermEntry(1, "core_term", "fixture", "1", "1", "声骸", "Echo", "", ""),),
+        ((99, "無主", "無主"), (1, "聲骸", "聲骸")), frozenset(),
+    )
+    assert [(r.source, r.en) for r in scanner.scan("無主與聲骸", to_chinese=False)] == [
+        ("聲骸", "Echo"),
+    ]

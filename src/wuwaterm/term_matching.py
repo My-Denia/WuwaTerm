@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import threading
 import unicodedata
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -1048,6 +1048,24 @@ def _apostrophes(text: str) -> str:
     return text.replace("’", "'").replace("‘", "'")
 
 
+def _source_spans(raw: str, nfkc: str, *, casefold: bool) -> list[tuple[int, int]]:
+    """Project each folded scalar back to its contributing source interval."""
+    # NFKD(raw) and NFD(NFKC(raw)) have the same components. Canonical
+    # reordering is stable for equal components, so consume each in source
+    # order. This also handles composition across starters (Hangul Jamo).
+    origins: dict[str, deque[int]] = defaultdict(deque)
+    for index, char in enumerate(raw):
+        for part in unicodedata.normalize("NFKD", char):
+            origins[part].append(index)
+
+    spans = []
+    for char in nfkc:
+        indices = [origins[part].popleft() for part in unicodedata.normalize("NFD", char)]
+        span = min(indices), max(indices) + 1
+        spans.extend([span] * (len(char.casefold()) if casefold else 1))
+    return spans
+
+
 class UnifiedLexiconScanner:
     """Two directional automata built once per validated dictionary/KB pair."""
 
@@ -1102,8 +1120,12 @@ class UnifiedLexiconScanner:
             add(True, GlossarySense(row.en, row.zh, row.category, label, canonical=row.en))
             categories.setdefault(row.en, set()).add(row.category)
         for term_id, hant, _ in traditional:
-            row = by_id[term_id]
-            add(False, GlossarySense(hant, row.en, row.category, _term_label(row), canonical=row.zh), single=row.category == "resonator")
+            owner = by_id.get(term_id)
+            if owner is None:
+                continue
+            add(False, GlossarySense(
+                hant, owner.en, owner.category, _term_label(owner), canonical=owner.zh,
+            ), single=owner.category == "resonator")
         for name, cats in categories.items():
             if not admits_number_inflection(cats):
                 continue
@@ -1131,18 +1153,14 @@ class UnifiedLexiconScanner:
 
     def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
         raw = _apostrophes(text)
-        # Match the spelling used to build the index. Keep original scalar
-        # coordinates even when a compatibility character or case fold expands.
-        def fold(value: str) -> str:
-            value = unicodedata.normalize("NFKC", value)
-            return value.casefold() if to_chinese else fold_hant(value)
-
-        normalized = fold(raw)
-        offsets = None
-        if len(normalized) != len(raw):
-            pieces = [fold(ch) for ch in raw]
-            normalized = "".join(pieces)
-            offsets = [i for i, piece in enumerate(pieces) for _ in piece] + [len(raw)]
+        nfkc = unicodedata.normalize("NFKC", raw)
+        normalized = nfkc.casefold() if to_chinese else fold_hant(nfkc)
+        # NFKC can compose and expand within the same string. Only after
+        # ruling out NFKC changes is the length check sufficient: casefold
+        # never contracts and fold_hant is one-to-one.
+        spans = None
+        if nfkc != raw or len(normalized) != len(nfkc):
+            spans = _source_spans(raw, nfkc, casefold=to_chinese)
         seen: set[int] = set()
         result: list[GlossaryReference] = []
         for start, end, idx in self._scanners[to_chinese].scan_and_select(normalized):
@@ -1152,9 +1170,11 @@ class UnifiedLexiconScanner:
                 neighbors = normalized[max(0, start - 1):start] + normalized[end:end + 1]
                 if any(ch.isascii() and ch.isalnum() for ch in neighbors):
                     continue
-            source = raw[start:end] if offsets is None else raw[offsets[start]:offsets[end]]
-            if not source:
-                continue
+            if spans is None:
+                source = raw[start:end]
+            else:
+                matched = spans[start:end]
+                source = raw[min(a for a, _ in matched):max(b for _, b in matched)]
             choices = [
                 s for s in self._senses[to_chinese][idx]
                 if (not s.uppercase or source.isupper())
