@@ -2,14 +2,23 @@ use serde_json::{Value, json};
 use wuwaterm_text_kernel::formats::FormatsDocument;
 use wuwaterm_text_kernel::manuscript::{Edit, ManuscriptSession, Side};
 
-fn import(kind: &str, raw: &str) -> (FormatsDocument, ManuscriptSession) {
+fn import_request(kind: &str, raw: &str) -> (FormatsDocument, Value) {
     let table = FormatsDocument::open(&json!({"kind":kind,"raw":raw}).to_string()).unwrap();
     let data = table.parse_data();
     let input = json!({
         "op":"open", "key":"11111111111111111111111111111111",
         "source":data.source, "target":data.target, "alignments":data.alignments,
-        "units":(!data.cell_pairs.is_empty()).then_some(data.cell_pairs)
+        "units":(!data.cell_pairs.is_empty()).then_some(data.cell_pairs),
+        "format_envelope":{
+            "kind":data.kind, "raw":raw, "columns":data.columns, "slot_count":data.slot_count,
+            "raw_sha256":data.raw_sha256, "source_slots_sha256":data.source_slots_sha256
+        }
     });
+    (table, input)
+}
+
+fn import(kind: &str, raw: &str) -> (FormatsDocument, ManuscriptSession) {
+    let (table, input) = import_request(kind, raw);
     (
         table,
         ManuscriptSession::open_json(&input.to_string()).unwrap(),
@@ -36,6 +45,117 @@ fn type_at(doc: &mut ManuscriptSession, start: usize, text: &str) {
         doc.edit(Edit::text(Side::Target, at, at, ch.to_string()), true)
             .unwrap();
     }
+}
+
+#[test]
+fn only_verified_slots_can_claim_a_separated_prefix() {
+    let (_, mut input) = import_request("csv", "source,target\n甲,\n乙,Two\n");
+    for structured in [true, false] {
+        if !structured {
+            input.as_object_mut().unwrap().remove("format_envelope");
+        }
+        for continuous in [true, false] {
+            let mut doc = ManuscriptSession::open_json(&input.to_string()).unwrap();
+            let id = query(&mut doc, r#"{"op":"memory"}"#)[1]["id"].clone();
+            doc.request_json(&json!({"op":"approve","ids":[id],"direction":"zh-en"}).to_string())
+                .unwrap();
+            if continuous {
+                type_at(&mut doc, 0, "One\n\n");
+            } else {
+                doc.edit(Edit::text(Side::Target, 0, 0, "One\n\n".into()), false)
+                    .unwrap();
+            }
+            assert_eq!(
+                query(&mut doc, r#"{"op":"text","side":"target"}"#),
+                "One\n\nTwo"
+            );
+            let rows = query(&mut doc, r#"{"op":"memory"}"#);
+            assert_eq!(rows[1]["id"], id);
+            assert_eq!(rows[1]["target"], json!([5, 8]));
+            assert_eq!(rows[1]["confirmed"], "zh-en");
+            assert_eq!(rows[1]["origin"], "imported");
+            assert_eq!(rows[0]["trusted"], structured);
+            assert_eq!(rows[0]["fillable"], false);
+            assert!(rows[0]["confirmed"].is_null());
+            let plan = query(&mut doc, r#"{"op":"plan"}"#);
+            if structured {
+                assert_eq!(rows[0]["origin"], "hand");
+                assert_eq!(rows[0]["target"], json!([0, 3]));
+                assert_eq!(rows[0]["protected"], true);
+                assert_eq!(plan["unresolved"], json!([]));
+            } else {
+                assert_eq!(rows[0]["origin"], "pending");
+                assert!(rows[0]["target"].is_null());
+                assert_eq!(plan["unresolved"], json!([[0, 1]]));
+                assert_eq!(
+                    json!(doc.focus(Some(Side::Target), 1)),
+                    json!({"loose":[0,3]})
+                );
+                let approve = json!({"op":"approve","ids":[rows[0]["id"]],"direction":"zh-en"});
+                assert!(doc.request_json(&approve.to_string()).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_skeletons_keep_the_saved_links_but_cannot_fill_a_gap() {
+    let (_, mut input) = import_request("csv", "source,target\n甲,\n乙,B\n");
+    let doc = ManuscriptSession::open_json(&input.to_string()).unwrap();
+    input["key"] = json!("22222222222222222222222222222222");
+    input["state"] = serde_json::from_str(&doc.save_state_json(false).unwrap()).unwrap();
+    let original = input["format_envelope"].clone();
+    for (field, value) in [
+        ("raw_sha256", json!("0".repeat(64))),
+        ("source_slots_sha256", json!("0".repeat(64))),
+        ("slot_count", json!(1)),
+        ("columns", json!({"source":0,"target":0})),
+        ("columns", Value::Null),
+        ("kind", json!("unknown")),
+        ("raw", json!(false)),
+    ] {
+        input["format_envelope"] = original.clone();
+        input["format_envelope"][field] = value;
+        let mut restored = ManuscriptSession::open_json(&input.to_string()).unwrap();
+        type_at(&mut restored, 0, "A\n\n");
+        assert_eq!(
+            query(&mut restored, r#"{"op":"slots"}"#)["units"],
+            json!([[[3, 4], [3, 4]]]),
+            "{field}"
+        );
+        assert_eq!(restored.overview().unresolved, 1);
+    }
+}
+
+#[test]
+fn restored_slots_follow_source_edits_and_unit_boundaries_through_history() {
+    let (_, mut input) = import_request("csv", "source,target\n甲,\n乙,B\n丙,C\n");
+    let imported = ManuscriptSession::open_json(&input.to_string()).unwrap();
+    input["key"] = json!("22222222222222222222222222222222");
+    input["state"] = serde_json::from_str(&imported.save_state_json(false).unwrap()).unwrap();
+    let mut doc = ManuscriptSession::open_json(&input.to_string()).unwrap();
+    let can_fill = |doc: &ManuscriptSession| {
+        let mut copy = doc.fork();
+        type_at(&mut copy, 0, "A\n\n");
+        query(&mut copy, r#"{"op":"memory"}"#)[0]["origin"] == "hand"
+    };
+    assert!(can_fill(&doc));
+    doc.edit(Edit::text(Side::Source, 0, 1, "改".into()), false)
+        .unwrap();
+    assert!(!can_fill(&doc));
+    doc.undo().unwrap();
+    assert!(can_fill(&doc));
+    doc.redo().unwrap();
+    assert!(!can_fill(&doc));
+    doc.undo().unwrap();
+    doc.merge_units([3, 7], [0, 4]).unwrap();
+    assert!(!can_fill(&doc));
+    doc.split_unit([3, 7], [0, 4]).unwrap();
+    assert!(can_fill(&doc));
+    doc.undo().unwrap();
+    assert!(!can_fill(&doc));
+    doc.redo().unwrap();
+    assert!(can_fill(&doc));
 }
 
 #[test]

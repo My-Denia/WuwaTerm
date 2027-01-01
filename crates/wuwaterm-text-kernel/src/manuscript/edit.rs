@@ -139,17 +139,17 @@ pub(super) struct Insertion {
 struct Vacancy {
     pending: std::ops::Range<usize>,
     target: Span,
-    suffix: Option<Unit>,
 }
 
 impl Document {
     // A paragraph count can change on Enter or the first ink after a
     // separator. Subsequent letters in loose text stay on the local path.
-    pub(super) fn may_separate(&self, at: usize, insert: &str, loose: bool) -> bool {
-        insert.contains(['\r', '\n'])
-            || loose
-                && (at == 0 || space(self.target.char(at - 1)))
-                && insert.chars().any(|c| !space(c))
+    pub(super) fn may_fill_slot(&self, at: usize, insert: &str, loose: bool) -> bool {
+        self.structured_slots.is_some()
+            && (insert.contains(['\r', '\n'])
+                || loose
+                    && (at == 0 || space(self.target.char(at - 1)))
+                    && insert.chars().any(|c| !space(c)))
     }
 
     fn vacancy(&self, at: usize, n: usize) -> Option<Vacancy> {
@@ -181,20 +181,10 @@ impl Document {
             .checked_sub(1)
             .map_or(0, |i| self.units[i].t.unwrap()[1]);
         let mut right = self.target.len_chars();
-        let mut suffix = None;
         if let Some(next) = self.units.get(end) {
-            let [start, stop] = next.t?;
-            right = start;
-            if at > start {
-                let record = run.suffix.as_ref()?;
-                if record.id != next.record.id {
-                    return None;
-                }
-                suffix = Some(Unit {
-                    s: next.s,
-                    t: Some([at + n, stop + n]),
-                    record: record.clone(),
-                });
+            right = next.t?[0];
+            if at > right && run.suffix.as_ref()?.id != next.record.id {
+                return None;
             }
         }
         // Never adopt pre-existing loose text or an inline fragment.
@@ -213,7 +203,6 @@ impl Document {
         Some(Vacancy {
             pending: first..end,
             target: [left, right.max(at) + n],
-            suffix,
         })
     }
 
@@ -227,10 +216,12 @@ impl Document {
         {
             return false;
         }
-        let units = Arc::make_mut(&mut self.units);
-        let separated = gap.suffix.is_some();
-        if let Some(original) = gap.suffix {
-            units[gap.pending.end] = original;
+        if !self
+            .structured_slots
+            .as_ref()
+            .is_some_and(|slots| slots.matches(&self.source, &self.units))
+        {
+            return false;
         }
         // Single line breaks belong to the cell. When there are fewer
         // paragraphs than vacancies, leave the new text for explicit pairing.
@@ -240,8 +231,9 @@ impl Document {
             .filter_map(|(start, end)| core(&self.target, [x + start, x + end]))
             .collect::<Vec<_>>();
         if spans.len() != gap.pending.len() {
-            return separated;
+            return false;
         }
+        let units = Arc::make_mut(&mut self.units);
         for (unit, span) in units[gap.pending].iter_mut().zip(spans) {
             unit.reset(Hand);
             unit.t = Some(span);
@@ -558,7 +550,7 @@ impl Document {
         }
         let vacancy = if local_linked.is_none()
             && self.insertion.is_some()
-            && self.may_separate(lo, insert, owner.is_none())
+            && self.may_fill_slot(lo, insert, owner.is_none())
         {
             self.vacancy(lo, n)
         } else {
@@ -620,10 +612,28 @@ impl Document {
         let mut taken = vec![];
         let items = Arc::make_mut(&mut self.units);
         let mut fill = side == Source && writing && owner.is_none();
+        let mut separated = false;
         let mut update = |index: usize, unit: &mut Unit| {
             let Some(span) = unit.range(side) else {
                 return true;
             };
+            // Typing at the start of a translation provisionally edits it.
+            // Once a blank line separates the prefix, the untouched suffix
+            // gets its original record back, even without a file or a gap.
+            if side == Target
+                && span[0] < lo
+                && lo < span[1]
+                && insert.contains(['\r', '\n'])
+                && let Some(record) = self.insertion.as_ref().and_then(|run| run.suffix.as_ref())
+                && record.id == unit.record.id
+                && let Some([_, end]) = core(body, [span[0], after[1]])
+                && body.slice(end..after[1]).len_lines() >= 3
+            {
+                unit.t = Some([after[1], span[1] + n]);
+                unit.record = record.clone();
+                separated = true;
+                return true;
+            }
             let mut next = mapped(span, r, n);
             let extend = owner == Some(index);
             if extend {
@@ -798,7 +808,9 @@ impl Document {
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
         let had_taken = !taken.is_empty();
-        if local_linked.is_some() && (fill || had_taken || removed_any || target_link_changed) {
+        if local_linked.is_some()
+            && (separated || fill || had_taken || removed_any || target_link_changed)
+        {
             changes.unwrap().structural = true;
             return;
         }
@@ -898,6 +910,7 @@ impl Document {
         }
 
         let structural = vacancy.is_some_and(|gap| self.fill_vacancy(gap))
+            || separated
             || removed_any
             || target_link_changed
             || moving

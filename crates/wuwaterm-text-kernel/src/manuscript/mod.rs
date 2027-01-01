@@ -283,6 +283,7 @@ struct Document {
     session: Arc<Session>,
     source: Rope,
     target: Rope,
+    structured_slots: Option<Arc<api::VerifiedSlots>>,
     units: Arc<Vec<Unit>>,
     gaps: [(usize, isize); 2],
     // Disconnected target intervals left behind by a deleted source.
@@ -552,6 +553,7 @@ impl Document {
             }),
             source: Rope::from_str(&source),
             target: Rope::from_str(&target),
+            structured_slots: None,
             units: Arc::default(),
             gaps: Default::default(),
             orphans: Arc::default(),

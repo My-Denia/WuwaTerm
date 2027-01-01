@@ -1,6 +1,74 @@
 //! Shared session requests and summaries for WASM and PyO3.
 //! Only opening a document sends both texts, and only saving writes state.
 use super::*;
+use crate::formats::{ColumnSelection, FormatKind, delimited, json, sha256, srt};
+
+/// Only the normalized source slots survive opening. The raw file and its
+/// digests belong to the outer workfile, never to manuscript history.
+pub(super) struct VerifiedSlots(Vec<String>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormatEnvelope {
+    kind: FormatKind,
+    raw: String,
+    columns: Value,
+    raw_sha256: String,
+    slot_count: usize,
+    source_slots_sha256: String,
+}
+
+impl VerifiedSlots {
+    fn verify(value: Value) -> Option<Self> {
+        value.as_object()?;
+        let FormatEnvelope {
+            kind,
+            raw,
+            columns,
+            raw_sha256,
+            slot_count,
+            source_slots_sha256,
+        } = serde_json::from_value(value).ok()?;
+        let slots = match kind {
+            FormatKind::Csv | FormatKind::Tsv => {
+                // A stored selection is explicit, including a null target.
+                columns.get("target")?;
+                let cols: ColumnSelection = serde_json::from_value(columns).ok()?;
+                delimited::parse_delimited(&raw, kind, Some(cols))
+                    .ok()?
+                    .source_slots
+            }
+            FormatKind::Srt if columns.is_null() => srt::parse_srt(&raw).ok()?.source_slots,
+            FormatKind::Json if columns.is_null() => {
+                json::parse_structured_json(&raw).ok()?.source_slots
+            }
+            _ => return None,
+        };
+        (slots.len() == slot_count
+            && sha256::sha256_hex(raw.as_bytes()) == raw_sha256
+            && sha256::sha256_slots_hex(&slots) == source_slots_sha256)
+            .then_some(Self(slots))
+    }
+
+    // Called only for a separated insertion on a materialized document.
+    // The format parsers join slot cores with a blank line. Matching the
+    // text alone would also accept a unit merged across two file slots.
+    pub(super) fn matches(&self, source: &Rope, units: &[Unit]) -> bool {
+        if units.len() != self.0.len() {
+            return false;
+        }
+        let mut end = 0;
+        for (unit, slot) in units.iter().zip(&self.0) {
+            let [a, b] = unit.s;
+            let separator = if end == 0 { "" } else { "\n\n" };
+            if source.slice(end..a) != separator || source.slice(a..b) != slot.as_str() {
+                return false;
+            }
+            end = b;
+        }
+        end == source.len_chars()
+    }
+}
 
 fn default_true() -> bool {
     true
@@ -15,6 +83,7 @@ pub(super) enum Action {
         target: String,
         units: Option<Vec<Seed>>,
         state: Option<Value>,
+        format_envelope: Option<Value>,
         alignments: Option<Vec<Pair>>,
         #[serde(default)]
         confirmed: Vec<Span>,
@@ -229,6 +298,7 @@ impl Document {
             source,
             target,
             state,
+            format_envelope,
             units,
             alignments,
             confirmed,
@@ -253,6 +323,11 @@ impl Document {
                 doc.inferred = false;
             }
         }
+        // A damaged or absent skeleton must never cost the author either
+        // text or any independently established links.
+        doc.structured_slots = format_envelope
+            .and_then(VerifiedSlots::verify)
+            .map(Arc::new);
         Ok(doc)
     }
 }

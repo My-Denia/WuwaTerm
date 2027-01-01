@@ -201,6 +201,16 @@ export interface ColumnSelection {
   target?: number | null;
 }
 
+/** The outer workfile skeleton. The kernel verifies it again on open. */
+export interface ManuscriptFormatEnvelope {
+  kind: StructuredFormatKind;
+  raw: string;
+  columns: Required<ColumnSelection> | null;
+  raw_sha256: string;
+  slot_count: number;
+  source_slots_sha256: string;
+}
+
 export interface SrtCueMetric {
   cue_index: number;
   slot_start: number | null;
@@ -697,7 +707,8 @@ export class ManuscriptSessionHandle {
 }
 export class WuwaTermTextKernel {
   openManuscriptSession(input: { key: string; source: string; target: string; state?: object;
-    units?: object[]; alignments?: object[] | null; confirmed?: ManuscriptSpan[] }): ManuscriptSessionHandle;
+    units?: object[]; alignments?: object[] | null; confirmed?: ManuscriptSpan[];
+    format_envelope?: ManuscriptFormatEnvelope | null }): ManuscriptSessionHandle;
   constructor(instance: WebAssembly.Instance);
   version(): KernelVersionInfo;
   tmDispatch(request: { op: string; [field: string]: unknown }):
