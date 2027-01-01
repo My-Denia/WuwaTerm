@@ -8,11 +8,10 @@ import {
   validEntityProfiles,
 } from '../lib/manuscript.js';
 import { ENTITY_PROFILE_PRONOUN_VALUES } from '../lib/generated/manuscript-contract.ts';
-import { buildFixtures } from '../scripts/build-manuscript-v7-fixtures.mjs';
-import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
-// contracts/manuscript-v7/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, both JSON Schemas,
+// contracts/manuscript-v7/SPEC.md: the frozen fixtures, the shipped reader and writer, both JSON Schemas,
 // and migration to the current container.
 
 const dir = new URL('../contracts/manuscript-v7/', import.meta.url);
@@ -27,9 +26,7 @@ const v6Schema = JSON.parse(readFileSync(new URL('contracts/manuscript-v6/schema
 const small = c => !c.pad_to_bytes || c.pad_to_bytes <= 2 * 1_048_576;
 const profile = (name, rest = {}) => ({ name, rendering: '', pronoun: '', address: '', ...rest });
 
-test('a. the generator output equals the committed bytes and cases.json indexes every fixture once', () => {
-  const files = buildFixtures();
-  for (const [name, content] of files) assert.equal(read(name), content, name);
+test('a. cases.json indexes every committed v7 fixture once', () => {
   const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
   const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
   // The canonical downgrades are companions, not v7 cases of their own.

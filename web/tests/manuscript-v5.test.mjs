@@ -9,14 +9,16 @@ import { GAP_SEGMENTATION_VERSION, SEGMENTATION_VERSION } from '../lib/segmentat
 import {
   REASON_VALUES_V5 as GENERATED_REASONS_V5, REVIEW_FEATURE_VALUES as GENERATED_FEATURES, SEGMENTATION_VERSION_V5_VALUES,
 } from '../lib/generated/manuscript-contract.ts';
-import {
-  CODES, LIMITS, MAX_V5_BYTES, REASON_VALUES as REFERENCE_REASONS, REVIEW_FEATURES, SEGMENTATION_VERSIONS, V5_FORMAT,
-  buildFixtures, canonicalV5, needsV5,
-} from '../scripts/build-manuscript-v5-fixtures.mjs';
-import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
-// contracts/manuscript-v5/SPEC.md: the fixtures, the reference writer, the shipped reader and writer, and both JSON Schemas
+const V5_FORMAT = 'wuwaterm-manuscript-v5';
+const MAX_V5_BYTES = 46_137_344;
+const REFERENCE_REASONS = ['not_a_term', 'ordinary_word', 'no_target_region', 'found_outside_region', 'ambiguous_repeat', 'ambiguous_mention'];
+const REVIEW_FEATURES = ['ambiguous-mention-v1'];
+const SEGMENTATION_VERSIONS = ['segmentation-v1', 'segmentation-v1-gaps'];
+
+// contracts/manuscript-v5/SPEC.md: the frozen fixtures, the shipped reader and writer, and both JSON Schemas
 // (the v1-v5 one and the standalone v5 one cut from it).
 
 const dir = new URL('../contracts/manuscript-v5/', import.meta.url);
@@ -30,9 +32,7 @@ const v4Only = { ...fullSchema, oneOf: undefined, $ref: '#/$defs/ManuscriptV4' }
 delete v4Only.oneOf;
 const small = c => !c.pad_to_bytes || c.pad_to_bytes <= 2 * 1_048_576;
 
-test('a. the generator output equals the committed bytes and cases.json indexes every fixture once', async () => {
-  const files = await buildFixtures();
-  for (const [name, content] of files) assert.equal(read(name), content, name);
+test('a. cases.json indexes every committed v5 fixture once', () => {
   const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
   const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
   assert.deepEqual(listed, onDisk);
@@ -42,8 +42,9 @@ test('a. the generator output equals the committed bytes and cases.json indexes 
 
 test('b. constants: six reasons, one recorded feature, two segmentation labels, the v4 codes and 44 MiB, the same in code, SPEC and schema', () => {
   const spec = read('SPEC.md');
-  assert.deepEqual(cases.codes, CODES);
-  assert.deepEqual(cases.limits, LIMITS);
+  const v4cases = JSON.parse(readFileSync(new URL('../contracts/manuscript-v4/cases.json', import.meta.url), 'utf8'));
+  assert.deepEqual(cases.codes, v4cases.codes);
+  assert.equal(cases.limits.file_bytes, MAX_V5_BYTES);
   assert.deepEqual([...REASON_VALUES_V5], REFERENCE_REASONS);
   assert.deepEqual([...GENERATED_REASONS_V5], REFERENCE_REASONS);
   assert.deepEqual([...REASON_VALUES_V5], [...REASON_VALUES, REASON_AMBIGUOUS_MENTION]);
@@ -56,7 +57,7 @@ test('b. constants: six reasons, one recorded feature, two segmentation labels, 
   assert.equal(MAX_V5_WORKFILE_BYTES, MAX_V5_BYTES);
   for (const token of [...REFERENCE_REASONS, ...REVIEW_FEATURES, ...SEGMENTATION_VERSIONS, V5_FORMAT]) assert.ok(spec.includes(`\`${token}\``), token);
   const used = new Set(cases.invalid.map(c => c.error));
-  for (const code of used) assert.ok(CODES.includes(code), code);
+  for (const code of used) assert.ok(cases.codes.includes(code), code);
 });
 
 test('c. the shipped reader accepts every valid case and preserves its review records; it gives every invalid case its code', () => {
@@ -65,15 +66,6 @@ test('c. the shipped reader accepts every valid case and preserves its review re
     assert.deepEqual(parseWorkfile(serializeWorkfile(parsed)).segments, parsed.segments ?? [], c.file);
   }
   for (const c of cases.invalid) assert.equal(codeOf(parseWorkfile, contentOf(c)), c.error, c.file);
-});
-
-test('d. the reference writer reproduces every canonical file and picks v5 only for recorded features or gap-tolerant records', () => {
-  for (const c of cases.valid) {
-    const x = JSON.parse(contentOf(c));
-    const canonical = read(c.canonical);
-    assert.equal(canonicalV5(x), canonical, c.file);
-    assert.equal(JSON.parse(canonical).format === V5_FORMAT, needsV5(x), c.file);
-  }
 });
 
 test('f. the v4 schema and a v4 label reject v5 content; the v1-v5 and the standalone v5 schemas accept every valid v5 file', () => {

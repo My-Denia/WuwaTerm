@@ -3,9 +3,7 @@
 Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both parsers and both writers
 implement this file together with [`../manuscript-v3/SPEC.md`](../manuscript-v3/SPEC.md),
 which v4 changes only where this file says so. `cases.json` in this directory is the
-shared fixture index. Regenerate the fixtures with
-`node scripts/build-manuscript-v4-fixtures.mjs --write`; without `--write`, the script
-only checks that the committed bytes are current.
+shared frozen fixture index.
 
 v4 exists because one review can now return, and one person can now decide, more than 32
 things at once. The v1 to v3 formats cap every list of findings, choices and resolutions

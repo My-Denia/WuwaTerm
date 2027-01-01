@@ -5,8 +5,9 @@ import {
   MAX_CHOICES, MAX_V4_CHOICES, MAX_V4_WORKFILE_BYTES, MAX_V3_WORKFILE_BYTES, REASON_VALUES, REPORT_V4, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V4,
   canonicalManuscript, parseWorkfile, serializeWorkfile, validReport,
 } from '../lib/manuscript.js';
-import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
-import { REASON_VALUES as REFERENCE_REASONS } from '../scripts/build-manuscript-v4-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
+
+const REFERENCE_REASONS = ['not_a_term', 'ordinary_word', 'no_target_region', 'found_outside_region', 'ambiguous_repeat'];
 
 // The real lib/manuscript.js against the shared v4 fixtures. tests/manuscript-v4.test.mjs checks the fixtures with a
 // reference writer; this file checks that the shipped reader and writer agree with contracts/manuscript-v4/SPEC.md.

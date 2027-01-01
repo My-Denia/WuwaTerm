@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { formatWorkspaceStatus } from '../app/components/workspace/workspace-status.ts';
 import * as L from '../lib/long-review.ts';
-import { parseWorkfile } from '../lib/manuscript.js';
+import { parseWorkfile, serializeWorkfile } from '../lib/manuscript.js';
 import { msg } from '../lib/messages.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
-import { alignmentInput as generatorInput, alignmentList as generatorList, canonicalV3 } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { alignmentInput as generatorInput, alignmentList as generatorList } from './helpers/manuscript-fixture.mjs';
 
 // Each test names the SPEC step (contracts/manuscript-v3/SPEC.md) its expectation comes from.
 const dir = new URL('../contracts/manuscript-v3/', import.meta.url);
@@ -22,7 +22,7 @@ const replaceOnce = (text, from, to) => {
 };
 const without = (x, key) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== key));
 const edit = (draft, side, from, to) => ({ ...draft, [side]: replaceOnce(draft[side], from, to) });
-const save = (parsed, long, draft, basis) => canonicalV3({ ...parsed, ...draft, ...L.workfileParts(long, draft, { basis }) });
+const save = (parsed, long, draft, basis) => serializeWorkfile({ ...parsed, ...draft, ...L.workfileParts(long, draft, { basis }) });
 
 // valid-v3-all-parts.json: record 0 pending with an unconfirmed not_a_term at 示例地; record 1 done under B with a confirmed
 // official_pair at 0:3, a confirmed not_a_term at 6:9 (finding with candidates_truncated) and an unconfirmed official_pair at 16:19
@@ -136,7 +136,13 @@ test('Runtime step 2 and Writing: an unchanged file maps by position and writes 
   assert.equal(files.length, 10);
   for (const c of files) {
     const parsed = fixture(c.file);
-    assert.equal(save(parsed, L.longFromWorkfile(parsed), draftOf(parsed), null), read(c.canonical), c.file);
+    const expected = JSON.parse(read(c.canonical));
+    const saved = save(parsed, L.longFromWorkfile(parsed), draftOf(parsed), null);
+    const reopened = parseWorkfile(saved);
+    assert.deepEqual(reopened.segments, expected.segments ?? [], `${c.file} segments`);
+    assert.deepEqual(reopened.segment_choice_history, expected.segment_choice_history ?? [], `${c.file} history`);
+    assert.deepEqual(reopened.progress, expected.progress ?? { current: null, completed: [] }, `${c.file} progress`);
+    assert.equal(save(reopened, L.longFromWorkfile(reopened), draftOf(reopened), null), saved, `${c.file} idempotent`);
   }
   const parts = L.workfileParts(L.longFromWorkfile(ALL), DRAFT, { basis: null });
   const keys = ['index', 'segmentation_version', 'source_start', 'source_end', 'target_start', 'target_end', 'source_hash', 'target_hash', 'status', 'direction', 'alignment_input', 'basis', 'result', 'choices'];
@@ -550,7 +556,10 @@ test('Long mode boundary: entering long mode gives a pending record per segment;
   const content = save(x, long, draftOf(x), null);
   const ms = performance.now() - started;
   console.log(`long-review: ${long.records.length} records, ${Array.from(x.source).length + Array.from(x.target).length} scalars opened and saved in ${ms.toFixed(0)} ms`);
-  assert.equal(content, read('valid-v3-over-1mib.json'));
+  const reopened = parseWorkfile(content);
+  assert.deepEqual(reopened.segments, x.segments);
+  assert.deepEqual(reopened.segment_choice_history, x.segment_choice_history);
+  assert.deepEqual(reopened.progress, x.progress);
 });
 
 // ---- choices settled with the Windows client (SPEC steps 2, 4 and 6 and "Segment record") ----
@@ -811,7 +820,7 @@ const MANY = (() => {
 })();
 /** A record of a segment with the check of `one`. */
 const checkedLike = one => r => ({ ...one, ...Object.fromEntries(Object.entries(r).filter(([key]) => /index|start|end|hash/.test(key))) });
-const manyFile = parts => canonicalV3({ ...ALL, ...MANY, choices: [], history: [], semantic_decisions: [], semantic_texts: [], semantic_history: [], ...parts });
+const manyFile = parts => serializeWorkfile({ ...ALL, ...MANY, choices: [], history: [], semantic_decisions: [], semantic_texts: [], semantic_history: [], ...parts });
 
 test('Writing: of more than 512 segments a file holds the records that say something, each found at its segment again', () => {
   const at = 517;

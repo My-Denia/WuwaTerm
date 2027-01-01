@@ -1,9 +1,7 @@
 # Manuscript format v3 (`wuwaterm-manuscript-v3`)
 
 Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both parsers and both writers
-implement this file. `cases.json` in this directory is the shared fixture index.
-Regenerate the fixtures with `node scripts/build-manuscript-v3-fixtures.mjs --write`;
-without `--write`, the script only checks that the committed bytes are current.
+implement this file. `cases.json` in this directory is the shared frozen fixture index.
 
 v3 makes long-manuscript term review resumable. For each segment, it saves a compact
 term result, the inputs and basis that the result was computed under, and the user's

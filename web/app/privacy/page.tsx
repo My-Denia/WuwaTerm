@@ -1,11 +1,11 @@
 import { documentMetadata } from '@/lib/public-metadata';
-import { msg } from '@/lib/messages';
 import { readUiLanguage } from '../ui-language-server';
 import { PrivacyBody } from '../components/privacy-body';
+import { privacyMsg } from './messages';
 
 export async function generateMetadata() {
-  const m = msg(await readUiLanguage());
-  return documentMetadata(m.privacy.title, m.privacy.description, '/privacy');
+  const p = privacyMsg(await readUiLanguage());
+  return documentMetadata(p.title, p.description, '/privacy');
 }
 export default function Privacy() {
   return <PrivacyBody />;

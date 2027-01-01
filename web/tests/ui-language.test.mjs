@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { runStatusLine } from '../app/components/workspace/workspace-status.ts';
+import { limitsMsg } from '../app/limits/messages.ts';
+import { privacyMsg } from '../app/privacy/messages.ts';
 import { failureDetails, fill, llmFailureDetailMessage, msg, summaryHeadline, summarySentence } from '../lib/messages.ts';
+import { semanticMsg } from '../lib/semantic-messages.ts';
 import { installLocalCore } from '../lib/ui-runtime.ts';
 import { htmlLang, numberLocale, ogLocale, uiLanguageOrZh } from '../lib/ui-language.ts';
 import { summarizeReview, summarizeReviewParts } from '../lib/review-report.js';
@@ -11,10 +14,10 @@ import { compareReports, parseWorkfile } from '../lib/manuscript.js';
 
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
 // English copy may legitimately show Chinese only where a Chinese term itself
-// is the content: the zh button label, the decorative hero eyebrow, and the
-// zh-term lookup example. Unit suffixes are legitimately empty in English.
-const EN_CJK_ALLOWLIST = new Set(['language.zh', 'terms.placeholder', 'privacy.s2p3']);
-const EN_EMPTY_ALLOWLIST = new Set(['pool.termsUnit', 'pool.charactersUnit']);
+// is the content: the zh button label and the zh-term lookup example.
+// Unit suffixes and the neutral semantic term-effect label are legitimately empty in English.
+const EN_CJK_ALLOWLIST = new Set(['language.zh', 'terms.placeholder']);
+const EN_EMPTY_ALLOWLIST = new Set(['pool.termsUnit', 'pool.charactersUnit', 'termEffects.none']);
 
 function shape(value) {
   if (Array.isArray(value)) return value.map(shape);
@@ -32,18 +35,32 @@ function leaves(value, prefix = '', out = []) {
   return out;
 }
 
-test('zh and en catalogs share the exact same key structure', () => {
+test('zh and en catalogs share the exact same key structure across workbench and route modules', () => {
   assert.deepEqual(shape(msg('en')), shape(msg('zh')));
+  assert.deepEqual(shape(semanticMsg('en')), shape(semanticMsg('zh')));
+  for (const selfHosted of [false, true]) {
+    assert.deepEqual(shape(privacyMsg('en', selfHosted)), shape(privacyMsg('zh', selfHosted)));
+    assert.deepEqual(shape(limitsMsg('en', selfHosted)), shape(limitsMsg('zh', selfHosted)));
+  }
 });
 
 test('every en leaf is nonempty and free of untranslated CJK outside the term allowlist', () => {
-  for (const [path, value] of leaves(msg('en'))) {
-    assert.equal(typeof value, 'string', `en ${path} must be a string`);
-    if (!EN_EMPTY_ALLOWLIST.has(path)) {
-      assert.equal(value.length > 0, true, `en ${path} must not be empty`);
-    }
-    if (!EN_CJK_ALLOWLIST.has(path) && !path.startsWith('productNotes[')) {
-      assert.equal(CJK.test(value), false, `en ${path} leaks CJK copy: ${value}`);
+  for (const [label, catalog] of [
+    ['messages', msg('en')],
+    ['semantic', semanticMsg('en')],
+    ['privacy', privacyMsg('en', false)],
+    ['privacy-selfhost', privacyMsg('en', true)],
+    ['limits', limitsMsg('en', false)],
+    ['limits-selfhost', limitsMsg('en', true)],
+  ]) {
+    for (const [path, value] of leaves(catalog)) {
+      assert.equal(typeof value, 'string', `${label} en ${path} must be a string`);
+      if (!EN_EMPTY_ALLOWLIST.has(path)) {
+        assert.equal(value.length > 0, true, `${label} en ${path} must not be empty`);
+      }
+      if (!EN_CJK_ALLOWLIST.has(path) && !path.startsWith('productNotes[')) {
+        assert.equal(CJK.test(value), false, `${label} en ${path} leaks CJK copy: ${value}`);
+      }
     }
   }
 });

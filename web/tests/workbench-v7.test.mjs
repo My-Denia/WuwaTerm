@@ -14,6 +14,7 @@ import {
   parseWorkfile,
 } from '../lib/manuscript.js';
 import { msg } from '../lib/messages.ts';
+import { limitsMsg } from '../app/limits/messages.ts';
 import { canonicalOf, createWorkbenchController, workPresent } from '../lib/workbench-controller.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
@@ -583,6 +584,6 @@ test('entityProfiles and resume help describe manuscript persistence across both
     const catalog = msg(lang);
     const ep = catalog.entityProfiles;
     assert.ok(/\bv7\b/iu.test(ep.sessionNote), `${lang}: sessionNote mentions v7`);
-    assert.ok(catalog.limits.s3p1.includes('wuwaterm-manuscript.json'), `${lang}: resume help names the download`);
+    assert.ok(limitsMsg(lang).s3p1.includes('wuwaterm-manuscript.json'), `${lang}: resume help names the download`);
   }
 });
