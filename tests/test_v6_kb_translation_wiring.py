@@ -139,6 +139,17 @@ def test_scanner_projects_compositions_and_expansions_to_source():
         assert [ref.zh for ref in scanner.scan(text, to_chinese=True)] == ["咖啡馆", "游戏模式"]
         assert [ref.zh for ref in scanner.scan(text.lower(), to_chinese=True)] == ["咖啡馆"]
 
+    # Unmatched lines still shift subsequent offsets. Internal line breaks
+    # preserve the per-group deduplication boundary, including empty groups.
+    groups = ("ﬁ\n\n鸣潮\n鸣潮", "", "가\n鸣潮，", "鸣潮")
+    assert [[ref.source for ref in refs] for refs in scanner.scan_groups(groups, to_chinese=False)] == [
+        ["鸣潮"], [], ["鸣潮"], ["鸣潮"],
+    ]
+    english = ("ß\nCafe\u0301 Game Mode", "game mode\nＧame Mode", "ﬁ\n\nCafé")
+    assert [[ref.zh for ref in refs] for refs in scanner.scan_groups(english, to_chinese=True)] == [
+        ["咖啡馆", "游戏模式"], ["游戏模式"], ["咖啡馆"],
+    ]
+
 
 def test_scanner_skips_orphaned_traditional_rows():
     scanner = UnifiedLexiconScanner(

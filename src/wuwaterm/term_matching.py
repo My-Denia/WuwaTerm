@@ -771,6 +771,34 @@ def _source_spans(raw: str, nfkc: str, *, casefold: bool) -> list[tuple[int, int
     return spans
 
 
+def _project_hits(
+    raw: str, nfkc: str, hits: Sequence[tuple[int, int, int]], *, casefold: bool,
+) -> Iterator[tuple[int, int]]:
+    """Project ordered native hits one matching line at a time, even within a group."""
+    # LF survives normalization, blocks composition and cannot occur in a key.
+    base = folded = index = 0
+    for line, composed in zip(raw.split("\n"), nfkc.split("\n"), strict=True):
+        width = len(composed.casefold()) if casefold else len(composed)
+        limit = folded + width
+        if hits[index][0] < limit:
+            # Equal lengths alone can hide simultaneous composition and expansion.
+            spans = None
+            if line != composed or width != len(line):
+                spans = _source_spans(line, composed, casefold=casefold)
+            while hits[index][0] < limit:
+                start, end, _ = hits[index]
+                if spans is None:
+                    yield base + start - folded, base + end - folded
+                else:
+                    matched = spans[start - folded:end - folded]
+                    yield base + min(a for a, _ in matched), base + max(b for _, b in matched)
+                index += 1
+                if index == len(hits):
+                    return
+        base += len(line) + 1
+        folded = limit + 1
+
+
 class UnifiedLexiconScanner:
     """Two directional automata built once per validated dictionary/KB pair."""
 
@@ -871,16 +899,14 @@ class UnifiedLexiconScanner:
             starts.append(starts[-1] + len(group) + 1)
         nfkc = unicodedata.normalize("NFKC", raw)
         normalized = nfkc.casefold() if to_chinese else fold_hant(nfkc)
-        # NFKC can compose and expand within the same string. Only after
-        # ruling out NFKC changes is the length check sufficient: casefold
-        # never contracts and fold_hant is one-to-one.
-        spans = None
-        if nfkc != raw or len(normalized) != len(nfkc):
-            spans = _source_spans(raw, nfkc, casefold=to_chinese)
+        hits = self._scanners[to_chinese].scan_and_select(normalized)
+        projection = None
+        if hits and (nfkc != raw or len(normalized) != len(nfkc)):
+            projection = _project_hits(raw, nfkc, hits, casefold=to_chinese)
         seen: set[tuple[int, int]] = set()
         result: list[list[GlossaryReference]] = [[] for _ in groups]
-        for start, end, idx in self._scanners[to_chinese].scan_and_select(normalized):
-            offset = start if spans is None else spans[start][0]
+        for start, end, idx in hits:
+            offset, stop = (start, end) if projection is None else next(projection)
             group_index = bisect_right(starts, offset) - 1
             if (group_index, idx) in seen:
                 continue
@@ -888,11 +914,7 @@ class UnifiedLexiconScanner:
                 neighbors = normalized[max(0, start - 1):start] + normalized[end:end + 1]
                 if any(ch.isascii() and ch.isalnum() for ch in neighbors):
                     continue
-            if spans is None:
-                source = raw[start:end]
-            else:
-                matched = spans[start:end]
-                source = raw[min(a for a, _ in matched):max(b for _, b in matched)]
+            source = raw[offset:stop]
             choices = [
                 s for s in self._senses[to_chinese][idx]
                 if (not s.uppercase or source.isupper())
