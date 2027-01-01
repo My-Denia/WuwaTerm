@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from tests._product_test_helpers import clear_llm_env, resolution_context_for
-from tests.test_api import bearer, build_client_app, call, issue_device, run
+from tests.test_api import (
+    _synthetic_finding, _synthetic_report, bearer, build_client_app, call, issue_device, run,
+)
 from wuwaterm.application import (
     REVIEW_FEATURE_AMBIGUOUS_MENTION,
     REVIEW_MAX_JSON_BYTES,
@@ -28,13 +30,7 @@ from wuwaterm.review import (
     VERDICT_NEEDS_REVIEW,
     VERDICT_NOT_EVALUATED,
     VERDICT_VERIFIED,
-    ReviewCandidate,
-    ReviewCoverage,
-    ReviewDictionary,
     ReviewFinding,
-    ReviewReport,
-    ReviewSource,
-    ReviewSpan,
 )
 
 MATCHER_V10 = "57428b88978597d95840f56ba0080a4f8fb11d4860fe8ea5532d3c1e7c6a918a"
@@ -253,26 +249,6 @@ def test_ambiguous_resolution_rejections_and_v1_guard(sample_db):
 
     with pytest.raises(ReviewRequestError, match="review-v1 does not accept"):
         review_pair(service, "今汐、椿姐。", "Jinhsi, Camellya.", "en", ambiguous_mentions=True)
-
-
-def _synthetic_finding(index: int, verdict: str, reason: str | None, *, sources: int = 1, pad: int = 0):
-    start = index * 2
-    candidate = ReviewCandidate(
-        zh="今汐", en="Jinhsi", category="resonator",
-        sources=tuple(ReviewSource(source_file=f"RoleInfo.json/{'N' * pad}{n}", source_id=f"Role_{index}_{n}") for n in range(sources)),
-        candidate_id="ab" * 32,
-    )
-    return ReviewFinding(id=f"{start}:{start + 1}:x{index}", verdict=verdict, rule_id=RULE_TERM_PAIR, source_span=ReviewSpan(start=start, end=start + 1, text="x"), target_span=None, candidates=(candidate,), reason=reason)
-
-
-def _synthetic_report(findings) -> ReviewReport:
-    evaluated = sum(1 for f in findings if f.verdict != VERDICT_NOT_EVALUATED)
-    return ReviewReport(
-        source_revision="0" * 64, target_revision="1" * 64, rule_version="review-v2", matcher_revision=MATCHER_REVISION,
-        dictionary=ReviewDictionary(schema_version="2", source_commit="fixture", term_count=1, revision="2" * 64),
-        coverage=ReviewCoverage(evaluated=evaluated, not_evaluated=1 + len(findings) - evaluated, rules=("review.term_pair", "review.sentence_meaning")),
-        findings=tuple(findings),
-    )
 
 
 def test_projection_ordering_and_truncation():

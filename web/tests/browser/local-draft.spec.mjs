@@ -507,6 +507,8 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
   const status = page.getByTestId('local-draft-status');
   await expect(status).toContainText('已暂存到当前浏览器');
   const { drafts } = await readStorage(page);
+  const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await guarded()).toBe(false);
 
   // The serializer unit test exercises the real byte limit. Here control
   // the order of its replies without mounting 44 MiB in the browser.
@@ -545,7 +547,14 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
   await page.evaluate(() => window.finishSave());
   await expect(page.getByTestId('local-draft-error')).toContainText('44 MiB');
   expect((await readStorage(page)).drafts).toEqual(drafts);
-  expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
+  expect(await guarded()).toBe(true);
+  // The cap is terminal for this revision. Even a flush must not ask for its bytes again.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+  });
+  expect(await page.evaluate(() => typeof window.finishSave)).toBe('undefined');
 });
 
 test('a stale recovery choice forks immediately while another tab owns the original', async ({ page, context }) => {
@@ -625,6 +634,9 @@ test('a late serialization after effect cleanup cannot evict the newer saved res
   await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
   const saved = await readStorage(page);
   expect(saved.drafts[0].text).toContain('新稿');
+  // Allow the idle effect to settle before delivering the stale reply.
+  await page.waitForTimeout(750);
+  expect(await page.evaluate(() => window.serializations)).toBe(2);
   const counts = await page.evaluate(async () => {
     const before = window.serializations;
     window.finishOld();

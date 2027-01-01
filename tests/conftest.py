@@ -196,8 +196,8 @@ def sample_db(tmp_path: Path, sample_data_dir: Path) -> Path:
     return db_path
 
 
-def _build_terms_database(db_path: Path, data_dir: Path) -> Path:
-    profile = get_source_profile("dimbreath_legacy")
+def build_terms_database(db_path: Path, data_dir: Path, profile_name: str) -> Path:
+    profile = get_source_profile(profile_name)
     create_database(
         db_path,
         iter_records(data_dir, profile.name),
@@ -228,7 +228,7 @@ def _sample_db_template(data_dir: Path) -> Path:
     if _SAMPLE_DB_TEMPLATE is None:
         root = Path(tempfile.mkdtemp(prefix="wuwaterm-sample-db-"))
         atexit.register(shutil.rmtree, root, ignore_errors=True)
-        _SAMPLE_DB_TEMPLATE = _build_terms_database(root / "terms.db", data_dir)
+        _SAMPLE_DB_TEMPLATE = build_terms_database(root / "terms.db", data_dir, "dimbreath_legacy")
     return _SAMPLE_DB_TEMPLATE
 
 

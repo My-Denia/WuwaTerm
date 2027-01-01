@@ -19,6 +19,7 @@ from wuwaterm.models import TermRecord
 from wuwaterm.name_boundary import load_name_boundary_table
 
 from scripts import verify_db as verify_db_module
+from tests.conftest import provenance
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,14 +139,16 @@ def test_imported_verifier_closes_read_only_connection(monkeypatch, verified_db)
     assert closed == [True]
 
 
-def test_database_creation_requires_measured_provenance(tmp_path):
-    target = tmp_path / "terms.db"
-    target.write_bytes(b"old database")
-
-    with pytest.raises(ValueError, match="measured source_provenance"):
-        create_database(target, [])
-
-    assert target.read_bytes() == b"old database"
+@pytest.mark.parametrize(
+    "measured, message",
+    [(None, "measured source_provenance"), (provenance(), "profile and measured provenance disagree")],
+    ids=["missing", "conflict"],
+)
+def test_database_creation_requires_measured_provenance(verified_db, measured, message):
+    before = verified_db.read_bytes()
+    with pytest.raises(ValueError, match=message):
+        create_database(verified_db, [], get_source_profile("dimbreath_legacy"), measured)
+    assert verified_db.read_bytes() == before
 
 
 @pytest.mark.parametrize(

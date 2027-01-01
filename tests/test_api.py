@@ -26,7 +26,12 @@ from wuwaterm.application import ERROR_INPUT_TOO_LONG, SlidingWindowRateLimiter
 from wuwaterm.constants import SOURCE_PROFILES
 from wuwaterm.db import connect, insert_records
 from wuwaterm.models import TermRecord
-from wuwaterm.review import MAX_SIDE_SCALARS
+from wuwaterm.cjk_span import MATCHER_REVISION
+from wuwaterm.review import (
+    MAX_SIDE_SCALARS, RULE_TERM_PAIR, VERDICT_NOT_EVALUATED, VERDICT_VERIFIED,
+    ReviewCandidate, ReviewCoverage, ReviewDictionary, ReviewFinding, ReviewReport,
+    ReviewSource, ReviewSpan,
+)
 from wuwaterm.translation_policy import LLM_INPUT_CHAR_LIMIT
 from wuwaterm_api import TERM_QUERY_MAX_LENGTH
 from wuwaterm_api.app import create_app
@@ -3665,6 +3670,39 @@ def test_review_invalid_feature_headers(tmp_path, sample_db, version, features):
     response = _review_call(app, token, "今汐。", "Jinhsi.", version=version, features=features)
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
+
+
+def _synthetic_finding(index: int, verdict: str, reason: str | None, *, sources: int = 1, pad: int = 0):
+    start = index * 2
+    candidate = ReviewCandidate(
+        zh="今汐", en="Jinhsi", category="resonator",
+        sources=tuple(ReviewSource(source_file=f"RoleInfo.json/{'N' * pad}{n}", source_id=f"Role_{index}_{n}") for n in range(sources)),
+        candidate_id="ab" * 32,
+    )
+    return ReviewFinding(id=f"{start}:{start + 1}:x{index}", verdict=verdict, rule_id=RULE_TERM_PAIR, source_span=ReviewSpan(start=start, end=start + 1, text="x"), target_span=None, candidates=(candidate,), reason=reason)
+
+
+def _synthetic_report(findings) -> ReviewReport:
+    evaluated = sum(1 for f in findings if f.verdict != VERDICT_NOT_EVALUATED)
+    return ReviewReport(
+        source_revision="0" * 64, target_revision="1" * 64, rule_version="review-v2", matcher_revision=MATCHER_REVISION,
+        dictionary=ReviewDictionary(schema_version="2", source_commit="fixture", term_count=1, revision="2" * 64),
+        coverage=ReviewCoverage(evaluated=evaluated, not_evaluated=1 + len(findings) - evaluated, rules=("review.term_pair", "review.sentence_meaning")),
+        findings=tuple(findings),
+    )
+
+
+@pytest.mark.parametrize("count, truncated", [(128, False), (129, True)])
+def test_dense_review_count_boundary(tmp_path, sample_db, monkeypatch, count, truncated):
+    app, _, token = _client_app(tmp_path, sample_db)
+    report = _synthetic_report([_synthetic_finding(i, VERDICT_VERIFIED, None) for i in range(count)])
+    monkeypatch.setattr("wuwaterm_api.routes.review.review_pair", lambda *a, **kw: report)
+
+    response = _review_call(app, token, "今汐", "Jinhsi", features="dense-128")
+    assert response.status_code == 200, response.text
+    assert len(response.content) < 64 * 1024 - 512  # Room for a 129th short finding.
+    assert len(response.json()["findings"]) == 128
+    assert response.json()["truncated"] is truncated
 
 
 def test_review_dense_page_stays_within_the_json_ceiling(tmp_path, sample_db):
