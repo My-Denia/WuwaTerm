@@ -1,7 +1,11 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { closeFile, documentOf, readTranslationState, releaseDocument } from './draft-ownership.ts';
+import { bisectRight, offsets } from './ownership.ts';
+import { decodeState, encodeState } from './ownership-state.ts';
 import { isLong, longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -18,6 +22,7 @@ import {
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
+  mentionId,
   parseWorkfile,
   sanitizeDuplicateChoices,
   serializeWorkfile,
@@ -45,19 +50,23 @@ import type { UiLanguage } from './ui-language.ts';
 import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './workbench-document-ops.ts';
 import { formatEnvelopeOf, openProtection, restoreFormatEnvelope } from './workbench-protection.ts';
 import type { EntityProfile } from './entity-profiles.ts';
+import { scalarOffset } from './workbench-model.ts';
 import type {
-  Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
-  Report, Resolution, SemanticState, Snapshot,
+  Alignment, Draft, ExportArtifact, ImportFileLike, ImportOutcome, LineEnding, PendingStructuredImport, PendingWorkfile,
+  Report, Resolution, SemanticState, Snapshot, Span,
 } from './workbench-model.ts';
 import { semanticExport, semanticFromWorkfile } from './workbench-persistence.ts';
 import {
+  applyEol,
   canonicalOf,
   cleanSnapshot,
+  detectEol,
   effectiveSubtitleQaPreset,
   emptySubtitleQa,
   errorFrom,
   manuscriptBody,
   reviewSelection,
+  toLf,
   workPresent,
   type WorkbenchHost,
   type WorkbenchSnapshot,
@@ -128,6 +137,129 @@ function structuredImportNotice(kind: StructuredFormatKind): string {
   if (kind === 'csv') return 'importedStructuredCsv';
   if (kind === 'tsv') return 'importedStructuredTsv';
   return 'importedStructuredJson';
+}
+
+type ParsedWorkfile = ReturnType<typeof parseWorkfile>;
+type LfMap = { text: string; eol: LineEnding; map: (scalar: number) => number };
+
+function buildLfMap(raw: string): LfMap {
+  const eol = detectEol(raw);
+  if (!raw.includes('\r')) return { text: raw, eol, map: s => s };
+  const at = offsets(raw);
+  const dropped: number[] = [];
+  for (let i = raw.indexOf('\r\n'); i >= 0; i = raw.indexOf('\r\n', i + 2)) dropped.push(at.point(i));
+  return { text: toLf(raw), eol, map: s => s - bisectRight(dropped, s - 1) };
+}
+
+const remapSpan = (span: Span, lf: LfMap): Span => ({ start: scalarOffset(lf.map(span.start)), end: scalarOffset(lf.map(span.end)), text: toLf(span.text) });
+const remapAlignments = (items: Alignment[] | null, src: LfMap, tgt: LfMap): Alignment[] | null =>
+  items ? items.map(a => ({ source: remapSpan(a.source, src), target: a.target ? remapSpan(a.target, tgt) : null })) : null;
+
+function translationStateDigest(source: string, target: string): string {
+  const enc = new TextEncoder();
+  const hash = sha256.create();
+  for (const body of [source, target]) {
+    const bytes = enc.encode(body);
+    const len = new Uint8Array(8);
+    new DataView(len.buffer).setBigUint64(0, BigInt(bytes.byteLength), true);
+    hash.update(len).update(bytes);
+  }
+  return bytesToHex(hash.digest());
+}
+
+/** One-time LF normalization for legacy v1-v8 workfiles containing `\r`; never touches `format_envelope.raw`. */
+function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; sourceEol: LineEnding; targetEol: LineEnding } {
+  if (!raw.source.includes('\r') && !raw.target.includes('\r')) return { value: raw, sourceEol: '\n', targetEol: '\n' };
+  const src = buildLfMap(raw.source), tgt = buildLfMap(raw.target);
+  const sourceEol = src.eol, targetEol = raw.target ? tgt.eol : src.eol;
+  let translation_state = raw.translation_state;
+  if (raw.format === WORKFILE_FORMAT_V8 && raw.translation_state) {
+    const opened = decodeState(raw.translation_state, raw.source, raw.target);
+    if (opened) {
+      try {
+        const v3 = encodeState(opened, false);
+        translation_state = {
+          ...v3, digest: translationStateDigest(src.text, tgt.text),
+          units: v3.units.map(u => ({
+            s: [src.map(u.s[0]), src.map(u.s[1])] as [number, number],
+            t: u.t ? [tgt.map(u.t[0]), tgt.map(u.t[1])] as [number, number] : null,
+            record: {
+              ...u.record,
+              ...(u.record.draft !== undefined ? { draft: toLf(u.record.draft) } : {}),
+              ...(u.record.before !== undefined ? { before: toLf(u.record.before) } : {}),
+            },
+          })),
+          orphans: v3.orphans.map(([a, b]) => [tgt.map(a), tgt.map(b)] as [number, number]),
+        };
+      } finally { opened.free(); }
+    }
+  }
+  const choices = raw.choices.map(c => {
+    const cSrc = c.source === raw.source ? src : buildLfMap(c.source);
+    let scope = c.scope;
+    if (scope.startsWith('{')) {
+      try {
+        const p = JSON.parse(scope) as { source?: Span; target?: Span | null };
+        if (p.source) scope = JSON.stringify({ source: remapSpan(p.source, cSrc), target: p.target ? remapSpan(p.target, tgt) : p.target ?? null });
+      } catch { /* keep original */ }
+    }
+    return { ...c, source: cSrc.text, source_span: remapSpan(c.source_span, cSrc), scope };
+  });
+  const history = raw.history.map(h => {
+    const hSrc = h.source === raw.source ? src : buildLfMap(h.source);
+    const hTgt = h.target === raw.target ? tgt : buildLfMap(h.target);
+    const idMap = new Map<string, string>();
+    const findings = h.report.findings.map(f => {
+      const source_span = remapSpan(f.source_span, hSrc);
+      const id = mentionId(source_span);
+      idMap.set(f.id, id);
+      return { ...f, id, source_span, target_span: f.target_span ? remapSpan(f.target_span, hTgt) : null };
+    });
+    return {
+      ...h, source: hSrc.text, target: hTgt.text, alignments: remapAlignments(h.alignments, hSrc, hTgt),
+      report: { ...h.report, findings },
+      ...(h.resolutions ? { resolutions: h.resolutions.map(r => ({ ...r, mention_id: idMap.get(r.mention_id) ?? r.mention_id })) } : {}),
+    };
+  });
+  const segments = raw.segments?.map(r => {
+    const source_start = scalarOffset(src.map(r.source_start)), source_end = scalarOffset(src.map(r.source_end));
+    const target_start = scalarOffset(tgt.map(r.target_start)), target_end = scalarOffset(tgt.map(r.target_end));
+    const relS = (p: number) => src.map(r.source_start + p) - source_start;
+    const relT = (p: number) => tgt.map(r.target_start + p) - target_start;
+    return {
+      ...r, source_start, source_end, target_start, target_end,
+      choices: r.choices.map(c => ({
+        ...c, source_span: { start: scalarOffset(relS(c.source_span.start)), end: scalarOffset(relS(c.source_span.end)), text: toLf(c.source_span.text) },
+      })),
+      result: r.result ? {
+        ...r.result,
+        findings: r.result.findings.map(f => ({
+          ...f, source: [scalarOffset(relS(f.source[0])), scalarOffset(relS(f.source[1]))] as [ReturnType<typeof scalarOffset>, ReturnType<typeof scalarOffset>],
+          target: f.target ? [scalarOffset(relT(f.target[0])), scalarOffset(relT(f.target[1]))] as [ReturnType<typeof scalarOffset>, ReturnType<typeof scalarOffset>] : null,
+        })),
+      } : null,
+    };
+  });
+  const semantic_history = raw.semantic_history?.map(sh => (
+    sh.source === raw.source && sh.target === raw.target
+      ? {
+          ...sh, source: src.text, target: tgt.text,
+          segments: sh.segments.map(seg => ({
+            ...seg, source_start: scalarOffset(src.map(seg.source_start)), source_end: scalarOffset(src.map(seg.source_end)),
+            target_start: scalarOffset(tgt.map(seg.target_start)), target_end: scalarOffset(tgt.map(seg.target_end)),
+          })),
+        }
+      : sh
+  ));
+  return {
+    value: {
+      ...raw, source: src.text, target: tgt.text, alignments: remapAlignments(raw.alignments, src, tgt), choices, history,
+      ...(segments !== undefined ? { segments } : {}),
+      ...(semantic_history !== undefined ? { semantic_history } : {}),
+      ...(raw.format === WORKFILE_FORMAT_V8 ? { translation_state } : {}),
+    },
+    sourceEol, targetEol,
+  };
 }
 
 /** Lets the page answer between two steps that each take a while with a long manuscript. */
@@ -274,9 +406,9 @@ export async function importFile(
         return { status: 'imported' };
       }
     }
-    let value;
+    let parsedWorkfile: ParsedWorkfile;
     try {
-      value = parseWorkfile(text);
+      parsedWorkfile = parseWorkfile(text);
     } catch (cause) {
       if ((cause as { code?: unknown } | null)?.code === 'workfile_unsupported_format'
         && /^\s*\{\s*"format"\s*:\s*"wuwaterm-result-v2"/u.test(text.slice(0, 256))) {
@@ -285,6 +417,7 @@ export async function importFile(
       }
       throw cause;
     }
+    const { value, sourceEol, targetEol } = normalizeWorkfileToLf(parsedWorkfile);
     const nextDraft: Draft = { source: value.source, target: value.target, direction: value.direction, alignments: value.alignments };
     preview = nextDraft;
     // v8 says who translated what; a state that does not fit the texts leaves the draft to be read from them.
@@ -352,6 +485,8 @@ export async function importFile(
       formatEnvelope,
       entityProfiles,
       notice: stateNotice ?? v6Notice,
+      sourceEol,
+      targetEol,
       ...(options.localDraft ? { fromLocalDraft: true } : {}),
     };
     const confirm = await confirmIfNeeded();
@@ -455,15 +590,17 @@ export function saveWorkfile(host: WorkbenchHost, options: {
 }
 
 export function exportProseTxt(host: WorkbenchHost): ExportArtifact {
-  const { source, target } = host.getState().draft;
-  const content = target ? `${source}\n\n---\n\n${target}` : source;
+  const { draft: { source, target }, sourceEol, targetEol } = host.getState();
+  const eol = sourceEol === '\r\n' || targetEol === '\r\n' ? '\r\n' : '\n';
+  const content = applyEol(target ? `${source}\n\n---\n\n${target}` : source, eol);
   host.setState({ notice: 'exportProseTxt' });
   return { filename: 'wuwaterm-prose.txt', content, mimeType: 'text/plain;charset=utf-8' };
 }
 
 export function exportTxt(host: WorkbenchHost): ExportArtifact {
+  const { draft: { target }, targetEol } = host.getState();
   host.setState({ notice: 'exportTxt' });
-  return { filename: 'wuwaterm-translation.txt', content: host.getState().draft.target, mimeType: 'text/plain;charset=utf-8' };
+  return { filename: 'wuwaterm-translation.txt', content: applyEol(target, targetEol), mimeType: 'text/plain;charset=utf-8' };
 }
 
 export async function exportStructured(

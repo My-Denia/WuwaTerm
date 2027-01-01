@@ -1,18 +1,18 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { applyDomChangesToRaw, cutText, cutType, diffDomChange, pastedArticle, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type TypedChanges } from '../../lib/editor-coords';
+import { cutText, cutType, offsets, pastedArticle, scalarToRawUtf16, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { Document as Manuscript } from '../../lib/ownership';
-import type { ScalarOffset, Span, Splice } from '../../lib/workbench-model';
+import { scalarOffset, type ScalarOffset, type Span, type Splice } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
 
 export type ReadingPosition = { text: string; range: [number, number]; fraction: number };
 
 /**
- * The thin seam between the workspace and one text editor. The workspace speaks in document terms (scalar spans of the raw
- * text, edits with their IME composition state); the surface owns the DOM details (CRLF folding, selection offsets,
+ * The thin seam between the workspace and one text editor. The workspace speaks in document terms (scalar spans of the LF
+ * text, edits with their IME composition state); the surface owns the DOM details (selection offsets,
  * composition events, scroll ratio sync, inline highlights, and read-only Markdown preview).
  *
  * In `quick` mode (`enhanced = false`), this stays a zero-overhead native `<textarea>` with no CodeMirror bundle loaded.
@@ -162,12 +162,13 @@ function readScrollRatio(element: HTMLElement | null): number | null {
   return Math.min(1, Math.max(0, element.scrollTop / max));
 }
 
-function captureTextareaSnapshot(element: HTMLTextAreaElement, rawText: string): Cm6HandoffState {
+function captureTextareaSnapshot(element: HTMLTextAreaElement, text: string): Cm6HandoffState {
   const backward = element.selectionDirection === 'backward';
   const anchorDom = backward ? element.selectionEnd : element.selectionStart;
   const headDom = backward ? element.selectionStart : element.selectionEnd;
-  const sAnchor = domUtf16ToScalar(rawText, anchorDom);
-  const sHead = domUtf16ToScalar(rawText, headDom);
+  const at = offsets(text);
+  const sAnchor = anchorDom <= text.length ? scalarOffset(at.point(anchorDom)) : null;
+  const sHead = headDom <= text.length ? scalarOffset(at.point(headDom)) : null;
   return {
     focused: document.activeElement === element,
     selection: sAnchor !== null && sHead !== null ? { anchor: sAnchor, head: sHead } : null,
@@ -271,7 +272,7 @@ function TextareaPane({
     if (!el) return;
     // The server renders this box, so it takes typing before the page is ready. React leaves those words on screen at
     // hydration and writes the draft over them at its next render, unless the draft is told about them here.
-    if (el.value !== normalizeLineBreaks(mountValueRef.current)) {
+    if (el.value !== mountValueRef.current) {
       submittedRef.current = el.value;
       latestRef.current = el.value;
       onEditRef.current(el.value, { composing: false });
@@ -279,8 +280,8 @@ function TextareaPane({
     const handoff = consumeRef.current();
     if (handoff) {
       if (handoff.selection) {
-        const anchor = scalarToDomUtf16(latestRef.current, handoff.selection.anchor);
-        const head = scalarToDomUtf16(latestRef.current, handoff.selection.head);
+        const anchor = scalarToRawUtf16(latestRef.current, handoff.selection.anchor);
+        const head = scalarToRawUtf16(latestRef.current, handoff.selection.head);
         if (anchor !== null && head !== null) {
           const backward = anchor > head;
           el.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head), backward ? 'backward' : 'forward');
@@ -302,15 +303,10 @@ function TextareaPane({
       }
     }
     return () => {
-      // Compare in LF coordinates because HTML <textarea>.value always normalizes CRLF/CR to LF.
-      // Only forward an edit if the user genuinely had an unflushed DOM change, preserving untouched CRLF.
-      const expectedDom = normalizeLineBreaks(latestRef.current);
-      if (el.value !== expectedDom) {
-        const delta = diffDomChange(expectedDom, el.value);
-        const nextRaw = delta ? (applyDomChangesToRaw(latestRef.current, [delta]) ?? el.value) : el.value;
-        submittedRef.current = nextRaw;
-        latestRef.current = nextRaw;
-        onEditRef.current(nextRaw, { composing: false });
+      if (el.value !== latestRef.current) {
+        submittedRef.current = el.value;
+        latestRef.current = el.value;
+        onEditRef.current(el.value, { composing: false });
       }
       snapshotRef.current(captureTextareaSnapshot(el, latestRef.current));
     };
@@ -439,7 +435,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     pendingHandoffRef.current = captureTextareaSnapshot(element, text);
     const callback = onCursorChangeRef.current;
     if (!callback) return;
-    const scalar = domUtf16ToScalar(text, element.selectionStart);
+    const scalar = utf16ToScalar(text, element.selectionStart);
     if (scalar !== null) callback(scalar);
   }, []);
 
@@ -496,7 +492,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       return;
     }
     pendingTextareaCaretRef.current = null;
-    const domPos = scalarToDomUtf16(props.value, pending.offset);
+    const domPos = scalarToRawUtf16(props.value, pending.offset);
     if (domPos === null) return;
     element.focus({ preventScroll: true });
     element.setSelectionRange(domPos, domPos);
@@ -519,8 +515,8 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       const text = latest.current;
       if (!element) return false;
       const located = highlightSegments(text, span);
-      const domStart = scalarToDomUtf16(text, span.start);
-      const domEnd = scalarToDomUtf16(text, span.end);
+      const domStart = scalarToRawUtf16(text, span.start);
+      const domEnd = scalarToRawUtf16(text, span.end);
       if (!located || domStart === null || domEnd === null) return false;
       suppressScrollBriefly();
       element.focus({ preventScroll: true });
@@ -536,7 +532,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       const element = box.current;
       const text = latest.current;
       if (!element || element.selectionStart === element.selectionEnd) return null;
-      return rawSpanFromDomRange(text, element.selectionStart, element.selectionEnd);
+      return utf16Span(text, element.selectionStart, element.selectionEnd);
     },
     setCaret(offset, expectedText) {
       if (useCm6Ref.current && cm6Ref.current) {
@@ -548,7 +544,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       const text = latest.current;
       if (element && (expectedText === undefined || text === expectedText)) {
         pendingTextareaCaretRef.current = null;
-        const domPos = scalarToDomUtf16(text, offset);
+        const domPos = scalarToRawUtf16(text, offset);
         if (domPos === null) return;
         element.focus({ preventScroll: true });
         element.setSelectionRange(domPos, domPos);

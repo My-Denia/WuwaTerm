@@ -8,11 +8,11 @@ test('literal duplicates and overlaps retain every distinct raw span', () => {
   assert.equal(spans.length, 2);
   assert.equal(spliceOccurrence(' sound shell / sound shell ', 'sound shell', spans[1], 'Echo').target, ' sound shell / Echo ');
 });
-test('display newlines map back to raw CRLF and CR; bytes outside interval survive', () => {
-  const target = ' 😀\r\nsound\rshell\r\n sound\nshell ';
-  const spans = fragmentOccurrences(target, 'sound\nshell');
-  assert.deepEqual(spans, [{ start: 4, end: 15, text: 'sound\rshell' }, { start: 18, end: 29, text: 'sound\nshell' }]);
-  assert.equal(spliceOccurrence(target, 'sound\nshell', spans[0], 'Echo').target, ' 😀\r\nEcho\r\n sound\nshell ');
+test('multiline LF target matches CRLF/LF fragments across emoji and splices one occurrence', () => {
+  const target = ' 😀\nsound\nshell\n sound\nshell ';
+  const spans = fragmentOccurrences(target, 'sound\r\nshell');
+  assert.deepEqual(spans, [{ start: 3, end: 14, text: 'sound\nshell' }, { start: 16, end: 27, text: 'sound\nshell' }]);
+  assert.equal(spliceOccurrence(target, 'sound\nshell', spans[0], 'Echo').target, ' 😀\nEcho\n sound\nshell ');
 });
 test('empty, whitespace, invalid scalar and nonliteral fragments never select', () => {
   for (const fragment of ['', ' \n ', 'ECHO', '\ud800', '\ude00']) assert.deepEqual(fragmentOccurrences('😀 Echo', fragment), []);

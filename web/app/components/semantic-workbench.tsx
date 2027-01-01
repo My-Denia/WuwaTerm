@@ -5,7 +5,7 @@ import { isTranslated, pairingKnown } from '../../lib/draft-ownership';
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { createRawTextMapper, isBmpText, scalarLength, scalarToRawUtf16, type RawTextMapper } from '../../lib/editor-coords';
+import { isBmpText, offsets, scalarLength, scalarToRawUtf16 } from '../../lib/editor-coords';
 import { SEGMENT_LIMIT } from '../../lib/segmentation.ts';
 import {
   itemDisplayState, runProgress,
@@ -134,10 +134,11 @@ function createSpanMatcher(text: string): (span: Span) => boolean {
   if (isBmpText(text)) {
     return (span) => span.start >= 0 && span.end <= text.length && text.slice(span.start, span.end) === span.text;
   }
-  let mapper: RawTextMapper | null = null;
+  let at: ReturnType<typeof offsets> | null = null;
   return (span) => {
-    mapper ??= createRawTextMapper(text);
-    return mapper.matchesSpan(span.start, span.end, span.text);
+    at ??= offsets(text);
+    return span.start >= 0 && span.start <= span.end && span.end <= at.length
+      && text.slice(at.unit(span.start), at.unit(span.end)) === span.text;
   };
 }
 

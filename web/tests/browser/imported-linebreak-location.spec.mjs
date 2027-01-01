@@ -38,44 +38,46 @@ async function download(page, name) {
   return Buffer.concat(parts);
 }
 
-for (const [label, breaks] of [['CRLF', ['\r\n', '\r\n']], ['CR', ['\r', '\r']], ['mixed', ['\r\n', '\r']]]) {
-  test(`imported ${label} locates source and translation after emoji and line breaks without changing bytes`, async ({ page }) => {
-    const calls = await open(page);
-    const source = `  😀前${breaks[0]}今汐。${breaks[1]}声骸。  `;
-    const target = ` 😀prefix${breaks[0]}Jinhsi.${breaks[1]}Echo. `;
-    const report = fixture(source, target, 'en').report;
-    const content = serializeWorkfile({ source, target, direction: 'en', alignments: null, choices: [],
-      history: [{ source, target, direction: 'en', alignments: null, report, resolutions: [] }] });
-    await page.getByLabel('选择稿件文件').setInputFiles({ name: 'linebreaks.json', mimeType: 'application/json', buffer: Buffer.from(content) });
-    await expect(page.locator('.review-summary')).toContainText('旧报告');
-    await page.getByRole('button', { name: '全部 2', exact: true }).click();
-    const before = await download(page, '保存稿件');
-    const findings = page.locator('.review-findings .term-result');
-    for (let index = 0; index < 2; index += 1) {
-      await findings.nth(index).getByRole('button', { name: '定位原文', exact: true }).click();
-      expect((await readEditorSelection(page, '#review-source')).text).toBe(report.findings[index].source_span.text);
-      await findings.nth(index).getByRole('button', { name: '定位译文', exact: true }).click();
-      expect((await readEditorSelection(page, '#review-target')).text).toBe(report.findings[index].target_span.text);
-    }
-    const after = await download(page, '保存稿件');
-    expect(after.equals(before)).toBe(true);
-    const saved = JSON.parse(after.toString());
-    expect(saved.source).toBe(source);
-    expect(saved.target).toBe(target);
-    expect(saved.history[0].report.source_revision).toBe(report.source_revision);
-    expect(saved.history[0].report.target_revision).toBe(report.target_revision);
-    expect(await download(page, '导出译文')).toEqual(Buffer.from(target));
-    expect(calls.filter(path => path !== '/api/pool')).toEqual([]);
-  });
-}
+test('imported CRLF workfile normalizes to LF, locates findings after emoji, and restores CRLF on plain-text export', async ({ page }) => {
+  const calls = await open(page);
+  const source = '  😀前\r\n今汐。\r\n声骸。  ';
+  const target = ' 😀prefix\r\nJinhsi.\r\nEcho. ';
+  const lfSource = source.replace(/\r\n/g, '\n');
+  const lfTarget = target.replace(/\r\n/g, '\n');
+  const report = fixture(source, target, 'en').report;
+  const content = serializeWorkfile({ source, target, direction: 'en', alignments: null, choices: [],
+    history: [{ source, target, direction: 'en', alignments: null, report, resolutions: [] }] });
+  await page.getByLabel('选择稿件文件').setInputFiles({ name: 'linebreaks.json', mimeType: 'application/json', buffer: Buffer.from(content) });
+  await expect(page.locator('.review-summary')).toContainText('旧报告');
+  await page.getByRole('button', { name: '全部 2', exact: true }).click();
+  const before = await download(page, '保存稿件');
+  const findings = page.locator('.review-findings .term-result');
+  for (let index = 0; index < 2; index += 1) {
+    await findings.nth(index).getByRole('button', { name: '定位原文', exact: true }).click();
+    expect((await readEditorSelection(page, '#review-source')).text).toBe(report.findings[index].source_span.text);
+    await findings.nth(index).getByRole('button', { name: '定位译文', exact: true }).click();
+    expect((await readEditorSelection(page, '#review-target')).text).toBe(report.findings[index].target_span.text);
+  }
+  const after = await download(page, '保存稿件');
+  expect(after.equals(before)).toBe(true);
+  const saved = JSON.parse(after.toString());
+  expect(saved.source).toBe(lfSource);
+  expect(saved.target).toBe(lfTarget);
+  expect(saved.history[0].report.source_revision).toBe(report.source_revision);
+  expect(saved.history[0].report.target_revision).toBe(report.target_revision);
+  expect(await download(page, '导出译文')).toEqual(Buffer.from(target));
+  expect(calls.filter(path => path !== '/api/pool')).toEqual([]);
+});
 
-test('manual alignment uses raw CRLF report coordinates for selected normalized text', async ({ page }) => {
+test('manual alignment uses LF report coordinates after importing a CRLF workfile', async ({ page }) => {
   await open(page);
   const source = '😀前\r\n今汐。';
   const target = '😀prefix\r\nJinhsi.';
+  const lfSource = source.replace(/\r\n/g, '\n');
+  const lfTarget = target.replace(/\r\n/g, '\n');
   const content = serializeWorkfile({ source, target, direction: 'en', alignments: null, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'alignment.json', mimeType: 'application/json', buffer: Buffer.from(content) });
-  await expectEditorValue(page, '#review-source', source.replace(/\r\n/g, '\n'));
+  await expectEditorValue(page, '#review-source', lfSource);
   await openReview(page);
   for (const [selector, term] of [['#review-source', '今汐'], ['#review-target', 'Jinhsi']]) {
     const val = await readEditorValue(page, selector);
@@ -88,14 +90,12 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
   await pair.click();
   await expect(lane(page, 'source').filter({ hasText: '已对应' })).toContainText(['今汐']);
   const saved = JSON.parse((await download(page, '保存稿件')).toString());
-  const expected = fixture(source, target).report.findings[0];
+  const expected = fixture(lfSource, lfTarget).report.findings[0];
   const span = ({ start, end }) => [start, end];
   expect(saved.translation_state.units.filter(u => u.t).map(({ s, t }) => [s, t]))
     .toEqual([[span(expected.source_span), span(expected.target_span)]]);
-  expect(saved.source).toBe(source);
-  expect(saved.target).toBe(target);
-  // A selected range spanning a normalized newline must retain raw CRLF text.
-  // The full selection replaces the inner link in one step.
+  expect(saved.source).toBe(lfSource);
+  expect(saved.target).toBe(lfTarget);
   for (const selector of ['#review-source', '#review-target']) {
     const val = await readEditorValue(page, selector);
     await setEditorSelection(page, selector, 0, val.length);
@@ -103,7 +103,7 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
   await pair.click();
   const whole = JSON.parse((await download(page, '保存稿件')).toString());
   expect(whole.translation_state.units.map(({ s, t }) => [s, t])).toEqual([
-    [[0, Array.from(source).length], [0, Array.from(target).length]],
+    [[0, Array.from(lfSource).length], [0, Array.from(lfTarget).length]],
   ]);
 });
 

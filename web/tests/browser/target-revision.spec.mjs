@@ -233,7 +233,7 @@ for (const mutation of ['source', 'target', 'direction', 'alignment', 'choice', 
   });
 }
 
-test('raw CRLF edit selects second displayed multiline occurrence without changing outside bytes', async ({ page }) => {
+test('imported CRLF target splices second displayed multiline occurrence and restores CRLF on plain-text export', async ({ page }) => {
   const source = '😀声骸。声骸。', target = ' 😀sound\r\nshell / sound\rshell ';
   const data = { before_request: { source, target, direction: 'en' } };
   const requests = await open(page, { before_request: { source, target: 'placeholder', direction: 'en' } }, body => freshApiReport(fixture(body.source, body.target).report));

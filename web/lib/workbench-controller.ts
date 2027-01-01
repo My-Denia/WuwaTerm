@@ -284,6 +284,8 @@ export class WorkbenchController {
     };
     this.state = {
       draft: { ...EMPTY_DRAFT },
+      sourceEol: '\n',
+      targetEol: '\n',
       choices: [],
       imported: [],
       reports: [],
@@ -612,6 +614,8 @@ export class WorkbenchController {
     this.stopDocumentWork();
     if (nextPatch.draft) startDocument(nextPatch.draft);
     this.setState({
+      sourceEol: '\n',
+      targetEol: '\n',
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
