@@ -180,7 +180,7 @@ export function edit(doc: Document, side: Side, start: number, end: number, text
 export function edit(doc: Document, splices: readonly Splice[], texts?: Texts, coalesce?: boolean | HistoryGroup): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end: number | boolean | HistoryGroup = 0, text = '') {
   const edits = typeof side === 'string' ? [{ side, start: value as number, end: end as number, text }] : side;
-  doc.restore(typeof end === 'object' ? end : undefined);
+  doc.restore(edits.length && typeof end === 'object' ? end : undefined);
   if (!edits.length) return doc;
   const session = doc.session;
   const e = edits[0]!;
