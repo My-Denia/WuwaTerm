@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 
-
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     select_query_hits,

@@ -156,7 +156,7 @@ def spelling_candidates(source: str) -> tuple[str, ...]:
 
 def admissible_nfkc_spellings(
     sources: dict[str, tuple[str, str, str]],
-    variants: list[tuple[str, tuple[str, str, str]]],
+    variants: Iterable[tuple[str, tuple[str, str, str]]],
     excluded: frozenset[str],
 ) -> frozenset[str]:
     """Return every spelling the runtime may locate beside the exact surfaces.
@@ -221,67 +221,32 @@ def _is_latin_surface(text: str) -> bool:
     )
 
 
-def _same_casefold(
-    names: Iterable[str], sources: Mapping[str, tuple[str, str, str]]
-) -> Iterator[tuple[str, str, tuple[str, str, str]]]:
-    """Yield ``(key, surface, official)`` for every surface spelled like one of ``names``.
+def offline_spellings(
+    sources: dict[str, tuple[str, str, str]], excluded: frozenset[str],
+) -> tuple[dict[str, tuple[str, str, str]], frozenset[str]]:
+    """Resolve offline name aliases and compatibility spellings before exclusions.
 
-    Only the few names that may gain a synthesized casing ask who else owns
-    their casefold key, so the rest of the dictionary is never grouped by it.
+    All exact records count towards ambiguity, even if an excluded spelling
+    will disappear from the final matcher. Only resonator names allow lower
+    and upper case. A length-changing conversion would invalidate offsets.
     """
-    keys = {name.casefold() for name in names}
-    for surface, official in sources.items():
-        key = surface.casefold()
-        if key in keys:
-            yield key, surface, official
+    names = {
+        source: record for source, record in sources.items()
+        if record[2] in CASE_VARIANT_CATEGORIES and source == record[1] and source not in excluded
+    }
+    owners: dict[str, set[tuple[str, str]]] = {name.casefold(): set() for name in names}
+    for source, record in sources.items():
+        pairs = owners.get(source.casefold())
+        if pairs is not None and is_eligible_lockable(source, record) and _is_latin_surface(source):
+            pairs.add((record[0], record[1]))
 
-
-def case_variant_sources(
-    sources: dict[str, tuple[str, str, str]],
-    excluded: frozenset[str] = frozenset(),
-) -> list[tuple[str, tuple[str, str, str]]]:
-    """Return lowercase/uppercase surfaces for case-variant category names.
-
-    A variant is the exact Unicode lower() or upper() of an eligible English
-    surface, never a mixed casing. ``sources`` maps each surface to the record
-    it already locks to, so a variant inherits exactly the record its official
-    casing restores; lower-priority rows sharing that same surface never lock
-    and do not block it. Distinct surfaces in any category that share a
-    casefold key but lock to different (zh, en) records get no variant, and a
-    variant that is itself a dictionary source is left to that exact entry.
-    A surface in ``excluded`` gets no variant but still counts for both checks.
-    """
-    names = [
-        (source, official)
-        for source, official in sources.items()
-        if official[2] in CASE_VARIANT_CATEGORIES
-        and source == official[1]
-        and source not in excluded
-    ]
-    records_by_key: dict[str, set[tuple[str, str]]] = {}
-    for key, source, official in _same_casefold(
-        (name for name, _official in names), sources
-    ):
-        if is_eligible_lockable(source, official) and _is_latin_surface(source):
-            records_by_key.setdefault(key, set()).add((official[0], official[1]))
-
-    variants: list[tuple[str, tuple[str, str, str]]] = []
-    emitted: set[str] = set()
-    for source, official in names:
-        if len(records_by_key.get(source.casefold(), ())) != 1:
-            continue
-        for variant in (source.lower(), source.upper()):
-            if (
-                variant != source
-                # Do not synthesize this ordinary word as a name alias.
-                and variant != "encore"
-                and len(variant) == len(source)
-                and variant not in sources
-                and variant not in emitted
-            ):
-                emitted.add(variant)
-                variants.append((variant, official))
-    return variants
+    variants: dict[str, tuple[str, str, str]] = {}
+    for name, record in names.items():
+        if len(owners[name.casefold()]) == 1:
+            for spelling in (name.lower(), name.upper()):
+                if spelling not in sources and spelling != "encore" and len(spelling) == len(name):
+                    variants.setdefault(spelling, record)
+    return variants, admissible_nfkc_spellings(sources, variants.items(), excluded)
 
 
 def _is_latin_word_char(char: str) -> bool:
@@ -293,9 +258,7 @@ def _is_latin_word_char(char: str) -> bool:
 def has_latin_word_boundaries(text: str, start: int, end: int) -> bool:
     """Reject a Latin-script match glued to surrounding Latin letters or digits.
 
-    Used by case-variant matching and by occurrence scanning of derived
-    soft-casing surfaces so ``tuner`` does not match inside ``retuner`` or
-    ``tuners``. Adjacent CJK text stays allowed.
+    Adjacent CJK text stays allowed.
     """
     if start > 0 and _is_latin_word_char(text[start - 1]):
         return False

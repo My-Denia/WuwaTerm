@@ -14,8 +14,7 @@ from dataclasses import dataclass
 
 from .normalize import has_cjk, match_view
 from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
-from .term_matching import GlossaryReference
-from .term_matching import TermSpan, TermSpanMatcher
+from .term_matching import GlossaryReference, TermSpan, TermSpanMatcher
 
 TermReference = GlossaryReference
 Lock = tuple[str, str, str]

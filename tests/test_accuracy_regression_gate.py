@@ -87,8 +87,7 @@ _RAG_QUERY_EXCLUSIONS: dict[tuple[str, str], str] = {
     ("v2", "hn-21"): "gloss-only hit on role_tag:3 ('Energy Regen') in standalone reader.query(); prose path drops it (#429)",
 }
 
-# Disambiguation cases upgraded to strict zero-forbidden + positive-recall across
-# standalone, prompt-admission, and prose_translation=True paths.
+# Standalone disambiguation cases that require all expected hits and no forbidden siblings.
 _STRICT_ZERO_FORBIDDEN_AMB_CASES: frozenset[tuple[str, str]] = frozenset(
     {
         ("v2", "amb-12"),

@@ -11,6 +11,8 @@ from typing import Literal
 
 from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
+    SINGLE_CHAR_AMBIGUOUS_MENTION,
+    has_single_char_name_honorific,
     classify_single_character_mention,
     fold_hant,
     is_ordinary_cjk_word,
@@ -67,16 +69,12 @@ DEFAULT_MAX_SCALARS = 400
 
 _SINGLE_LATIN_WORD_RE = re.compile(r"^[A-Za-z][A-Za-z'-]*$")
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
-ORDINARY_ENGLISH_OVERLAP_WORDS: frozenset[str] = frozenset(
+
+# Shared by the v6 alias builder and query abstention contract.
+HOMOGRAPH_ENGLISH_WORDS: frozenset[str] = frozenset(
     {
         "encore", "echo", "echoes", "tuner", "tuners", "forte",
         "intro", "outro", "liberation", "resonance", "rover", "core",
-    }
-)
-
-# Shared by the v6 alias builder and query abstention contract.
-HOMOGRAPH_ENGLISH_WORDS: frozenset[str] = ORDINARY_ENGLISH_OVERLAP_WORDS | frozenset(
-    {
         "adjacent", "augment", "avalanche", "bank", "beyond", "blaze", "blossom",
         "blueprint", "bravo", "cadence", "cadenza", "canyons", "carnevale",
         "celestial", "channel", "chimera", "compassion", "concentration",
@@ -101,6 +99,7 @@ _WUWA_ELEMENT_CJK_EXEMPT: frozenset[str] = frozenset(
 _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
     {"咖喱", "白芷", "安可", "变焦"}
 )
+
 
 @dataclass(frozen=True, slots=True)
 class EntityTypePolicy:
@@ -138,7 +137,7 @@ ENTITY_TYPE_POLICIES = {
     "weapon_passive": EntityTypePolicy(weapon_bonus=0.0025),
     "sonata_fetter": replace(_STEM, match_sonata_pieces=True),
     **dict.fromkeys(("item", "role_tag", "speaker"), _STANDARD),
-    "term": replace(_STEM),
+    "term": _STEM,
     "property": _COMBAT,
     "community_expression": _COMBAT,
     "exploration_tool": EntityTypePolicy(
@@ -616,7 +615,15 @@ def select_query_hits(
     entities: set[str] = set()
     pairs: set[tuple[str, str]] = set()
     reason: KnowledgeDecisionReason = "no_candidates"
-    for hit in sorted(candidates, key=_candidate_sort_key):
+    ranked = sorted(candidates, key=_candidate_sort_key)
+    anchored_spans = {
+        span for c in ranked
+        if c.graph_anchor_count and c.evidence_tier in ("exact_surface", "exact_alias")
+        for span in c.matched_source_spans
+    }
+    short_query = is_short_typed_query(text)
+    gloss_min_chars = 6 if has_cjk(text) else 8
+    for hit in ranked:
         if categories is not None and hit.entity_type not in categories:
             continue
         if reason == "no_candidates":
@@ -633,16 +640,34 @@ def select_query_hits(
         if hit.matched_source_spans and not spans:
             continue
         if hit.evidence_tier == "gloss":
-            if (hit.matched_probe_count < 2 or hit.matched_char_len < (6 if has_cjk(text) else 8)
-                    or (hit.raw_bm25 is not None and hit.raw_bm25 > -2.5 and not hit.graph_anchor_count)):
+            if (
+                hit.matched_probe_count < 2
+                or hit.matched_char_len < gloss_min_chars
+                or (hit.raw_bm25 is not None and hit.raw_bm25 > -2.5 and not hit.graph_anchor_count)
+            ):
                 continue
         elif hit.evidence_tier == "partial_surface":
-            if (hit.matched_char_len < (3 if has_cjk(hit.source_surface) else 4)
-                    or hit.surface_coverage < (0.30 if hit.graph_anchor_count else 0.45)):
+            cjk = has_cjk(hit.source_surface)
+            if (
+                hit.matched_char_len < (3 if cjk else 4)
+                or hit.surface_coverage < (0.30 if hit.graph_anchor_count else 0.45)
+                or (not hit.graph_anchor_count and spans and anchored_spans.issuperset(spans))
+            ):
                 continue
+            if not cjk and not hit.graph_anchor_count:
+                if hit.matched_probe_count < 2 and not short_query:
+                    continue
+                if not corroborated and spans and all(text[a:b].islower() for a, b in spans):
+                    continue
         elif is_single_cjk_char(hit.source_surface):
-            spans = tuple((a, b) for a, b in spans if b == a + 1 and
-                          classify_single_character_mention(text, a, b) == SINGLE_CHAR_NAME_MENTION)
+            # Reuse the review classifier, including names followed by a title.
+            spans = tuple(
+                (a, b) for a, b in spans
+                if text[a:b] == hit.source_surface and (
+                    (kind := classify_single_character_mention(text, a, b)) == SINGLE_CHAR_NAME_MENTION
+                    or (kind == SINGLE_CHAR_AMBIGUOUS_MENTION and has_single_char_name_honorific(text, b))
+                )
+            )
             if not spans:
                 continue
         elif hit.requires_domain_context and not (corroborated or hit.graph_anchor_count):

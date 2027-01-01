@@ -2502,7 +2502,8 @@ class KnowledgeBaseReader:
             if gated and ev_tier not in ("exact_surface", "exact_alias"):
                 continue
             requires_ctx = gated or is_homograph_risk_surface(surface) or any(
-                ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
+                kind.endswith("_ctx") and not (kind == "community_slang_ctx" and text == surface)
+                for kind in (acc.alias_kinds or ())
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(
                 entity_id=entity_id, entity_type=entity_type,
@@ -2529,7 +2530,7 @@ class KnowledgeBaseReader:
         external = (*locked_surfaces, *reference_surfaces, *anchor_surfaces)
         corroborated = bool(
             cues.resonator or cues.weapon_subtypes or cues.sonata_general
-            or "鸣潮" in text or "wuthering waves" in text.casefold()
+            or "鸣潮" in fold_hant(text) or "wuthering waves" in text.casefold()
             or any(not is_homograph_risk_surface(s) for s in external if s)
             or any(
                 c.evidence_tier in ("exact_surface", "exact_alias")

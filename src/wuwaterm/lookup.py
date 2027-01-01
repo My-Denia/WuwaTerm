@@ -46,10 +46,9 @@ from .term_classification import (
 )
 from .term_matching import (
     TermSpanMatcher,
-    admissible_nfkc_spellings,
-    case_variant_sources,
     exact_lockable_source_records,
     is_eligible_lockable,
+    offline_spellings,
     uninflected_english_surfaces,
 )
 
@@ -369,7 +368,7 @@ def build_lockable_snapshot(
     """
     # The snapshot reads the entries again later, so it needs its own fixed copy.
     entries = tuple(entries)
-    pre_exclusion_sources = exact_lockable_source_records(entries)
+    sources = exact_lockable_source_records(entries)
     hant_owners = zh_hant_source_records(entries, zh_hant_surfaces)
     base_excluded = free_text_exclusions(
         metadata, logger=logger
@@ -381,39 +380,28 @@ def build_lockable_snapshot(
     excluded = base_excluded | {
         surface
         for surface, owners in hant_owners.items()
-        if surface not in pre_exclusion_sources
+        if surface not in sources
         and all(owner.zh in base_excluded for owner in owners)
     }
     # The traditional surfaces no exact row owns.
     aliases = {
         surface: owners
         for surface, owners in hant_owners.items()
-        if surface not in pre_exclusion_sources and surface not in excluded
+        if surface not in sources and surface not in excluded
     }
     for surface, owners in aliases.items():
         for entry in owners:
             if entry.zh not in excluded:
-                pre_exclusion_sources[surface] = (entry.zh, entry.en, entry.category)
+                sources[surface] = (entry.zh, entry.en, entry.category)
                 break
     # Such a surface is official for its pair although it is neither canonical
     # surface. The matcher gate has to hear that; the selected span still
     # reports the canonical pair.
-    hant_official_sources = frozenset(aliases.keys() & pre_exclusion_sources.keys())
-    sources = dict(pre_exclusion_sources)
-    # Case variants come after every exact source, so an exact surface
-    # always keeps its own record and wins equal-length overlaps. They are
-    # computed before exclusions are removed, so an excluded surface still
-    # blocks a variant equal to it and still counts for casefold ambiguity.
-    variants = case_variant_sources(pre_exclusion_sources, excluded)
-    # Same pre-exclusion snapshot: a spelling collision or exclusion still
-    # counts even when one of the colliding surfaces is later removed.
-    nfkc_spellings = admissible_nfkc_spellings(
-        pre_exclusion_sources, variants, excluded
-    )
+    hant_official_sources = frozenset(aliases.keys() & sources.keys())
+    variants, nfkc_spellings = offline_spellings(sources, excluded)
+    sources.update(variants)
     for surface in excluded:
         sources.pop(surface, None)
-    for variant, official in variants:
-        sources.setdefault(variant, official)
 
     # Every surface of one entry shares one pair object.
     pairs: dict[tuple[str, str], tuple[str, str]] = {}
@@ -439,7 +427,7 @@ def build_lockable_snapshot(
     }
     uninflected = uninflected_english_surfaces(entries)
     # Compiling the matcher is the memory peak; let it reuse what these held.
-    del hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
+    del hant_owners, aliases, sources, variants, pairs, rows
     matcher = TermSpanMatcher.build(
         eligible_lockable,
         nfkc_spellings=nfkc_spellings,

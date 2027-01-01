@@ -258,7 +258,7 @@ def test_single_character_zh_hant_gate_is_not_bypassed() -> None:
     # A one-character alias that is not the simplified character itself stays
     # out of the matcher; the gate is the same one the simplified path uses.
     assert "燈" not in eligible
-    assert "燈" in dict(snapshot.eligible_lockable)
+    assert "燈" in snapshot.hant_official_sources
     assert "椿" in eligible
 
 
