@@ -262,6 +262,28 @@ fn confirmation_is_explicit_and_preserves_omitted_fields() {
 }
 
 #[test]
+fn confirmation_updates_only_the_exact_translation_and_both_neighbors() {
+    let mut exact = entry("甲", "A");
+    exact["prev_source_hash"] = json!(source_hash("before"));
+    exact["next_source_hash"] = json!(source_hash("after"));
+    let mut other_target = exact.clone();
+    other_target["target_text"] = json!("B");
+    let mut other_prev = exact.clone();
+    other_prev["prev_source_hash"] = Value::Null;
+    let mut other_next = exact.clone();
+    other_next["next_source_hash"] = Value::Null;
+    let mut expected = file(json!([other_target, other_prev, other_next, exact]));
+    let result = data(
+        json!({"op":"confirm","file":expected,"stamp":STAMP,"candidate":{
+            "direction":"en","source_text":"甲","target_text":"A",
+            "prev_source":"before","next_source":"after"
+        }}),
+    );
+    expected["entries"][3]["use_count"] = json!(2);
+    assert_eq!(result, expected);
+}
+
+#[test]
 fn exact_context_needs_both_sides_and_all_stale_reasons_survive() {
     let mut ice = entry("Hit 2", "甲");
     ice["prev_source_hash"] = json!(source_hash("before"));
@@ -304,6 +326,38 @@ fn exact_context_needs_both_sides_and_all_stale_reasons_survive() {
     assert_eq!(first[3]["stale_reasons"], json!(["terms_revision_changed"]));
     assert_eq!(hits[1][0]["match_kind"], "exact");
     assert_eq!(hits[2][0]["match_kind"], "exact");
+}
+
+#[test]
+fn lookup_at_limit_reports_game_drift_and_few_shot_prioritizes_current_examples() {
+    let mut old = entry("甲", "old");
+    old["game_version"] = json!("3.7");
+    old["use_count"] = json!(10);
+    let mut current = entry("甲", "current");
+    current["game_version"] = json!("3.8");
+    let entries = json!([entry("甲", "unknown"), current, old]);
+    let mut query = json!({"direction":"en","source":"甲","current_terms_db_revision":"r1",
+        "current_game_version":"3.8","limit":3});
+
+    // All three hits fit. Lookup retains usage order and flags stale evidence.
+    let hits = data(json!({"op":"lookup","entries":entries,"queries":[query]}));
+    let hits = hits[0].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0]["entry_index"], 2);
+    assert_eq!(hits[0]["freshness"], "known_stale");
+    assert_eq!(hits[0]["stale_reasons"], json!(["game_version_changed"]));
+    assert_eq!(hits[0]["needs_recheck"], true);
+    assert_eq!(hits[1]["freshness"], "provenance_unknown");
+    assert_eq!(hits[2]["freshness"], "verified_fresh");
+
+    // Only the current and unknown versions are eligible, in that order.
+    let refs = |q: &Value| data(json!({"op":"few_shot","entries":entries,"queries":[q]}));
+    let all = refs(&query);
+    assert_eq!(all[0].as_array().unwrap().len(), 2);
+    assert_eq!(all[0][0]["target"], "current");
+    assert_eq!(all[0][1]["target"], "unknown");
+    query["limit"] = json!(1);
+    assert_eq!(refs(&query), json!([[all[0][0]]]));
 }
 
 #[test]
