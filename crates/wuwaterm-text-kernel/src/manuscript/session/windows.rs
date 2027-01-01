@@ -352,6 +352,99 @@ impl ManuscriptSession {
 mod tests {
     use super::*;
 
+    fn aligned(rows: &[(&str, &str)]) -> ManuscriptSession {
+        let (mut source, mut target) = (String::new(), String::new());
+        let mut links = vec![];
+        for &(s, t) in rows {
+            let (a, b) = (source.chars().count(), target.chars().count());
+            source.push_str(s);
+            target.push_str(t);
+            links.push((
+                [a, source.chars().count()],
+                Some([b, target.chars().count()]),
+            ));
+        }
+        let mut s =
+            ManuscriptSession::reopen(&"1".repeat(32), &source, &target, Some(links), vec![])
+                .unwrap();
+        s.review_range(8, true, 0, usize::MAX).unwrap();
+        s
+    }
+
+    fn check_edit(s: &mut ManuscriptSession, edit: Edit) -> ReviewDelta {
+        let before = s.review_hashes(0, usize::MAX).unwrap();
+        let delta = s.edit(edit.clone(), false).unwrap().review.unwrap();
+        let mut fresh = ManuscriptSession::from_document(s.doc.materialized());
+        let view = |s: &mut ManuscriptSession| s.review_range(8, true, 0, usize::MAX).unwrap();
+        let expected = view(&mut fresh);
+        assert_eq!(json!(view(s)), json!(expected), "{edit:?}");
+        assert_eq!(delta.window_count, expected.total);
+        let after = fresh.review_hashes(0, usize::MAX).unwrap();
+        assert_eq!(s.review_hashes(0, usize::MAX).unwrap(), after, "{edit:?}");
+        if !delta.window_structural_change {
+            assert_eq!(before.len(), after.len());
+            for (i, (old, new)) in before.iter().zip(after).enumerate() {
+                assert!(
+                    old == &new || delta.changed_windows.contains(&i),
+                    "missed window {i} for {edit:?}"
+                );
+            }
+        }
+        delta
+    }
+
+    #[test]
+    fn typing_after_trailing_space_extends_the_review_core() {
+        let mut s = aligned(&[("甲", "A")]);
+        check_edit(&mut s, Edit::text(Source, 1, 1, " ".into()));
+        check_edit(&mut s, Edit::text(Source, 2, 2, "乙".into()));
+        assert_eq!(
+            s.review_range(8, true, 0, 1).unwrap().pairs[0]
+                .source
+                .core_end,
+            3
+        );
+    }
+
+    #[test]
+    fn equal_length_replacement_invalidates_both_fragments() {
+        let text = "甲乙丙丁。戊己庚辛。";
+        let mut s = aligned(&[(text, text)]);
+        let delta = check_edit(&mut s, Edit::text(Target, 3, 7, "壹。贰叁".into()));
+        assert_eq!(delta.changed_windows, [0, 1]);
+    }
+
+    #[test]
+    fn shortening_a_row_can_admit_the_next_rows_first_fragment() {
+        let long = "戊己庚辛。壬癸子丑寅。";
+        let mut s = aligned(&[("甲乙。", "甲乙丙丁。"), (long, long)]);
+        assert_eq!(s.review.as_ref().unwrap().count(), 3);
+        let delta = check_edit(&mut s, Edit::text(Target, 1, 3, String::new()));
+        assert!(delta.window_structural_change);
+        assert_eq!(delta.window_count, 2);
+    }
+
+    #[test]
+    fn incremental_windows_match_repartition_after_mixed_edits() {
+        let mut seed = 12345u32;
+        let mut pick = |n| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        for _ in 0..12 {
+            let long = "戊己庚辛。壬癸子丑寅。";
+            let mut s = aligned(&[("甲乙。", "甲乙丙丁。"), (long, long), ("月。", "星。")]);
+            for _ in 0..12 {
+                let side = [Source, Target][pick(2)];
+                let n = s.doc.body(side).len_chars();
+                let start = pick(n + 1);
+                let end = (start + pick(4)).min(n);
+                let text = ["", " ", "月", "🌙。", " 新 "][pick(5)];
+                check_edit(&mut s, Edit::text(side, start, end, text.into()));
+            }
+        }
+    }
+
     #[test]
     fn offscreen_edits_do_not_hash_unrequested_windows() {
         let text = vec!["abc"; 150].join("\n");
