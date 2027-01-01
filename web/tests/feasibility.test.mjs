@@ -33,12 +33,8 @@ function metaBody(overrides = {}) {
   };
 }
 
-function upstreamJson(status, body, headers = {}) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json', ...headers },
-  });
-}
+const upstreamJson = (status, body, headers = {}) => Response.json(body, { status, headers });
+const meta = (reply, options) => proxyMetaRequest({ environment: ENVIRONMENT, fetchImpl: async () => reply, ...options });
 
 function stalledResponse(status, headers = {}, { cancelStalls = false } = {}) {
   let cancelled = false;
@@ -123,6 +119,10 @@ test('200 uses the fixed metadata path and strict server-owned request', async (
   let captured;
   const response = await proxyMetaRequest({
     environment: ENVIRONMENT,
+    request: {
+      url: 'https://attacker.invalid/private', method: 'POST',
+      headers: { authorization: 'Bearer attacker', cookie: 'session=attacker' }, body: 'attacker',
+    },
     fetchImpl: async (url, init) => {
       captured = { url: url.toString(), init };
       return upstreamJson(200, metaBody(), { 'set-cookie': `upstream=${TOKEN}` });
@@ -213,30 +213,6 @@ test('missing or unsafe runtime settings fail closed without fetching', async ()
     assert.equal(called, false);
     await assertUnavailable(response, 503, 'site_not_configured');
   }
-});
-
-test('client-shaped URL, headers, body, and method inputs cannot rewrite upstream', async () => {
-  let captured;
-  const response = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    request: {
-      url: 'https://attacker.invalid/private',
-      method: 'POST',
-      headers: { authorization: 'Bearer attacker', cookie: 'session=attacker' },
-      body: 'attacker',
-    },
-    fetchImpl: async (url, init) => {
-      captured = { url: url.toString(), init };
-      return upstreamJson(200, metaBody());
-    },
-  });
-  assert.equal(response.status, 200);
-  assert.equal(captured.url, `${BASE_URL}v1/meta`);
-  assert.equal(captured.init.method, 'GET');
-  assert.deepEqual(captured.init.headers, {
-    accept: 'application/json',
-    authorization: `Bearer ${TOKEN}`,
-  });
 });
 
 for (const [status, expectedStatus, expectedReason] of [
@@ -338,24 +314,9 @@ test('timeout aborts one request and returns a fixed 504', async () => {
 });
 
 test('timeout also cancels a body that stalls after response headers', async () => {
-  let cancelled = false;
-  const stream = new ReadableStream({
-    pull() {
-      return new Promise(() => {});
-    },
-    cancel() {
-      cancelled = true;
-    },
-  });
-  const response = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    timeoutMs: 5,
-    fetchImpl: async () => new Response(stream, {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }),
-  });
-  assert.equal(cancelled, true);
+  const stalled = stalledResponse(200, { 'content-type': 'application/json' });
+  const response = await meta(stalled.response, { timeoutMs: 5 });
+  assert.equal(stalled.wasCancelled(), true);
   await assertUnavailable(response, 504, 'upstream_timeout');
 });
 
@@ -395,40 +356,17 @@ for (const label of ['dns failure', 'tls failure', 'connection reset']) {
 }
 
 test('only exact application/json media type is accepted', async () => {
-  const accepted = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, metaBody(), {
-      'content-type': 'Application/JSON; charset=utf-8',
-    }),
-  });
-  assert.equal(accepted.status, 200);
-
-  for (const contentType of ['application/jsonp', 'text/json', 'text/plain', '']) {
-    const response = await proxyMetaRequest({
-      environment: ENVIRONMENT,
-      fetchImpl: async () => new Response(JSON.stringify(metaBody()), {
-        status: 200,
-        headers: contentType ? { 'content-type': contentType } : {},
-      }),
-    });
-    await assertUnavailable(response, 502, 'upstream_invalid_content_type');
+  assert.equal((await meta(upstreamJson(200, metaBody(), { 'content-type': 'Application/JSON; charset=utf-8' }))).status, 200);
+  for (const type of ['application/jsonp', 'text/json', 'text/plain', '']) {
+    const response = new Response(JSON.stringify(metaBody()), { headers: type ? { 'content-type': type } : {} });
+    await assertUnavailable(await meta(response), 502, 'upstream_invalid_content_type');
   }
 });
 
 test('invalid JSON and invalid UTF-8 fail closed with no raw body', async () => {
-  const cases = [
-    new Response(`{broken ${TOKEN}`, {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }),
-    new Response(new Uint8Array([0xc3, 0x28]), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }),
-  ];
-  for (const upstream of cases) {
-    const response = await proxyMetaRequest({ environment: ENVIRONMENT, fetchImpl: async () => upstream });
-    await assertUnavailable(response, 502, 'upstream_invalid_json');
+  for (const raw of ["{broken " + TOKEN, new Uint8Array([0xc3, 0x28])]) {
+    const reply = new Response(raw, { headers: { 'content-type': 'application/json' } });
+    await assertUnavailable(await meta(reply), 502, 'upstream_invalid_json');
   }
 });
 
@@ -442,81 +380,7 @@ test('schema mismatch is stable and allowlists no upstream fields', async () => 
     { source_game_version: undefined },
     { source_game_version: 1, source_resource_version: '3.7.8', source_changelist: '8975829' },
     { source_game_version: '', source_resource_version: '3.7.8', source_changelist: '8975829' },
-  ]) {
-    const response = await proxyMetaRequest({
-      environment: ENVIRONMENT,
-      fetchImpl: async () => upstreamJson(200, metaBody(overrides)),
-    });
-    await assertUnavailable(response, 502, 'upstream_schema_mismatch');
-  }
-});
-
-test('the closed versioned meta shape projects reported values, nulls, and the unavailable sentinel', async () => {
-  const versions = {
-    source_game_version: '3.7.0',
-    source_resource_version: '3.7.8',
-    source_changelist: '8975829',
-  };
-  const reported = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, metaBody(versions)),
-  });
-  assert.deepEqual(await bodyOf(reported), {
-    schema_version: '3.6.0',
-    source_commit: 'abc123',
-    game_version: '3.7.0',
-    resource_version: '3.7.8',
-    changelist: '8975829',
-    term_count: 12_345,
-    request_id: 'req-test-001',
-  });
-
-  const missing = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, metaBody({
-      source_game_version: null,
-      source_resource_version: null,
-      source_changelist: null,
-    })),
-  });
-  assert.deepEqual(await bodyOf(missing), {
-    schema_version: '3.6.0',
-    source_commit: 'abc123',
-    game_version: null,
-    resource_version: null,
-    changelist: null,
-    term_count: 12_345,
-    request_id: 'req-test-001',
-  });
-
-  const unrecorded = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, metaBody({
-      source_game_version: 'unavailable',
-      source_resource_version: 'unavailable',
-      source_changelist: 'unavailable',
-    })),
-  });
-  assert.equal((await bodyOf(unrecorded)).game_version, 'unavailable');
-});
-
-test('a token inside a reported version field is not returned to the browser', async () => {
-  const response = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, metaBody({
-      source_game_version: TOKEN,
-      source_resource_version: '3.7.8',
-      source_changelist: '8975829',
-    })),
-  });
-  assert.equal(response.status, 502);
-  const text = await response.text();
-  assert.equal(text.includes(TOKEN), false);
-  assert.deepEqual(JSON.parse(text), { status: 'unavailable', reason: 'upstream_schema_mismatch' });
-});
-
-test('canary values in projected success fields are rejected rather than reflected', async () => {
-  for (const overrides of [
+    { source_game_version: TOKEN, source_resource_version: '3.7.8', source_changelist: '8975829' },
     { service_version: TOKEN },
     { api_version: BASE_URL },
     { service_version: new URL(BASE_URL).origin },
@@ -525,11 +389,23 @@ test('canary values in projected success fields are rejected rather than reflect
     { source_commit: BASE_URL },
     { source_commit: ALLOWED_HOST },
   ]) {
-    const response = await proxyMetaRequest({
-      environment: ENVIRONMENT,
-      fetchImpl: async () => upstreamJson(200, metaBody(overrides)),
+    await assertUnavailable(await meta(upstreamJson(200, metaBody(overrides))), 502, 'upstream_schema_mismatch');
+  }
+});
+
+test('versioned metadata reports the three public version fields including the unavailable sentinel', async () => {
+  for (const [game_version, resource_version, changelist] of [
+    ['3.7.0', '3.7.8', '8975829'], ['unavailable', 'unavailable', 'unavailable'],
+  ]) {
+    const response = await meta(upstreamJson(200, metaBody({
+      schema_version: '2', term_count: 11_329, request_id: 'req-meta-new',
+      source_game_version: game_version, source_resource_version: resource_version, source_changelist: changelist,
+    })));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await bodyOf(response), {
+      schema_version: '2', source_commit: 'abc123', game_version, resource_version, changelist,
+      term_count: 11_329, request_id: 'req-meta-new',
     });
-    await assertUnavailable(response, 502, 'upstream_schema_mismatch');
   }
 });
 
@@ -541,17 +417,8 @@ test('printable quote and backslash token values are checked before JSON escapin
     { api_version: `v1-${token}` },
     { request_id: `req-${token}` },
   ]) {
-    const response = await proxyMetaRequest({
-      environment,
-      fetchImpl: async () => upstreamJson(200, metaBody(overrides)),
-    });
-    assert.equal(response.status, 502);
-    const text = await response.text();
-    assert.equal(text.includes(token), false);
-    assert.deepEqual(JSON.parse(text), {
-      status: 'unavailable',
-      reason: 'upstream_schema_mismatch',
-    });
+    const response = await meta(upstreamJson(200, metaBody(overrides)), { environment });
+    await assertUnavailable(response, 502, 'upstream_schema_mismatch');
   }
 
   const escapedLookalike = JSON.stringify(token).slice(1, -1);
@@ -568,29 +435,15 @@ test('printable quote and backslash token values are checked before JSON escapin
 
 test('sensitive values colliding with numeric fields or fixed JSON keys are rejected', async () => {
   for (const token of [String(metaBody().term_count), 'api_version']) {
-    const response = await proxyMetaRequest({
-      environment: { ...ENVIRONMENT, WUWATERM_SITE_DEVICE_TOKEN: token },
-      fetchImpl: async () => upstreamJson(200, metaBody()),
-    });
-    assert.equal(response.status, 502);
-    const text = await response.text();
-    assert.deepEqual(JSON.parse(text), {
-      status: 'unavailable',
-      reason: 'upstream_schema_mismatch',
-    });
+    const environment = { ...ENVIRONMENT, WUWATERM_SITE_DEVICE_TOKEN: token };
+    await assertUnavailable(await meta(upstreamJson(200, metaBody()), { environment }), 502, 'upstream_schema_mismatch');
   }
 });
 
 test('Content-Length rejects oversized or invalid values before body consumption', async () => {
-  for (const contentLength of ['65537', '-1', 'not-a-number']) {
-    const response = await proxyMetaRequest({
-      environment: ENVIRONMENT,
-      fetchImpl: async () => new Response(JSON.stringify(metaBody()), {
-        status: 200,
-        headers: { 'content-type': 'application/json', 'content-length': contentLength },
-      }),
-    });
-    await assertUnavailable(response, 502, 'upstream_response_too_large');
+  for (const value of ['65537', '-1', 'not-a-number']) {
+    const reply = upstreamJson(200, metaBody(), { 'content-length': value });
+    await assertUnavailable(await meta(reply), 502, 'upstream_response_too_large');
   }
 });
 

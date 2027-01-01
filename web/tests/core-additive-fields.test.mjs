@@ -5,7 +5,7 @@ import test from 'node:test';
 import { revisionOf } from '../lib/review-report.js';
 import * as proxy from '../lib/wuwaterm-proxy.js';
 import { fixture } from './fixtures/manuscript.mjs';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { json, withPool } from './helpers/bff.mjs';
 import { semanticResponse } from './helpers/semantic-fixture.mjs';
 
 const CAPABILITIES = [
@@ -20,7 +20,6 @@ const grow = value => {
   if (!value || typeof value !== 'object') return value;
   return { ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, grow(item)])), [MARK]: { nested: [1] } };
 };
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const sse = events => new Response(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
   { headers: { 'content-type': 'text/event-stream' } });
 const without = (body, key) => Object.fromEntries(Object.entries(body).filter(([name]) => name !== key));
@@ -118,18 +117,62 @@ const ENDPOINTS = [
     { direction: 'zh_to_en', matches: [{ source: '今汐', zh: '今汐', en: 'Jinhsi', direction: 'zh' }], request_id: 'req' }, 'matches'],
 ];
 
-async function answer(call, body, extend, { isCapabilities = false } = {}) {
-  const DB = createPool();
-  try {
-    const response = await call(fixtureEnvironment(DB), async url => {
-      // The capability document is itself a Core response: it grows too.
+test('capability projection drops unknown names and never charges the pool', async () => {
+  await withPool(async (DB, environment) => {
+    const response = await proxy.proxyCapabilitiesRequest({
+      environment,
+      fetchImpl: async url => {
+        assert.equal(url.pathname, '/wuwaterm-api/v1/capabilities');
+        return json({ api_version: 'v1', capabilities: [...CAPABILITIES, 'future-v9', 'translation-context-v1'], request_id: 'req' });
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { capabilities: CAPABILITIES, request_id: 'req' });
+    assert.equal(DB.count(), 0);
+  });
+});
+
+const GATES = {
+  dictionary: ['dictionary-identity-v1', 'dictionary_identity_unavailable'],
+  'localized terms': ['localized-terms-v1', 'localized_terms_unavailable'],
+  'knowledge query': ['knowledge-retrieval-v1', 'knowledge_unavailable'],
+  'knowledge inspect': ['knowledge-inspect-v1', 'knowledge_inspect_unavailable'],
+  'semantic review': ['semantic-review-v1', 'semantic_review_unavailable'],
+  'structure check': ['structure-check-v1', 'structure_check_unavailable'],
+  'targeted review': ['targeted-review-v1', 'targeted_review_unavailable'],
+  'repair preview': ['targeted-repair-v1', 'targeted_repair_unavailable'],
+  'official collisions': ['official-term-collisions-v1', 'official_collisions_unavailable'],
+};
+
+for (const [name, [required, reason]] of Object.entries(GATES)) {
+  test(name + ' requires its own capability before sending or charging', async () => {
+    const [, call] = ENDPOINTS.find(([endpoint]) => endpoint === name);
+    for (const capabilities of [[], CAPABILITIES.filter(item => item !== required)]) {
+      await withPool(async (DB, environment) => {
+        const sent = [];
+        const response = await call(environment, async url => {
+          sent.push(url.pathname);
+          return json({ api_version: 'v1', capabilities, request_id: 'req' });
+        });
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { status: 'unavailable', reason });
+        assert.deepEqual(sent, ['/wuwaterm-api/v1/capabilities']);
+        assert.equal(DB.count(), 0);
+      });
+    }
+  });
+}
+
+function answer(call, body, extend, { isCapabilities = false } = {}) {
+  return withPool(async (_, environment) => {
+    const response = await call(environment, async url => {
       if (url.pathname.endsWith('/v1/capabilities') && !isCapabilities) {
         return json(extend({ api_version: 'v1', capabilities: CAPABILITIES, request_id: 'req-caps' }));
       }
       return json(extend(body));
     });
     return { status: response.status, text: await response.text() };
-  } finally { DB.close(); }
+  });
 }
 
 test('every Core response may grow new fields without changing what the browser gets', async () => {
@@ -161,18 +204,15 @@ test('grown stream events and error bodies are read the same way', async () => {
     } }],
     ['complete', { status: 'done', usage: { model_calls: 1 } }],
   ];
-  const ask = async fetchImpl => {
-    const DB = createPool();
-    try {
-      const response = await proxy.proxyDocumentTranslationRequest({
-        environment: fixtureEnvironment(DB), input: { source: '今汐', to: 'en', include_prompt_references: true, include_drafts: true },
-        fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
-          ? json({ api_version: 'v1', capabilities: CAPABILITIES, request_id: 'req-caps' })
-          : fetchImpl()),
-      });
-      return { status: response.status, text: await response.text() };
-    } finally { DB.close(); }
-  };
+  const ask = fetchImpl => withPool(async (_, environment) => {
+    const response = await proxy.proxyDocumentTranslationRequest({
+      environment, input: { source: '今汐', to: 'en', include_prompt_references: true, include_drafts: true },
+      fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
+        ? json({ api_version: 'v1', capabilities: CAPABILITIES, request_id: 'req-caps' })
+        : fetchImpl()),
+    });
+    return { status: response.status, text: await response.text() };
+  });
   const stream = (extend, list = events) => ask(() => sse(list.map(([event, data]) => [event, extend(data)])));
   const plain = await stream(value => value);
   assert.equal(plain.status, 200);

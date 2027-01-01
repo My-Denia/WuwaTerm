@@ -8,32 +8,21 @@ import {
   KNOWLEDGE_LIMITS,
   buildUpstreamKnowledgeQueryBody,
   validKnowledgeQueryRequest,
-  validKnowledgeQueryResponse,
   validPromptReferences,
 } from '../lib/knowledge-query.js';
-import { NODE_ENVIRONMENT } from '../lib/runtime/node.js';
-import {
-  KNOWN_CAPABILITIES,
-  projectCapabilities,
-} from '../lib/semantic-review.js';
 import { POOL_LIMITS } from '../lib/shared-pool.js';
 import {
   parseKnowledgeQueryRequest,
-  proxyCapabilitiesRequest,
   proxyDocumentTranslationRequest,
   proxyKnowledgeQueryRequest,
 } from '../lib/wuwaterm-proxy.js';
 import { documentResponse } from './helpers/document-fake.mjs';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { core, json, post, withPool, withRoutes } from './helpers/bff.mjs';
 
 const KB_REV = 'a'.repeat(64);
 const KB_REV_2 = 'b'.repeat(64);
 const TERMS_REV = 'c'.repeat(64);
-
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json' },
-});
 
 const baseHit = () => ({
   entity_id: 'faction:midnight_rangers',
@@ -106,53 +95,18 @@ const abstainResponse = (over = {}) => ({
 });
 
 const samplePromptReferences = (over = {}) => ({
-  calls: [{
-    index: 0,
-    attempt_kind: 'initial',
-    outcome: 'response_received',
-    knowledge_revision: KB_REV,
-  }],
+  calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: KB_REV }],
   items: [
+    { kind: 'locked_term', source: '今汐', zh: '今汐', en: 'Jinhsi', category: null },
+    { kind: 'dictionary_reference', source: '声骸', zh: '声骸', en: 'Echo', category: 'echo' },
     {
-      kind: 'locked_term',
-      source: '今汐',
-      zh: '今汐',
-      en: 'Jinhsi',
-      category: null,
-      entity_id: null,
-      entity_type: null,
-      trust_tier: null,
-      retrieval_channel: null,
-      gloss: null,
-      call_indexes: [0],
+      kind: 'domain_knowledge', source: '夜归', zh: '夜归', en: 'Midnight Rangers', category: null,
+      entity_id: 'faction:midnight_rangers', entity_type: 'faction', trust_tier: 'official_authoritative',
+      retrieval_channel: 'lexical_alias', gloss: 'Huanglong military defense corps.',
     },
-    {
-      kind: 'dictionary_reference',
-      source: '声骸',
-      zh: '声骸',
-      en: 'Echo',
-      category: 'echo',
-      entity_id: null,
-      entity_type: null,
-      trust_tier: null,
-      retrieval_channel: null,
-      gloss: null,
-      call_indexes: [0],
-    },
-    {
-      kind: 'domain_knowledge',
-      source: '夜归',
-      zh: '夜归',
-      en: 'Midnight Rangers',
-      category: null,
-      entity_id: 'faction:midnight_rangers',
-      entity_type: 'faction',
-      trust_tier: 'official_authoritative',
-      retrieval_channel: 'lexical_alias',
-      gloss: 'Huanglong military defense corps.',
-      call_indexes: [0],
-    },
-  ],
+  ].map(item => ({
+    entity_id: null, entity_type: null, trust_tier: null, retrieval_channel: null, gloss: null, call_indexes: [0], ...item,
+  })),
   knowledge_revisions: [KB_REV],
   truncated: false,
   ...over,
@@ -160,51 +114,16 @@ const samplePromptReferences = (over = {}) => ({
 
 function makeUpstream({
   capabilities = [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-  capStatus = 200,
-  knowledge = () => json(k1Response()),
-  references,
+  knowledge = () => json(k1Response()), references,
 } = {}) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const path = url.pathname.replace('/wuwaterm-api/', '');
-    calls.push({ path, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    if (path === 'v1/capabilities') {
-      return capStatus === 404
-        ? new Response('not found', { status: 404 })
-        : json({ api_version: 'v1', capabilities, request_id: 'req-caps' }, capStatus);
-    }
-    if (path === 'v1/knowledge/query') return typeof knowledge === 'function' ? knowledge(calls) : knowledge;
+  return core(capabilities, (path, body) => {
+    if (path === 'v1/knowledge/query') return knowledge();
     if (path === 'v1/documents/translations') {
-      return documentResponse(calls.at(-1).body, 'Jinhsi', { extra: references ? { prompt_references: references } : {} });
+      return documentResponse(body, 'Jinhsi', { extra: references ? { prompt_references: references } : {} });
     }
-    throw new Error(`unexpected path: ${path}`);
-  };
-  return { fetchImpl, calls, count: p => calls.filter(c => c.path === p).length };
-}
-
-async function withPool(run) {
-  const DB = createPool();
-  try { return await run(DB, fixtureEnvironment(DB)); } finally { DB.close(); }
-}
-
-test('capabilities include knowledge-retrieval-v1 and prompt-references-v1', async () => {
-  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_KNOWLEDGE_RETRIEVAL));
-  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_PROMPT_REFERENCES));
-  assert.deepEqual(
-    projectCapabilities({
-      capabilities: [CAPABILITY_KNOWLEDGE_RETRIEVAL, 'unknown-v9', CAPABILITY_PROMPT_REFERENCES],
-      request_id: 'req-cap',
-    }),
-    { capabilities: [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES], request_id: 'req-cap' },
-  );
-  const up = makeUpstream({ capabilities: [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES, 'other-v2'] });
-  const res = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: up.fetchImpl });
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), {
-    capabilities: [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-    request_id: 'req-caps',
+    throw new Error('unexpected path ' + path);
   });
-});
+}
 
 test('knowledge query request validation: allowed keys, server-fixed lexical mode, bounds, unpaired surrogates, request bytes', async () => {
   assert.equal(validKnowledgeQueryRequest({ query: '夜归' }), true);
@@ -247,35 +166,18 @@ test('knowledge query request validation: allowed keys, server-fixed lexical mod
     assert.equal(validKnowledgeQueryRequest(bad), false, JSON.stringify(bad));
   }
 
-  // Raw JSON with escaped unpaired surrogate is rejected by parseKnowledgeQueryRequest.
-  const surrogateReq = new Request('https://site.test/api/knowledge/query', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: '{"query":"夜归\\uD800"}',
-  });
-  const parsedSurrogate = await parseKnowledgeQueryRequest(surrogateReq);
-  assert.equal(parsedSurrogate.ok, false);
-  assert.equal(parsedSurrogate.response.status, 400);
-  assert.equal((await parsedSurrogate.response.json()).reason, 'site_invalid_request');
-
-  // Oversized request body (> 32 KiB) returns 413 site_request_too_large (both via header and streaming).
-  const hugeHeader = await parseKnowledgeQueryRequest(new Request('https://site.test/api/knowledge/query', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'content-length': String(KNOWLEDGE_LIMITS.requestBytes + 1) },
-    body: '{}',
-  }));
-  assert.equal(hugeHeader.ok, false);
-  assert.equal(hugeHeader.response.status, 413);
-  assert.equal((await hugeHeader.response.json()).reason, 'site_request_too_large');
-
-  const hugeBody = await parseKnowledgeQueryRequest(new Request('https://site.test/api/knowledge/query', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ query: 'a'.repeat(KNOWLEDGE_LIMITS.requestBytes + 10) }),
-  }));
-  assert.equal(hugeBody.ok, false);
-  assert.equal(hugeBody.response.status, 413);
-  assert.equal((await hugeBody.response.json()).reason, 'site_request_too_large');
+  for (const [body, headers, status, reason] of [
+    ['{"query":"夜归\\uD800"}', {}, 400, 'site_invalid_request'],
+    ['{}', { 'content-length': String(KNOWLEDGE_LIMITS.requestBytes + 1) }, 413, 'site_request_too_large'],
+    [JSON.stringify({ query: 'a'.repeat(KNOWLEDGE_LIMITS.requestBytes + 10) }), {}, 413, 'site_request_too_large'],
+  ]) {
+    const parsed = await parseKnowledgeQueryRequest(new Request('https://site.test/api/knowledge/query', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body,
+    }));
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.response.status, status);
+    assert.equal((await parsed.response.json()).reason, reason);
+  }
 });
 
 test('knowledge query BFF: the current shape passes; missing, mistyped or contradictory fields are rejected', async () => {
@@ -302,9 +204,6 @@ test('knowledge query BFF: the current shape passes; missing, mistyped or contra
     assert.equal(row.meta_used, 0);
   });
 
-  // An empty kept list contradicts "matched", so an empty result is an abstention.
-  assert.equal(validKnowledgeQueryResponse(abstainResponse(), queryInput), true);
-
   // Missing or contradictory fields MUST be rejected with 502 upstream_schema_mismatch.
   const without = (value, key) => { const copy = { ...value }; delete copy[key]; return copy; };
   const halfBaked = [
@@ -328,23 +227,24 @@ test('knowledge query BFF: the current shape passes; missing, mistyped or contra
     // hits.length > top_k.
     k1Response({ hits: [k1Hit(), k1Hit(), k1Hit(), k1Hit()] }),
   ];
-  for (const bad of halfBaked) {
-    await withPool(async (_DB, environment) => {
-      const up = makeUpstream({ knowledge: () => json(bad) });
-      const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
-      assert.equal(res.status, 502, JSON.stringify(bad));
-      assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-    });
-  }
+  for (const bad of halfBaked) await assertMismatch(bad, queryInput);
 });
 
-test('knowledge query BFF: an abstention reaches the client with its reason; contradictory decisions are rejected', async () => {
+async function assertMismatch(body, input) {
+  await withPool(async (_, environment) => {
+    const up = makeUpstream({ knowledge: () => json(body) });
+    const res = await proxyKnowledgeQueryRequest({ environment, input, fetchImpl: up.fetchImpl });
+    assert.equal(res.status, 502, JSON.stringify(body));
+    assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
+  });
+}
+
+test('knowledge query BFF preserves abstention reasons and rejects contradictory decisions', async () => {
   const queryInput = { query: '夜归', top_k: 3 };
 
   // Every refusal passes and reaches the client with the reason that explains it.
   for (const decision_reason of ['no_candidates', 'below_evidence_threshold', 'homograph_suppressed']) {
     const refused = abstainResponse({ decision_reason });
-    assert.equal(validKnowledgeQueryResponse(refused, queryInput), true, decision_reason);
     await withPool(async (_DB, environment) => {
       const up = makeUpstream({ knowledge: () => json(refused) });
       const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
@@ -367,28 +267,10 @@ test('knowledge query BFF: an abstention reaches the client with its reason; con
     abstainResponse({ abstained: 'true' }),
     abstainResponse({ abstained: 1 }),
   ];
-  for (const body of bad) {
-    assert.equal(validKnowledgeQueryResponse(body, queryInput), false, JSON.stringify(body));
-    await withPool(async (_DB, environment) => {
-      const up = makeUpstream({ knowledge: () => json(body) });
-      const res = await proxyKnowledgeQueryRequest({ environment, input: queryInput, fetchImpl: up.fetchImpl });
-      assert.equal(res.status, 502, JSON.stringify(body));
-      assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-    });
-  }
+  for (const body of bad) await assertMismatch(body, queryInput);
 });
 
-test('knowledge query BFF: absent capability returns 503 knowledge_unavailable with 0 upstream calls and 0 quota', async () => {
-  for (const opts of [{ capabilities: [] }, { capabilities: [CAPABILITY_PROMPT_REFERENCES] }]) {
-    await withPool(async (DB, environment) => {
-      const up = makeUpstream(opts);
-      const res = await proxyKnowledgeQueryRequest({ environment, input: { query: '夜归' }, fetchImpl: up.fetchImpl });
-      assert.equal(res.status, 503);
-      assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'knowledge_unavailable' });
-      assert.equal(up.count('v1/knowledge/query'), 0);
-      assert.equal(DB.count(), 0);
-    });
-  }
+test('knowledge query uses terms quota with translation disabled', async () => {
   // Works even when WUWATERM_TRANSLATION_ENABLED is 'false' (read-only terms quota, not LLM).
   await withPool(async (DB, environment) => {
     const up = makeUpstream();
@@ -503,52 +385,22 @@ test('knowledge query BFF: response byte limit (64 KiB) and sensitive value filt
     (body, env) => { body.hits[0].contexts[0].en_text = `see https://${env.WUWATERM_API_ALLOWED_HOST}/wuwaterm-api/`; },
     (body, env) => { body.source_provenance.source_profile = env.WUWATERM_API_ALLOWED_HOST; },
   ]) {
-    await withPool(async (_DB, environment) => {
-      const body = k1Response();
-      mutate(body, environment);
-      const up = makeUpstream({ knowledge: () => json(body) });
-      const res = await proxyKnowledgeQueryRequest({ environment, input: { query: '夜归' }, fetchImpl: up.fetchImpl });
-      assert.equal(res.status, 502);
-      assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-    });
+    const body = k1Response();
+    mutate(body, fixtureEnvironment(null));
+    await assertMismatch(body, { query: '夜归' });
   }
 });
 
 test('POST /api/knowledge/query route wires parseKnowledgeQueryRequest and proxyKnowledgeQueryRequest', async () => {
-  const prevMode = process.env.WUWATERM_RUNTIME_MODE;
-  const prevEnv = globalThis[NODE_ENVIRONMENT];
-  const prevFetch = globalThis.fetch;
-  const DB = createPool();
-  try {
-    const env = { ...fixtureEnvironment(DB), WUWATERM_RUNTIME_MODE: 'selfhost', WUWATERM_LOCAL_LIMITS: POOL_LIMITS };
-    process.env.WUWATERM_RUNTIME_MODE = 'selfhost';
-    globalThis[NODE_ENVIRONMENT] = env;
-    const up = makeUpstream();
-    globalThis.fetch = up.fetchImpl;
-
-    const ok = await postKnowledgeQueryRoute(new Request('http://127.0.0.1/api/knowledge/query', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query: '夜归', top_k: 2 }),
-    }));
+  await withRoutes(makeUpstream().fetchImpl, async () => {
+    const ok = await postKnowledgeQueryRoute(post('/api/knowledge/query', { query: '夜归', top_k: 2 }));
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), k1Response());
 
-    const rejected = await postKnowledgeQueryRoute(new Request('http://127.0.0.1/api/knowledge/query', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query: '夜归', mode: 'hybrid' }),
-    }));
+    const rejected = await postKnowledgeQueryRoute(post('/api/knowledge/query', { query: '夜归', mode: 'hybrid' }));
     assert.equal(rejected.status, 400);
     assert.equal((await rejected.json()).reason, 'site_invalid_request');
-  } finally {
-    globalThis.fetch = prevFetch;
-    DB.close();
-    if (prevEnv === undefined) delete globalThis[NODE_ENVIRONMENT];
-    else globalThis[NODE_ENVIRONMENT] = prevEnv;
-    if (prevMode === undefined) delete process.env.WUWATERM_RUNTIME_MODE;
-    else process.env.WUWATERM_RUNTIME_MODE = prevMode;
-  }
+  });
 });
 
 test('translation BFF: prompt_references reach the browser only when asked for, and a bad or tainted set stops the unit', async () => {

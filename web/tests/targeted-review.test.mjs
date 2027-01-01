@@ -26,31 +26,12 @@ import {
   proxyTargetedRepairPreviewRequest,
   proxyTargetedReviewRequest,
 } from '../lib/wuwaterm-proxy.js';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { core, json, post, withPool } from './helpers/bff.mjs';
 
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-
-function upstream({ capabilities = [CAPABILITY_TARGETED_REVIEW, CAPABILITY_TARGETED_REPAIR], reply } = {}) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const path = url.pathname.replace('/wuwaterm-api/', '');
-    calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    if (path === 'v1/capabilities') {
-      return json({ api_version: 'v1', capabilities, request_id: 'req-caps' });
-    }
-    return reply(path, init);
-  };
-  return { fetchImpl, calls, count: path => calls.filter(call => call.path === path).length };
-}
-
-async function withPool(run) {
-  const DB = createPool();
-  try { return await run(DB, fixtureEnvironment(DB)); } finally { DB.close(); }
-}
-
+const upstream = ({ reply }) => core([CAPABILITY_TARGETED_REVIEW, CAPABILITY_TARGETED_REPAIR], reply);
 const reviewsUsed = DB => DB.row()?.review_used ?? 0;
 
-test('targeted review BFF forwards valid targets, gates capability without charging, projects errors, and rejects invalid payloads', async () => {
+test('targeted review BFF forwards valid targets, projects errors, and rejects invalid payloads', async () => {
   const input = {
     targets_version: TARGETED_REVIEW_VERSION,
     direction: 'en',
@@ -69,9 +50,7 @@ test('targeted review BFF forwards valid targets, gates capability without charg
 
   await withPool(async (DB, environment) => {
     const up = upstream({ reply: () => json(okAnswer) });
-    const parsed = await parseTargetedReviewRequest(new Request('https://site.test/api/reviews/targets', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
-    }));
+    const parsed = await parseTargetedReviewRequest(post('/api/reviews/targets', input));
     assert.equal(parsed.ok, true);
     const response = await proxyTargetedReviewRequest({ environment, input: parsed.input, fetchImpl: up.fetchImpl });
     assert.equal(response.status, 200);
@@ -79,16 +58,6 @@ test('targeted review BFF forwards valid targets, gates capability without charg
     assert.equal(up.count('v1/reviews/targets'), 1);
     assert.deepEqual(up.calls.find(c => c.path === 'v1/reviews/targets').body, input);
     assert.equal(reviewsUsed(DB), 1);
-  });
-
-  // Missing capability fails closed without touching upstream or charging review quota.
-  await withPool(async (DB, environment) => {
-    const up = upstream({ capabilities: ['structure-check-v1'], reply: () => json(okAnswer) });
-    const response = await proxyTargetedReviewRequest({ environment, input, fetchImpl: up.fetchImpl });
-    assert.equal(response.status, 503);
-    assert.equal((await response.json()).reason, 'targeted_review_unavailable');
-    assert.equal(up.count('v1/reviews/targets'), 0);
-    assert.equal(reviewsUsed(DB), 0);
   });
 
   // Core error envelope is projected cleanly and invalid client payloads are rejected before upstream.
@@ -108,15 +77,13 @@ test('targeted review BFF forwards valid targets, gates capability without charg
     { ...input, segments: [input.segments[0], { ...input.segments[1], segment_id: 's0' }] },
     { ...input, extra: 1 },
   ]) {
-    const parsed = await parseTargetedReviewRequest(new Request('https://site.test/api/reviews/targets', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(bad),
-    }));
+    const parsed = await parseTargetedReviewRequest(post('/api/reviews/targets', bad));
     assert.equal(parsed.ok, false, JSON.stringify(bad));
     assert.equal((await parsed.response.json()).reason, 'site_invalid_request');
   }
 });
 
-test('repair preview BFF verifies revisions and repaired target, projects 422 invalid_request, gates capability, and rejects malformed edits', async () => {
+test('repair preview BFF verifies revisions and repaired target, projects 422 invalid_request, and rejects malformed edits', async () => {
   const input = {
     repair_version: TARGETED_REPAIR_VERSION,
     segment_id: 's0',
@@ -146,9 +113,7 @@ test('repair preview BFF verifies revisions and repaired target, projects 422 in
   await withPool(async (DB, environment) => {
     const answer = await validReply();
     const up = upstream({ reply: () => json(answer) });
-    const parsed = await parseTargetedRepairPreviewRequest(new Request('https://site.test/api/reviews/repair-preview', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
-    }));
+    const parsed = await parseTargetedRepairPreviewRequest(post('/api/reviews/repair-preview', input));
     assert.equal(parsed.ok, true);
     const response = await proxyTargetedRepairPreviewRequest({ environment, input: parsed.input, fetchImpl: up.fetchImpl });
     assert.equal(response.status, 200);
@@ -181,24 +146,12 @@ test('repair preview BFF verifies revisions and repaired target, projects 422 in
     assert.deepEqual(await response.json(), { status: 'unavailable', reason: 'invalid_request', request_id: 'req-stale' });
   });
 
-  // Missing capability does not hit upstream or charge quota.
-  await withPool(async (DB, environment) => {
-    const up = upstream({ capabilities: [], reply: () => json({}) });
-    const response = await proxyTargetedRepairPreviewRequest({ environment, input, fetchImpl: up.fetchImpl });
-    assert.equal(response.status, 503);
-    assert.equal((await response.json()).reason, 'targeted_repair_unavailable');
-    assert.equal(up.count('v1/reviews/repair-preview'), 0);
-    assert.equal(reviewsUsed(DB), 0);
-  });
-
   // Stale span text or oversized replacement is refused locally as site_invalid_request.
   for (const bad of [
     { ...input, edit: { target_span: { start: 7, end: 13, text: 'Wrong!' }, replacement: '3 Echoes' } },
     { ...input, edit: { target_span: { start: 7, end: 13, text: 'Echoes' }, replacement: 'x'.repeat(241) } },
   ]) {
-    const parsed = await parseTargetedRepairPreviewRequest(new Request('https://site.test/api/reviews/repair-preview', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(bad),
-    }));
+    const parsed = await parseTargetedRepairPreviewRequest(post('/api/reviews/repair-preview', bad));
     assert.equal(parsed.ok, false);
     assert.equal((await parsed.response.json()).reason, 'site_invalid_request');
   }

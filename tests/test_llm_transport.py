@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import random
@@ -122,39 +123,23 @@ def _post_logged(caplog, handler, *, purpose: str = "obs"):
     return lines, reason
 
 
-def test_http_connect_request_and_invalid_response_log_outcomes(caplog):
-    lines, reason = _post_logged(
-        caplog, lambda r: httpx.Response(500, json={"error": "x"})
-    )
-    assert len(lines) == 1 and "outcome=http_error status=500" in lines[0]
-    assert reason == "upstream"
+@pytest.mark.parametrize(("reply", "outcome", "reason"), [
+    (httpx.Response(500, json={"error": "x"}), "http_error status=500", "upstream"),
+    (httpx.ConnectError("down"), "connect status=None", "connect"),
+    (httpx.ReadError("broken"), "request status=None", "request"),
+    (httpx.ConnectTimeout("slow"), "timeout status=None", "timeout"),
+    (httpx.Response(200, content=b"not json"), "invalid_api_response status=200", "invalid_api_response"),
+    (httpx.Response(200, json={"choices": []}), "invalid_api_response status=200", "invalid_api_response"),
+])
+def test_transport_failure_log_outcomes(caplog, reply, outcome, reason):
+    def handler(request):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
-    caplog.clear()
-    lines, reason = _post_logged(
-        caplog, lambda r: (_ for _ in ()).throw(httpx.ConnectError("down", request=r))
-    )
-    assert len(lines) == 1 and "outcome=connect status=None" in lines[0]
-    assert reason == "connect"
-
-    caplog.clear()
-    lines, reason = _post_logged(
-        caplog, lambda r: (_ for _ in ()).throw(httpx.ReadError("broken", request=r))
-    )
-    assert len(lines) == 1 and "outcome=request status=None" in lines[0]
-    assert reason == "request"
-
-    caplog.clear()
-    lines, reason = _post_logged(
-        caplog, lambda r: httpx.Response(200, content=b"not json")
-    )
-    assert len(lines) == 1 and "outcome=invalid_api_response status=200" in lines[0]
-    assert reason == "invalid_api_response"
-
-    caplog.clear()
-    lines, _ = _post_logged(
-        caplog, lambda r: httpx.Response(200, json={"choices": []})
-    )
-    assert len(lines) == 1 and "outcome=invalid_api_response status=200" in lines[0]
+    lines, actual = _post_logged(caplog, handler)
+    assert len(lines) == 1 and f"outcome={outcome}" in lines[0]
+    assert actual == reason
 
 
 def test_prompt_accounting_preserves_unknown_and_zero():
@@ -205,18 +190,6 @@ def test_log_line_accounts_for_an_answer_that_was_all_reasoning(caplog):
     assert lines[0].endswith(
         "direction=- completion_tokens=4096 reasoning_tokens=4096 output_chars=0"
     )
-
-
-def test_log_line_on_timeout_has_outcome(caplog):
-    caplog.set_level(logging.INFO, logger="wuwaterm.llm_transport")
-
-    def handler(request):
-        raise httpx.ConnectTimeout("slow", request=request)
-
-    with pytest.raises(lt.LLMTranslationError):
-        _post(handler, purpose="p")
-    line = [r.getMessage() for r in caplog.records if r.name == "wuwaterm.llm_transport"][0]
-    assert "outcome=timeout" in line and "status=None" in line
 
 
 def test_complete_chat_async_shares_semaphore_and_calls_before_hook(sample_db):
@@ -367,33 +340,16 @@ def test_translation_request_body_is_byte_identical_to_pre_extraction(index, mon
 
 
 def test_extra_body_adds_fields_but_cannot_replace_built_ones():
-    import asyncio
-
-    import httpx
-    import pytest
-
-    from wuwaterm import llm_transport
-
     seen = []
 
     def handler(request):
-        seen.append(request)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        seen.append(json.loads(request.content))
+        return _ok("ok")
 
-    async def go(extra):
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await llm_transport.post_chat_completion(
-                client, [{"role": "user", "content": "x"}], purpose="t", extra_body=extra
-            )
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("WUWATERM_OPENAI_BASE_URL", "http://gw.test/v1")
-        mp.setenv("WUWATERM_OPENAI_API_KEY", "k")
-        mp.setenv("WUWATERM_OPENAI_MODEL", "m")
-        assert asyncio.run(go({"thinking": {"type": "disabled"}})) == "ok"
-        assert json.loads(seen[-1].content)["thinking"] == {"type": "disabled"}
-        with pytest.raises(ValueError):
-            asyncio.run(go({"model": "other"}))
+    assert _post(handler, purpose="t", extra_body={"thinking": {"type": "disabled"}}) == "ok"
+    assert seen[0]["thinking"] == {"type": "disabled"}
+    with pytest.raises(ValueError):
+        _post(handler, purpose="t", extra_body={"model": "other"})
     assert len(seen) == 1
 
 
@@ -408,15 +364,13 @@ def _completion(content: str = "hello", **choice):
     return httpx.Response(200, json={"choices": [payload]})
 
 
-@pytest.mark.parametrize("finish_reason", ["length", "max_tokens"])
-def test_declared_truncation_is_not_a_translation(finish_reason):
-    """The provider says it stopped at a cap: the prefix is not returned."""
-
-    def handler(request):
-        return _completion("Jinhsi equipped", finish_reason=finish_reason)
-
+@pytest.mark.parametrize(("content", "finish_reason"), [
+    ("Jinhsi equipped", "length"), ("Jinhsi equipped", "max_tokens"),
+    ("", "length"),  # A cap spent on reasoning outranks the empty-output diagnostic.
+])
+def test_declared_truncation_is_not_a_translation(content, finish_reason):
     with pytest.raises(lt.LLMTranslationError) as excinfo:
-        _post(handler, purpose="translation")
+        _post(lambda _: _completion(content, finish_reason=finish_reason), purpose="translation")
 
     error = excinfo.value
     # Unusable model output, not a transport/gateway failure, so the reason
@@ -425,18 +379,6 @@ def test_declared_truncation_is_not_a_translation(finish_reason):
     assert error.diagnostic.reason == "invalid_response"
     assert error.diagnostic.detail == "truncated_output"
     assert error.user_message == lt.TRANSLATION_UNAVAILABLE_NOTICE
-
-
-def test_declared_truncation_outranks_the_blank_output_diagnostic():
-    """All tokens spent on reasoning leaves no content, and still truncation."""
-
-    def handler(request):
-        return _completion("", finish_reason="length")
-
-    with pytest.raises(lt.LLMTranslationError) as excinfo:
-        _post(handler, purpose="translation")
-
-    assert excinfo.value.diagnostic.detail == "truncated_output"
 
 
 @pytest.mark.parametrize(
@@ -481,7 +423,6 @@ def test_blank_output_without_a_cap_stop_signal_stays_empty_output():
 
 
 def test_explicit_llm_runtime_config_resolution_and_redaction(monkeypatch):
-    import dataclasses
     import os
 
     from wuwaterm import application, semantic_review
@@ -544,7 +485,6 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
     monkeypatch, sample_db
 ):
     from wuwaterm.protected_text import ProtectedStructure, ProtectedText
-    from wuwaterm.sentence import SentenceTranslator
     from wuwaterm.translation_cache import build_translation_cache_key
 
     for key in (
@@ -563,13 +503,7 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
         timeout_seconds=30.0,
         thinking_zh_en="disabled",
     )
-    req_cfg = lt.LlmRuntimeConfig(
-        base_url="https://explicit.example.invalid/v1",
-        api_key="sk-timeout-test-1",
-        model="timeout-model",
-        timeout_seconds=20.0,
-        thinking_zh_en="disabled",
-    )
+    req_cfg = dataclasses.replace(bound_cfg, timeout_seconds=20.0)
     seen_read_timeouts: list[float | None] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -596,54 +530,29 @@ def test_effective_timeout_precedence_consistent_across_policy_cache_and_transpo
         assert translator.request_policy(to_chinese=False).timeout_seconds == 10.0
         assert translator.request_policy(to_chinese=False, llm_config=req_cfg).timeout_seconds == 20.0
 
-        key_constructor = build_translation_cache_key(
-            translator,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text="测试文本",
-            prepared_text="测试文本",
-        )
-        key_per_request = build_translation_cache_key(
-            translator,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text="测试文本",
-            prepared_text="测试文本",
-            llm_config=req_cfg,
-        )
-        assert key_constructor != key_per_request
+        def key(**options):
+            return build_translation_cache_key(
+                translator, request_kind="plain", to_chinese=False, retrieval_mode="off",
+                include_prompt_references=False, source_text="测试文本", prepared_text="测试文本", **options,
+            )
+
+        assert key() != key(llm_config=req_cfg)
 
         protected = ProtectedText(("测试", "句子"), (ProtectedStructure(""),))
 
         async def _exercise() -> None:
-            # Plain translate_async: bound 30s + constructor 10s + no request config -> 10.0
-            assert await translator.translate_async("测试句子。") == "ok"
-            # Plain translate_async: per-request 20s -> 20.0
-            assert await translator.translate_async("测试句子。", llm_config=req_cfg) == "ok"
-            # Protected translate_protected_async: bound 30s + constructor 10s -> 10.0
-            await translator.translate_protected_async(protected)
-            # Protected translate_protected_async: per-request 20s -> 20.0
-            await translator.translate_protected_async(protected, llm_config=req_cfg)
-            # Direct complete_chat_async: 10.0 and 20.0
-            await translator.complete_chat_async(
-                [{"role": "user", "content": "a"}],
-                purpose="translation",
-            )
-            await translator.complete_chat_async(
-                [{"role": "user", "content": "b"}],
-                purpose="translation",
-                llm_config=req_cfg,
-            )
+            for options in ({}, {"llm_config": req_cfg}):
+                assert await translator.translate_async("测试句子。", **options) == "ok"
+                await translator.translate_protected_async(protected, **options)
+                await translator.complete_chat_async(
+                    [{"role": "user", "content": "a"}], purpose="translation", **options
+                )
 
         asyncio.run(_exercise())
     finally:
         asyncio.run(translator.aclose())
 
-    assert seen_read_timeouts == [10.0, 20.0, 10.0, 20.0, 10.0, 20.0]
+    assert seen_read_timeouts == [10.0] * 3 + [20.0] * 3
 
 
 def test_model_tls_single_load_and_verified_proxy_pool(sample_db, monkeypatch):
