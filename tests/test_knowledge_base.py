@@ -21,8 +21,6 @@ from wuwaterm.constants import DEFAULT_SOURCE_PROFILE_NAME, get_source_profile
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
-    DEFAULT_MAX_CANDIDATES,
-    DEFAULT_MAX_SCALARS,
     ENTITY_TYPE_POLICIES,
     DomainKnowledgeCandidate,
     select_query_hits,
@@ -807,27 +805,13 @@ def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path,
         ), super_hits
 
 
-def test_pure_selection_gate_conflicts_and_budgets():
-    def scalar_length(candidate: DomainKnowledgeCandidate) -> int:
-        """The Unicode scalar budget this test expects one candidate to consume."""
-        return (
-            len(candidate.source_surface)
-            + len(candidate.zh)
-            + len(candidate.en)
-            + len(candidate.context_gloss)
-        )
-
+def test_single_cjk_character_classification():
     assert is_single_cjk_char("椿")
     assert not is_single_cjk_char("冷凝")
     assert not is_single_cjk_char("A")
 
-    candidates = [
-        _cand("resonator:1603", "椿", zh="椿", en="Camellya", score=0.95, context_gloss="红椿共鸣者"),
-        _cand("element:1", "冷凝", zh="冷凝", en="Glacio", entity_type="element", score=0.90, context_gloss="寒冰属性" * 20),
-        _cand("term:850086", "夜归", zh="夜归", en="Midnight Rangers", entity_type="term", retrieval_channel="lexical_alias", score=0.88, context_gloss="守卫今州的军队"),
-    ]
 
-    # Budget truncation: default max_candidates=8 and max_scalars=400
+def test_query_selection_count_and_scalar_budgets():
     many = [
         _cand(
             f"term:{i}", f"术语{i:02d}", zh=f"术语{i:02d}", en=f"Term {i:02d}",
@@ -835,15 +819,16 @@ def test_pure_selection_gate_conflicts_and_budgets():
         )
         for i in range(15)
     ]
-    bounded = select_query_hits("术语00 术语01 术语02", many).candidates
-    assert len(bounded) <= DEFAULT_MAX_CANDIDATES
-    assert sum(scalar_length(c) for c in bounded) <= DEFAULT_MAX_SCALARS
+    query = " ".join(c.source_surface for c in many)
+    bounded = select_query_hits(query, many).candidates
+    assert sum(len(c.source_surface + c.zh + c.en + c.context_gloss) for c in bounded) == 400
     assert all(c.lock_eligible is False for c in bounded)
+    assert len(select_query_hits(query, many, max_scalars=2000).candidates) == 8
 
-    # Tight scalar budget trims gloss without exceeding budget
-    tight = select_query_hits("冷凝测试", [candidates[1]], max_scalars=20).candidates
+    glacio = _cand("element:1", "冷凝", zh="冷凝", en="Glacio", entity_type="element", context_gloss="寒冰属性" * 20)
+    tight = select_query_hits("冷凝测试", [glacio], max_scalars=20).candidates
     assert len(tight) == 1
-    assert scalar_length(tight[0]) <= 20
+    assert tight[0].context_gloss == "寒冰属性寒冰属性寒冰"
 
 
 def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path, synthetic_kb):
@@ -3383,7 +3368,7 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
         assert reader.query("聲優甲") == ()
 
 
-def test_legacy_v5_artifact_without_structured_tables_still_serves(tmp_path: Path):
+def test_missing_structured_tables_allow_reads_but_fail_current_builder_verification(tmp_path: Path):
     root = _write_structured_wutheringdata(tmp_path / "structured")
     kb_path = tmp_path / "structured.db"
     build_knowledge_database(

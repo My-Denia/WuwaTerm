@@ -26,17 +26,10 @@ from wuwaterm.translation_plan import (
 )
 
 
-def _plan(text: str, *, locked_text: str | None = None, locks=(), references=(), to_chinese: bool = False,
-          **fields) -> TranslationPlan:
-    """A plan whose prepared text is the source text unless a test says otherwise."""
+def _plan(text: str, *, to_chinese: bool = False) -> TranslationPlan:
     return TranslationPlan(
-        source_text=text,
-        prepared_text=text,
-        locked_text=text if locked_text is None else locked_text,
-        locks=locks,
-        references=references,
-        to_chinese=to_chinese,
-        **fields,
+        source_text=text, prepared_text=text, locked_text=text,
+        locks=(), references=(), to_chinese=to_chinese,
     )
 
 

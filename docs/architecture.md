@@ -481,22 +481,21 @@ data; layout never starts a `zh->en` repair. An
 `ano` opener is compared with its reading dropped in both directions, in the
 translation layer only: the public `structure-check-v1` output is unchanged.
 
-**Corrective call for incomplete answers.** After the lock placeholders are
-restored, an answer gets at most one corrective call, and only when it is not a
-complete delivery. In `en->zh` that means fewer paragraphs than the source, a
+**Corrective call for incomplete answers.** Core makes at most one
+corrective call for an incomplete answer. In `en->zh` that means fewer paragraphs than the source, a
 lost ordinary placeholder, a lost or broken tag, or HTML structure that came
 back without words; `zh->en` repairs broken paired tags. A completely blank
-answer fails at once in both directions. A lock placeholder that did not survive has its own
-bounded retry, which draws on the same corrective slot. A missed soft
-reference or a different term rendering never triggers repair
+answer fails at once in both directions. A missed soft reference or a
+different term rendering never triggers repair
 ([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md)).
 Official names, numbers and extra paragraphs do not trigger repair either.
 The same applies to a gender switch such as `{Male=his;Female=her}`, whose values
 are text to translate. The retry repeats the segment's whole first request
-(locks, references, context, knowledge base, thinking mode), adds the draft and
-its defects, and restores the locks before the answer is judged; an answer that
-lost a lock placeholder is rejected. The corrective answer replaces the draft only when no
-paired tag is broken, no structure damage was added and fewer defects remain
+(references, context and thinking mode) and adds the draft and its defects.
+Core rejects a first answer with damaged `ProtectedText` placeholders
+without retrying. If a corrective answer damages them, Core keeps the
+valid draft. The corrective answer replaces the draft only when no paired
+tag is broken, no structure damage was added and fewer defects remain
 (or the layout defect became a smaller one). A draft that is still short of
 paragraphs is delivered, because it is readable, but `application` does not
 store it in the translation cache, so translating the same text again asks the
@@ -516,8 +515,11 @@ exposes both plain and protected units. Released Web, Windows and Telegram
 clients use it, and it is the only long-text entry:
 `POST /v1/translations` refuses text over 2,000 scalars.
 
-**Translation references.** The [bilingual scanner](translation-reference-admission.md)
-selects non-overlapping glossary entries from the source. The prompt and
+**Translation references.** [ADR 0031](adr/0031-unified-lexicon-and-conditional-glossary-translation.md)
+records the switch to conditional references. The [bilingual scanner](translation-reference-admission.md)
+selects non-overlapping spans. Core keeps source words visible and supplies
+category-labelled choices in `<wuwa_glossary>` after a stable directional
+prefix. The model decides which occurrences fit each sense. The prompt and
 optional `prompt-references-v1` receipt use the same entries. A knowledge
 revision is included only when the companion contributed a reference.
 The separate query API can return descriptions, spans and graph evidence.

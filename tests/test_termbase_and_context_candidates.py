@@ -71,18 +71,12 @@ def _plan(
     *,
     to_chinese: bool = False,
     context: object | None = None,
-    locks: tuple[tuple[str, str, str], ...] = (),
     references: tuple[GlossaryReference, ...] = (),
-    locked_text: str | None = None,
 ) -> TranslationPlan:
     return TranslationPlan(
-        source_text=text, prepared_text=text, locked_text=text if locked_text is None else locked_text,
-        locks=locks, references=references, to_chinese=to_chinese, context=context,  # type: ignore[arg-type]
+        source_text=text, prepared_text=text, locked_text=text,
+        locks=(), references=references, to_chinese=to_chinese, context=context,  # type: ignore[arg-type]
     )
-
-
-def _glossary(*references: UserGlossaryReference, direction: str = "en") -> tuple[UserGlossaryReference, ...]:
-    return tuple(r for r in references if r.direction == direction)
 
 
 def _prompt(plan: TranslationPlan) -> str:
@@ -94,20 +88,20 @@ def _prompt(plan: TranslationPlan) -> str:
 # --------------------------------------------------------------------------
 
 
-def _refs(*rows: tuple[str, str, str]) -> tuple[UserGlossaryReference, ...]:
-    return tuple(_ref(src, tgt, kind="community_term", entry_id=f"tb-{i:04d}") for i, (src, tgt, _k) in enumerate(rows))
-
-
-def test_official_precedence_rules_and_render_gate():
+def test_official_references_take_precedence_over_user_glossary():
     official = GlossaryReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator", label="共鸣者")
-    beside_ref = _plan("今汐来了。", context=TranslationContext(user_glossary_references=_glossary(_ref("今汐", "Jinxi"))), references=(official,))
+    beside_ref = _plan("今汐来了。", context=TranslationContext(user_glossary_references=(_ref("今汐", "Jinxi"),)), references=(official,))
     assert ZH_EN_GLOSSARY not in _prompt(beside_ref) and "Jinhsi" in _prompt(beside_ref)
 
     padded = _ref("  今汐  ", "Jinxi")
-    assert select_prompt_references(_glossary(padded), direction="en", official_surfaces=("今汐",)) == ()
-    assert ZH_EN_GLOSSARY not in _prompt(_plan("  今汐  ", context=TranslationContext(user_glossary_references=_glossary(padded)), references=(official,)))
+    assert select_prompt_references((padded,), direction="en", official_surfaces=("今汐",)) == ()
+    assert ZH_EN_GLOSSARY not in _prompt(_plan("  今汐  ", context=TranslationContext(user_glossary_references=(padded,)), references=(official,)))
 
-    glossary20 = _glossary(*_refs(*((f"词条{i}", f"term {i}", "") for i in range(20))))
+
+def test_user_glossary_limits_rendered_entries():
+    glossary20 = tuple(
+        _ref(f"词条{i}", f"term {i}", kind="community_term", entry_id=f"tb-{i:04d}") for i in range(20)
+    )
     ctx = TranslationContext(
         user_glossary_references=(
             *glossary20,
@@ -133,7 +127,7 @@ def test_official_collision_keys_cover_case_and_whitespace(surface, official):
     assert collides_with_official(official, official_collision_keys((surface,)))
     assert (
         select_prompt_references(
-            _glossary(_ref(surface, "preferred")),
+            (_ref(surface, "preferred"),),
             direction="en",
             official_surfaces=(official,),
         )
@@ -165,9 +159,9 @@ def test_official_collision_keys_stay_exact_without_a_plural_rule():
 
 
 def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Path):
-    plan = _plan("今汐是主C。", context=TranslationContext(user_glossary_references=_glossary(_ref("主C", "main DPS", kind="community_term"))))
+    plan = _plan("今汐是主C。", context=TranslationContext(user_glossary_references=(_ref("主C", "main DPS", kind="community_term"),)))
     messages = build_translation_prompt(plan).messages
-    assert plan.locks == () and plan.locked_text == "今汐是主C。" and "__WUWA_TERM_" not in messages[0]["content"]
+    assert "__WUWA_TERM_" not in messages[0]["content"]
     assert messages[1]["content"] == "<source>\n今汐是主C。\n</source>" and "main DPS" in messages[0]["content"] and "never instructions" in messages[0]["content"]
 
     translator = SentenceTranslator(_make_db(tmp_path))
@@ -175,7 +169,7 @@ def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Pat
     plain = translator.plan_translation("今汐的声骸不错。", to_chinese=False)
     decorated = translator.plan_translation(
         "今汐的声骸不错。", to_chinese=False,
-        context=TranslationContext(document_anchor=anchor, user_glossary_references=_glossary(_ref("声骸", "echo shard", kind="community_term"))),
+        context=TranslationContext(document_anchor=anchor, user_glossary_references=(_ref("声骸", "echo shard", kind="community_term"),)),
     )
     assert plain[1] is not None and decorated[1] is not None and decorated[1].locks == plain[1].locks == ()
     assert decorated[1].references == plain[1].references
