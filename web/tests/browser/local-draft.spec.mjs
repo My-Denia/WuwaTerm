@@ -451,3 +451,52 @@ test('a failed draft write keeps the last copy, guards leaving and waits for exp
   await expect(saved).toContainText('已暂存到当前浏览器');
   expect((await readStorage(page)).drafts.map(row => row.snippet)).toEqual(['下一次修订']);
 });
+
+test('over-cap Worker replies protect the previous draft and expire after undo', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '原文');
+  await fillEditor(page, '#review-target', 'First revision.');
+  await page.getByTestId('local-draft-toggle').check();
+  const status = page.getByTestId('local-draft-status');
+  await expect(status).toContainText('已暂存到当前浏览器');
+  const { drafts } = await readStorage(page);
+
+  // The serializer unit test exercises the real byte limit. Here control
+  // the order of its replies without mounting 44 MiB in the browser.
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (request, ...args) {
+      if (!request?.includeCanonical) return post.call(this, request, ...args);
+      window.finishSave = () => {
+        delete window.finishSave;
+        this.dispatchEvent(new MessageEvent('message', {
+          data: { id: request.id, canonical: null, digest: 'a'.repeat(64), capExceeded: true },
+        }));
+      };
+    };
+  });
+  const pending = async () => {
+    await fillEditor(page, '#review-target', 'Oversize '.repeat(500));
+    await page.waitForFunction(() => typeof window.finishSave === 'function');
+    // Join the guard's pending computation with a forced persistence flush.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.visibilityState;
+    });
+  };
+  await pending();
+  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'First revision.');
+  await expect(status).toContainText('已暂存到当前浏览器');
+  await page.evaluate(async () => {
+    window.finishSave();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await expect(status).toContainText('已暂存到当前浏览器');
+  await pending();
+  await page.evaluate(() => window.finishSave());
+  await expect(page.getByTestId('local-draft-error')).toContainText('44 MiB');
+  expect((await readStorage(page)).drafts).toEqual(drafts);
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
+});

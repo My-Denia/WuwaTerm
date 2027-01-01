@@ -284,7 +284,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [setView]);
 
   useEffect(() => {
     const runtime = runtimeRef.current;
@@ -336,6 +336,9 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     if (saveInput === runtime.cleared && canonicalHash !== null) runtime.cleared = canonicalHash;
     const alreadyHandled = canonicalHash !== null && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared);
     if (saveInput === runtime.cleared || alreadyHandled) {
+      // Undo may have restored a saved digest while a different revision
+      // is still serializing. Keep the matching write, discard the old computation.
+      runtime.computation += 1;
       stopTimers(runtime);
       return;
     }
@@ -350,7 +353,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
         void saveCurrent(runtime, setView);
       }, LOCAL_DRAFT_MAX_WAIT_MS);
     }
-  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, saveView]);
+  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, saveView, setView]);
 
   const completeRestore = (record: LocalDraftRecord) => {
     const runtime = runtimeRef.current;

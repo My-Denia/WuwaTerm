@@ -59,7 +59,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
 
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
 
-/** Rarely used tools, exports and switches, folded so the main actions stay few. */
 function TranslationElapsed({ lang }: { lang: UiLanguage }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
@@ -84,6 +83,7 @@ function TranslationElapsed({ lang }: { lang: UiLanguage }) {
   </p>;
 }
 
+/** Rarely used tools, exports and switches, folded so the main actions stay few. */
 function MoreActions({ label, testId, children }: { label: string; testId: 'tools-menu' | 'export-menu'; children: ReactNode }) {
   return (
     <details className="more-actions-menu" data-testid={testId}>
