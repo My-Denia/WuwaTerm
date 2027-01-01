@@ -7,7 +7,6 @@ may use its admissible NFKC spellings.
 
 from __future__ import annotations
 
-import bisect
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,39 +17,6 @@ from .term_matching import GlossaryReference, TermSpan, TermSpanMatcher
 
 TermReference = GlossaryReference
 Lock = tuple[str, str, str]
-
-
-class _ShiftMap:
-    """Prefix sums of placeholder replacements for O(log n) coordinate shifts.
-
-    A replacement pairs the source end offset of a locked span with the length
-    delta the placeholder added at that offset. Selected spans are ordered and
-    disjoint, so the offsets rise and a coordinate's model position is the sum
-    of the deltas at or before it. Keeping the running total once answers every
-    later lookup with one binary search instead of another linear sum.
-    """
-
-    __slots__ = ("_edges", "_cumulative")
-
-    def __init__(self, replacements: Sequence[tuple[int, int]]) -> None:
-        edges: list[int] = []
-        cumulative: list[int] = []
-        total = 0
-        for edge, delta in replacements:
-            total += delta
-            edges.append(edge)
-            cumulative.append(total)
-        self._edges = edges
-        self._cumulative = cumulative
-
-    def at(self, position: int) -> int:
-        """Total delta applied at or before ``position``."""
-        index = bisect.bisect_right(self._edges, position) - 1
-        return self._cumulative[index] if index >= 0 else 0
-
-    def shifted(self, position: int) -> int:
-        """Model-text coordinate of a source coordinate."""
-        return position + self.at(position)
 
 
 @dataclass(frozen=True)

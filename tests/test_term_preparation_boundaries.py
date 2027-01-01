@@ -16,13 +16,7 @@ import pytest
 
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_preparation import _ShiftMap, prepare_protected_terms
-
-
-def test_placeholder_offsets_include_replacements_ending_at_boundary():
-    shifts = _ShiftMap([(2, 28), (8, 25), (15, -1)])
-    assert [shifts.shifted(index) for index in (0, 1, 2, 7, 8, 15)] == [0, 1, 30, 35, 61, 67]
-    assert _ShiftMap([]).shifted(7) == 7
+from wuwaterm.term_preparation import prepare_protected_terms
 
 
 def _fixed_llm_env(monkeypatch) -> None:
