@@ -685,3 +685,13 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 
 - 独立包内置 Web 1.1.18。原生内核 0.4.28 移除无状态稿件绑定，编辑、撤销和审校共用一份有序稿件（[#1077](https://github.com/My-Denia/WuwaTerm/pull/1077)、[#1079](https://github.com/My-Denia/WuwaTerm/pull/1079)）。
 - [#1080](https://github.com/My-Denia/WuwaTerm/pull/1080) 修复了窗口边界空白、跨窗口替换和相邻段落拆分合并时的审校增量更新。从 1.0.22 或 1.0.23 升级无需重建已验证的 4.0.0 双库。
+
+## 2027-01-01 Web 1.1.19
+
+- [Web 1.1.19](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.19) 于 `2027-01-01T04:23:55Z` 发布，标签指向 `7e583caf`。已逐一核对 9 个发布资产的文件名、大小和 SHA-256。稿件超过 44 MiB 时保留上次成功暂存的草稿。字幕和译文一致性检查各自只保留最新的待查稿件（[#1085](https://github.com/My-Denia/WuwaTerm/pull/1085)、[#1086](https://github.com/My-Denia/WuwaTerm/pull/1086)）。
+
+## 2027-01-01 Core 1.0.25 发布准备
+
+- 独立包和自托管安装脚本锁定 Web 1.1.19，原生内核沿用 0.4.28。Web 合约测试以已发布的 [Core 1.0.24](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.24)（`532342b9`）为基准。
+- [#1084](https://github.com/My-Denia/WuwaTerm/pull/1084) 将容器健康探针改为每 60 秒用 Bash `/dev/tcp` 请求一次 `/healthz`，免去每次启动 Python 的开销。`/healthz` 和 `/metrics` 返回 HTTP 200 时，完成日志改记为 `DEBUG`。
+- 每个 API 进程对同一设备的 `last_used_at` 写入间隔至少 60 秒，每次鉴权仍检查吊销状态和 `devices.db` 是否存在。短句原文未变时，判断词典未命中可复用术语锁定扫描结果。

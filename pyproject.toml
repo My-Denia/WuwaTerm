@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wuwaterm"
-version = "1.0.24"
+version = "1.0.25"
 description = "WuwaTerm: dictionary-first Wuthering Waves Chinese-English terminology and contextual-term translation service."
 readme = "README.md"
 requires-python = ">=3.11"
