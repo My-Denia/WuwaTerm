@@ -1117,14 +1117,17 @@ class UnifiedLexiconScanner:
         for english, sense in knowledge:
             add(english, sense, single=not english and sense.category == "resonator")
 
-        self._scanners = tuple(TermScanner(list(table)) for table in tables)
-        self._senses = tuple(
-            tuple(
-                tuple(sorted(bucket.values(), key=lambda s: (_LABELS.index(s.label), s.target)))
-                for bucket in table.values()
-            )
-            for table in tables
-        )
+        # Equal-length overlaps use pattern order in the native selector.
+        # Sort by folded spelling, independently of SQLite insertion order.
+        self._scanners: list[TermScanner] = []
+        self._senses: list[list[tuple[GlossarySense, ...]]] = []
+        for table in tables:
+            keys = sorted(table)
+            self._scanners.append(TermScanner(keys))
+            self._senses.append([
+                tuple(sorted(table[key].values(), key=lambda s: (_LABELS.index(s.label), s.target)))
+                for key in keys
+            ])
 
     def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
         raw = _apostrophes(text)

@@ -29,8 +29,6 @@ from . import request_trace
 from .document_anchor import (
     RENDERING_AUTHORITY_AUTO,
     RENDERING_AUTHORITY_HUMAN,
-    EntityProfile,
-    EstablishedRendering,
     bounded_anchor_parts,
 )
 from .english_plural import surface_forms
@@ -735,64 +733,6 @@ class TranslationPlan:
         return "en->zh" if self.to_chinese else "zh->en"
 
 
-def non_official_renderings(
-    renderings: Sequence[EstablishedRendering], official_surfaces: Sequence[str]
-) -> tuple[EstablishedRendering, ...]:
-    """Drop established renderings that name an official surface of this segment.
-
-    An established rendering is earlier segments' own wording, not a dictionary
-    fact. When its source is a surface this segment's official data already
-    owns, the official pair wins and the rendering must not reach the prompt --
-    the same collision gate user termbase references pass (ADR 0021 §3.2).
-    Without it, one early mistranslation of an official term would be broadcast
-    to every later segment through the document anchor.
-    """
-    if not renderings or not official_surfaces:
-        return tuple(renderings)
-    official = official_collision_keys(official_surfaces)
-    return tuple(
-        rendering
-        for rendering in renderings
-        if not collides_with_official(rendering.source, official)
-    )
-
-
-def non_official_entity_profiles(
-    profiles: Sequence[EntityProfile], official_surfaces: Sequence[str]
-) -> tuple[EntityProfile, ...]:
-    """Keep a character profile but strip a rendering an official term owns.
-
-    The rendering is the only part of a profile that can compete with the
-    dictionary: the pronoun and the form of address describe a person, not a
-    term. So a rendering whose name or rendering collides with this segment's
-    official surfaces is dropped while the rest of the profile stays -- and a
-    card that loses its rendering with no pronoun or address to carry is dropped
-    entirely, because a bare name in a prompt is a line that says nothing.
-    """
-    if not profiles or not official_surfaces:
-        return tuple(profiles)
-    official = official_collision_keys(official_surfaces)
-    kept: list[EntityProfile] = []
-    for profile in profiles:
-        if not profile.rendering or not (
-            collides_with_official(profile.name, official)
-            or collides_with_official(profile.rendering, official)
-        ):
-            kept.append(profile)
-            continue
-        if not (profile.pronoun or profile.address):
-            continue
-        kept.append(
-            EntityProfile(
-                name=profile.name,
-                rendering="",
-                pronoun=profile.pronoun,
-                address=profile.address,
-            )
-        )
-    return tuple(kept)
-
-
 @dataclass(frozen=True)
 class BuiltTranslationPrompt:
     messages: tuple[dict[str, str], ...]
@@ -818,6 +758,7 @@ def _document_lines(
             lines.append("Section: " + (" > ".join(path) if path else heading))
         if entities:
             lines.append("Active entities: " + ", ".join(entities))
+        claimed = official_collision_keys(official)
         supplied = {(ref.source, ref.target) for ref in glossary}
         for authority, title in (
             (RENDERING_AUTHORITY_HUMAN, "Confirmed renderings"),
@@ -825,15 +766,22 @@ def _document_lines(
         ):
             pairs = [
                 f"{r.source} -> {r.target}"
-                for r in non_official_renderings(renderings, official)
-                if r.authority == authority
+                for r in renderings
+                if r.authority == authority and not collides_with_official(r.source, claimed)
                 and (authority != RENDERING_AUTHORITY_AUTO or (r.source, r.target) not in supplied)
             ]
             if pairs:
                 lines.append(title + ": " + "; ".join(pairs))
-        cards = non_official_entity_profiles(profiles, official)
+        # Remove competing translations but keep pronouns and forms of address.
+        cards = []
+        for profile in profiles:
+            card = profile.as_prompt_dict()
+            if collides_with_official(profile.name, claimed) or collides_with_official(profile.rendering, claimed):
+                card.pop("rendering", None)
+            if len(card) > 1:
+                cards.append(card)
         if cards:
-            lines.append("Profiles: " + _json([p.as_prompt_dict() for p in cards]))
+            lines.append("Profiles: " + _json(cards))
     precedents = getattr(context, "precedents", ())
     if precedents:
         lines.append("Human precedents: " + _json([

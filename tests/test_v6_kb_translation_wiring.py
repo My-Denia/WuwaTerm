@@ -100,3 +100,15 @@ def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_p
     assert "Beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n" in prompt.messages[0]["content"]
     assert [i.zh for i in prompt.rendered_references.items] == ["烽火", "锚点", "灯塔"]
     assert prompt.rendered_references.knowledge_revision is None
+
+
+def test_equal_length_overlaps_use_spelling_order(tmp_path):
+    terms = tmp_path / "terms.db"
+    make_terms_db(terms, records=[
+        TermRecord("location", "fixture", "1", "1", "乙丙", "East"),
+        TermRecord("location", "fixture", "2", "2", "丙丁", "West"),
+    ])
+    translator = SentenceTranslator(terms)
+    # 丙丁 sorts before 乙丙 and wins even though it starts later.
+    unit = translator._prepare_unit("乙丙丁", to_chinese=False)
+    assert [r.en for r in unit.locked.references] == ["West"]
