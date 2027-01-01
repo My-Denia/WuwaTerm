@@ -362,12 +362,14 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
     }
   }
   const issueIdMap = new Map<string, string>();
-  const semantic_history = raw.semantic_history?.map(sh => {
+  const liveReportKeys = new Set<string>();
+  const semantic_history = raw.semantic_history?.map((sh, idx, list) => {
     if (!sh.source.includes('\r') && !sh.target.includes('\r')) return sh;
     const shSrc = sh.source === raw.source ? src : buildLfMap(sh.source);
     const shTgt = sh.target === raw.target ? tgt : buildLfMap(sh.target);
     const shSrcAt = sh.source === raw.source ? srcAt : offsets(sh.source);
     const shTgtAt = sh.target === raw.target ? tgtAt : offsets(sh.target);
+    const isLiveSnap = idx === list.length - 1 && sh.source === raw.source && sh.target === raw.target && sh.direction === raw.direction;
     return {
       ...sh, source: shSrc.text, target: shTgt.text,
       segments: sh.segments.map(seg => {
@@ -388,6 +390,13 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
           const oldId = semanticIssueIdSync(issue.category, seg.report.source_revision, seg.report.target_revision, issue.source_span, issue.target_span);
           const id = issue.id === oldId ? semanticIssueIdSync(issue.category, srcRev, tgtRev, source_span, target_span) : issue.id;
           issueIdMap.set(issue.id, id);
+          if (isLiveSnap) {
+            liveReportKeys.add(decisionOccurrenceKey({
+              category: issue.category, source_revision: lfSrcRev, target_revision: lfTgtRev,
+              source_span: source_span && { ...source_span, start: scalarOffset(source_span.start + source_start), end: scalarOffset(source_span.end + source_start) },
+              target_span: target_span && { ...target_span, start: scalarOffset(target_span.start + target_start), end: scalarOffset(target_span.end + target_start) },
+            }));
+          }
           return {
             ...issue, id, source_span, target_span, suggestion,
             source_excerpt: source_span === null ? null : excerptOf(source_span.text),
@@ -430,11 +439,11 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
       }
     }
     // 2) Historical non-remapped decisions stay intact unless superseded by a live decision on the same LF key
-    //    or an accepted/adjusted historical decision would falsely bind to the migrated live LF revisions (ADR 0019).
-    const hijacksLive = (d: (typeof rawDecisions)[number]) =>
-      d.decision !== 'ignored' && d.source_revision === lfSrcRev && d.target_revision === lfTgtRev;
+    //    or an accepted/adjusted historical decision collides with an actual live report occurrence (ADR 0019).
+    const hijacksLive = (d: (typeof rawDecisions)[number], key: string) =>
+      d.decision !== 'ignored' && liveReportKeys.has(key);
     for (const p of plans.filter(x => !x.live && !x.changeable)) {
-      if (!usedKeys.has(p.origKey) && !hijacksLive(p.orig)) {
+      if (!usedKeys.has(p.origKey) && !hijacksLive(p.orig, p.origKey)) {
         out[p.index] = p.orig;
         usedKeys.add(p.origKey);
       }
@@ -444,7 +453,7 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
     const pendingOrigKeys = new Set(histChangeable.map(p => p.origKey));
     for (const p of histChangeable) {
       pendingOrigKeys.delete(p.origKey);
-      if (!usedKeys.has(p.candKey) && !pendingOrigKeys.has(p.candKey) && !hijacksLive(p.candidate)) {
+      if (!usedKeys.has(p.candKey) && !pendingOrigKeys.has(p.candKey) && !hijacksLive(p.candidate, p.candKey)) {
         out[p.index] = p.candidate;
         usedKeys.add(p.candKey);
       } else if (!usedKeys.has(p.origKey)) {

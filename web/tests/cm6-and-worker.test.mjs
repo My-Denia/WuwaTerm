@@ -963,6 +963,187 @@ test('v2 CRLF report without live decision does not let historical LF accepted d
   doc.dispose();
 });
 
+test('v2 CRLF migration retains historical LF accepted decisions when no live report collides (no history or different paragraph)', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'first\r\n\r\nsecond';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'first\n\nsecond';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fp1 = 'c'.repeat(32);
+  const fp2 = 'd'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfP1S = { start: 0, end: 3, text: '甲一。' };
+  const lfP1T = { start: 0, end: 5, text: 'first' };
+  const lfP2S = { start: 5, end: 8, text: '甲二。' };
+  const lfP2T = { start: 7, end: 13, text: 'second' };
+  const crlfP2S = { start: 7, end: 10, text: '甲二。' };
+  const crlfP2T = { start: 9, end: 15, text: 'second' };
+  const lfP1Id = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfP1S, lfP1T);
+  const lfP2Id = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfP2S, lfP2T);
+  const crlfP2Id = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfP2S, crlfP2T);
+
+  // Case 1: No semantic_history at all — historical LF accepted decision must be retained across save and reopen.
+  const noHistoryV2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [{
+      issue_id: lfP2Id,
+      fingerprint: fp2,
+      category: 'meaning_shift',
+      segment_index: 0,
+      source_revision: lfSrcRev,
+      target_revision: lfTgtRev,
+      source_span: lfP2S,
+      target_span: lfP2T,
+      decision: 'accepted',
+      applied_text: 'second',
+      basis,
+    }],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [],
+  });
+  const doc1 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc1.importFile({
+    name: 'v2-no-history-accepted.json',
+    size: Buffer.byteLength(noHistoryV2),
+    arrayBuffer: async () => Buffer.from(noHistoryV2),
+  })).status, 'imported');
+  const saved1 = doc1.save();
+  assert.notEqual(saved1, null);
+  assert.equal(JSON.parse(saved1.content).semantic_decisions.length, 1);
+  const reopened1 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened1.importFile({
+    name: 'reopened-no-history-accepted.json',
+    size: Buffer.byteLength(saved1.content),
+    arrayBuffer: async () => Buffer.from(saved1.content),
+  })).status, 'imported');
+  assert.equal(reopened1.getSnapshot().semantic.decisions.length, 1);
+  reopened1.dispose();
+  doc1.dispose();
+
+  // Case 2: Live report on paragraph 2; paragraph 1 historical LF accepted decision must be retained while
+  // colliding paragraph 2 historical LF accepted decision does not block applying `second -> third`.
+  const otherParaV2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [
+      {
+        issue_id: lfP1Id,
+        fingerprint: fp1,
+        category: 'meaning_shift',
+        segment_index: 0,
+        source_revision: lfSrcRev,
+        target_revision: lfTgtRev,
+        source_span: lfP1S,
+        target_span: lfP1T,
+        decision: 'accepted',
+        applied_text: 'first',
+        basis,
+      },
+      {
+        issue_id: lfP2Id,
+        fingerprint: fp2,
+        category: 'meaning_shift',
+        segment_index: 0,
+        source_revision: lfSrcRev,
+        target_revision: lfTgtRev,
+        source_span: lfP2S,
+        target_span: lfP2T,
+        decision: 'accepted',
+        applied_text: 'second',
+        basis,
+      },
+    ],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-other-para-accepted',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: crlfP2Id,
+            fingerprint: fp2,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: crlfP2S,
+            target_span: crlfP2T,
+            source_excerpt: crlfP2S.text,
+            target_excerpt: crlfP2T.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: crlfP2T, replacement: 'third', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
+  });
+  const doc2 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc2.importFile({
+    name: 'v2-other-para-accepted.json',
+    size: Buffer.byteLength(otherParaV2),
+    arrayBuffer: async () => Buffer.from(otherParaV2),
+  })).status, 'imported');
+  const saved2 = doc2.save();
+  assert.notEqual(saved2, null);
+  const saved2Json = JSON.parse(saved2.content);
+  assert.equal(saved2Json.semantic_decisions.length, 1);
+  assert.deepEqual(saved2Json.semantic_decisions[0].target_span, lfP1T);
+  const reopened2 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened2.importFile({
+    name: 'reopened-other-para-accepted.json',
+    size: Buffer.byteLength(saved2.content),
+    arrayBuffer: async () => Buffer.from(saved2.content),
+  })).status, 'imported');
+  const reopened2Snap = reopened2.getSnapshot();
+  assert.equal(reopened2Snap.semantic.decisions.length, 1);
+  assert.deepEqual(reopened2Snap.semantic.decisions[0].target_span, lfP1T);
+  assert.equal((await reopened2.applySemanticDecision({ placedId: reopened2Snap.semantic.placed[0].id, kind: 'accepted' })).applied, true);
+  assert.equal(reopened2.getSnapshot().draft.target, 'first\n\nthird');
+  reopened2.dispose();
+  doc2.dispose();
+});
+
 test('source and target revisions move exactly with their own text through edit, no-op, undo and redo', () => {
   const doc = createWorkbenchController({ onPoolRefresh: () => {} });
   doc.editText('source', '甲一。\n\n甲二。');
