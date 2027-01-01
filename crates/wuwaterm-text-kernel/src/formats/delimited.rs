@@ -1,5 +1,4 @@
-//! Bounded RFC 4180 CSV / TSV state machine and lossless tabular round-trip
-//! adapter.
+//! Strict, lossless CSV / TSV adapter over csv-core.
 //!
 //! Records exact UTF-8 byte spans for every raw cell and 1-based physical line
 //! numbers for every record. Untouched rows and untouched cells keep their raw
@@ -7,7 +6,9 @@
 //! cells are padded only on rows that actually receive a new translation.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+use csv_core::{ReadFieldResult, ReaderBuilder, Writer, WriterBuilder};
 
 use crate::formats::slots::{
     SlotMeta, assert_valid_raw_text, detect_eol, is_spec_blank, make_output_filename,
@@ -76,7 +77,6 @@ pub(crate) struct ParsedDelimited<'a> {
     pub has_bom: bool,
     pub body: Cow<'a, str>,
     pub eol: &'static str,
-    pub has_trailing_newline: bool,
     pub headers: Vec<String>,
     pub rows: Vec<Rfc4180Row<'a>>,
     pub columns: ColumnSelection,
@@ -124,7 +124,6 @@ impl ParsedDelimited<'_> {
             has_bom: self.has_bom,
             body: Cow::Owned(self.body.into_owned()),
             eol: self.eol,
-            has_trailing_newline: self.has_trailing_newline,
             headers: self.headers,
             rows: self
                 .rows
@@ -172,149 +171,93 @@ pub(crate) fn parse_delimiter_str(s: &str) -> Result<u8, StructuredError> {
     }
 }
 
-/// Bounded RFC 4180 state machine returning zero-copy cell byte spans,
-/// unescaped values, row terminators, and 1-based physical starting line
-/// numbers.
-pub(crate) fn parse_rfc4180_rows<'a>(
-    body: &'a str,
+// csv-core recovers malformed quoting. Reject it before accepting a field,
+// distinguishing the opening line from junk on the closing line.
+fn cell_value<'a>(
+    raw: &'a str,
+    decoded: &[u8],
+    line: &mut usize,
+) -> Result<Cow<'a, str>, StructuredError> {
+    let invalid = |at| StructuredError::with_line("structured_invalid_csv", at);
+    let Some(quoted) = raw.strip_prefix('"') else {
+        if raw.contains('"') {
+            return Err(invalid(*line));
+        }
+        return Ok(Cow::Borrowed(raw));
+    };
+    // The first quote left after skipping doubled pairs must end the cell.
+    let Some((_, tail)) = quoted.split("\"\"").find_map(|part| part.split_once('"')) else {
+        return Err(invalid(*line));
+    };
+    *line += raw.matches(['\r', '\n']).count() - raw.matches("\r\n").count();
+    if !tail.is_empty() {
+        return Err(invalid(*line));
+    }
+    let inner = &quoted[..quoted.len() - 1];
+    if inner.len() == decoded.len() {
+        Ok(Cow::Borrowed(inner))
+    } else {
+        let value = std::str::from_utf8(decoded).map_err(|_| invalid(*line))?;
+        Ok(Cow::Owned(value.to_owned()))
+    }
+}
+
+pub(crate) fn parse_rfc4180_rows(
+    body: &str,
     delimiter: u8,
-) -> Result<(Vec<Rfc4180Row<'a>>, bool), StructuredError> {
-    let bytes = body.as_bytes();
-    let len = bytes.len();
-    let mut rows: Vec<Rfc4180Row<'a>> = Vec::new();
-    let mut cells: Vec<Rfc4180Cell<'a>> = Vec::new();
-    let mut pos = 0usize;
-    let mut line = 1usize;
-    let mut row_start_line = 1usize;
+) -> Result<(Vec<Rfc4180Row<'_>>, bool), StructuredError> {
+    let mut reader = ReaderBuilder::new().delimiter(delimiter).build();
+    // Decoding only removes bytes. One bounded buffer covers even a field
+    // spanning the entire input, and only escaped values need owned storage.
+    let mut scratch = vec![0; body.len()];
+    let mut rows = Vec::new();
+    let mut pos = 0;
+    let mut line = 1;
 
-    while pos < len {
-        if cells.is_empty() {
-            row_start_line = line;
-        }
-        let cell_start = pos;
-        let is_quoted = bytes[pos] == b'"';
-
-        if is_quoted {
-            let open_line = line;
-            pos += 1;
-            let inner_start = pos;
-            let mut owned: Option<String> = None;
-            let mut chunk_start = pos;
-            let mut closed = false;
-
-            while pos < len {
-                let b = bytes[pos];
-                if b == b'"' {
-                    if pos + 1 < len && bytes[pos + 1] == b'"' {
-                        let buf = owned.get_or_insert_with(|| String::with_capacity(pos - inner_start + 8));
-                        buf.push_str(&body[chunk_start..pos]);
-                        buf.push('"');
-                        pos += 2;
-                        chunk_start = pos;
-                    } else {
-                        let close_pos = pos;
-                        if let Some(buf) = &mut owned {
-                            buf.push_str(&body[chunk_start..close_pos]);
-                        }
-                        pos += 1;
-                        closed = true;
-                        let value = match owned {
-                            Some(s) => Cow::Owned(s),
-                            None => Cow::Borrowed(&body[inner_start..close_pos]),
-                        };
-                        cells.push(Rfc4180Cell {
-                            raw_start: cell_start,
-                            raw_end: pos,
-                            value,
-                        });
-                        break;
-                    }
-                } else if b == b'\r' && pos + 1 < len && bytes[pos + 1] == b'\n' {
-                    line += 1;
-                    pos += 2;
-                } else {
-                    if b == b'\n' || b == b'\r' {
-                        line += 1;
-                    }
-                    pos += 1;
-                }
-            }
-            if !closed {
-                return Err(StructuredError::with_line("structured_invalid_csv", open_line));
-            }
-        } else {
-            while pos < len {
-                let b = bytes[pos];
-                if b == delimiter || b == b'\n' || b == b'\r' {
-                    break;
-                }
-                if b == b'"' {
-                    return Err(StructuredError::with_line("structured_invalid_csv", line));
-                }
-                pos += 1;
-            }
+    while pos < body.len() {
+        let start_line = line;
+        let mut cells = Vec::new();
+        // Start in a field, not at file/record start: csv-core would otherwise
+        // strip a caller-retained BOM and skip empty physical records.
+        reader.read_field(&[delimiter], &mut [0]);
+        let row_eol = loop {
+            let (result, consumed, written) =
+                reader.read_field(&body.as_bytes()[pos..], &mut scratch);
+            let raw_start = pos;
+            pos += consumed;
+            // A terminated field includes its delimiter or the first EOL byte.
+            // At EOF the final field can also be empty after a delimiter.
+            let raw_end = match result {
+                ReadFieldResult::Field { .. } if consumed > 0 => pos - 1,
+                ReadFieldResult::InputEmpty | ReadFieldResult::Field { .. } => pos,
+                _ => return Err(StructuredError::with_line("structured_invalid_csv", line)),
+            };
+            let value = cell_value(&body[raw_start..raw_end], &scratch[..written], &mut line)?;
             cells.push(Rfc4180Cell {
-                raw_start: cell_start,
-                raw_end: pos,
-                value: Cow::Borrowed(&body[cell_start..pos]),
+                raw_start,
+                raw_end,
+                value,
             });
-        }
-
-        if pos >= len {
-            rows.push(Rfc4180Row {
-                cells: std::mem::take(&mut cells),
-                row_eol: "",
-                start_line: row_start_line,
-            });
-            break;
-        }
-
-        let next = bytes[pos];
-        if next == delimiter {
-            pos += 1;
-            if pos == len {
-                cells.push(Rfc4180Cell {
-                    raw_start: len,
-                    raw_end: len,
-                    value: Cow::Borrowed(""),
-                });
-                rows.push(Rfc4180Row {
-                    cells: std::mem::take(&mut cells),
-                    row_eol: "",
-                    start_line: row_start_line,
-                });
+            match body.as_bytes().get(raw_end) {
+                Some(b'\r') if body.as_bytes().get(pos) == Some(&b'\n') => {
+                    pos += 1;
+                    break "\r\n";
+                }
+                Some(b'\r') => break "\r",
+                Some(b'\n') => break "\n",
+                None => break "",
+                _ => continue,
             }
-        } else if next == b'\r' && pos + 1 < len && bytes[pos + 1] == b'\n' {
-            pos += 2;
-            rows.push(Rfc4180Row {
-                cells: std::mem::take(&mut cells),
-                row_eol: "\r\n",
-                start_line: row_start_line,
-            });
-            line += 1;
-        } else if next == b'\n' {
-            pos += 1;
-            rows.push(Rfc4180Row {
-                cells: std::mem::take(&mut cells),
-                row_eol: "\n",
-                start_line: row_start_line,
-            });
-            line += 1;
-        } else if next == b'\r' {
-            pos += 1;
-            rows.push(Rfc4180Row {
-                cells: std::mem::take(&mut cells),
-                row_eol: "\r",
-                start_line: row_start_line,
-            });
-            line += 1;
-        } else {
-            return Err(StructuredError::with_line("structured_invalid_csv", line));
-        }
+        };
+        rows.push(Rfc4180Row {
+            cells,
+            row_eol,
+            start_line,
+        });
+        line += 1;
     }
 
-    let has_trailing_newline = rows.last().is_some_and(|r| !r.row_eol.is_empty());
-    Ok((rows, has_trailing_newline))
+    Ok((rows, body.ends_with(['\r', '\n'])))
 }
 
 #[inline]
@@ -322,25 +265,16 @@ pub(crate) fn is_blank_row(row: &Rfc4180Row<'_>) -> bool {
     row.cells.len() == 1 && row.cells[0].raw_start == row.cells[0].raw_end
 }
 
-pub(crate) fn format_csv_cell(value: &str, delimiter: u8) -> Cow<'_, str> {
-    let needs_quote = value
-        .as_bytes()
-        .iter()
-        .any(|&b| b == delimiter || matches!(b, b'"' | b'\n' | b'\r'));
-    if !needs_quote {
-        return Cow::Borrowed(value);
+fn push_cell(out: &mut String, writer: &mut Writer, value: &str) {
+    if !writer.should_quote(value.as_bytes()) {
+        out.push_str(value);
+        return;
     }
-    let mut out = String::with_capacity(value.len() + 4);
-    out.push('"');
-    for ch in value.chars() {
-        if ch == '"' {
-            out.push_str("\"\"");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('"');
-    Cow::Owned(out)
+    // At most two bytes per input byte, plus the enclosing quotes.
+    let mut buf = vec![0; 2 * value.len() + 2];
+    let (_, _, written) = writer.field(value.as_bytes(), &mut buf);
+    let (_, end) = writer.finish(&mut buf[written..]);
+    out.push_str(std::str::from_utf8(&buf[..written + end]).expect("CSV quoting preserves UTF-8"));
 }
 
 pub(crate) fn format_rfc4180_rows(
@@ -350,7 +284,7 @@ pub(crate) fn format_rfc4180_rows(
     include_bom: bool,
     trailing_newline: bool,
 ) -> String {
-    let delim_char = delimiter as char;
+    let mut writer = WriterBuilder::new().delimiter(delimiter).build();
     let mut out = String::new();
     if include_bom {
         out.push('\u{FEFF}');
@@ -367,9 +301,9 @@ pub(crate) fn format_rfc4180_rows(
         }
         for (col_idx, cell) in row.iter().enumerate() {
             if col_idx > 0 {
-                out.push(delim_char);
+                out.push(delimiter as char);
             }
-            out.push_str(&format_csv_cell(cell, delimiter));
+            push_cell(&mut out, &mut writer, cell);
         }
     }
     if trailing_newline && !rows.is_empty() {
@@ -586,7 +520,7 @@ pub(crate) fn parse_delimited<'a>(
     };
     let (has_bom, body) = strip_bom(raw);
     let eol = detect_eol(body);
-    let (rows, has_trailing_newline) = parse_rfc4180_rows(body, delimiter)?;
+    let (rows, _) = parse_rfc4180_rows(body, delimiter)?;
     if rows.len() < 2 {
         return Err(StructuredError::new("structured_no_segments"));
     }
@@ -691,7 +625,6 @@ pub(crate) fn parse_delimited<'a>(
         has_bom,
         body: Cow::Borrowed(body),
         eol,
-        has_trailing_newline,
         headers,
         rows,
         columns,
@@ -727,19 +660,7 @@ pub(crate) fn export_delimited(
     filename: &str,
     resolved: &[Option<String>],
 ) -> Result<DelimitedExportOutput, StructuredError> {
-    let append_mode = parsed.columns.target.is_none();
-    let mut widest = parsed.headers.len();
-    for row in &parsed.rows {
-        if row.cells.len() > widest {
-            widest = row.cells.len();
-        }
-    }
-    let write_col = match parsed.columns.target {
-        Some(tc) => tc,
-        None => widest,
-    };
-
-    let mut updated: HashMap<usize, String> = HashMap::new();
+    let mut updated = Vec::new();
     let mut cursor = 0usize;
     let mut exported = 0usize;
     let mut untranslated = 0usize;
@@ -752,7 +673,7 @@ pub(crate) fn export_delimited(
             // Copying this row verbatim would bring back a cleared translation.
             // Originally blank or absent cells keep their exact representation.
             if !entry.original_target_slots.is_empty() {
-                updated.insert(entry.row_index, String::new());
+                updated.push((entry.row_index, String::new()));
             }
             continue;
         };
@@ -770,85 +691,44 @@ pub(crate) fn export_delimited(
             Some(m) if m.slot_count == entry.slot_meta.slot_count => m,
             _ => &entry.slot_meta,
         };
-        updated.insert(entry.row_index, reassemble_slots(&taken, meta));
+        updated.push((entry.row_index, reassemble_slots(&taken, meta)));
     }
 
-    let should_append = append_mode && !updated.is_empty();
-    let delim_char = parsed.delimiter as char;
+    let write_col = parsed.columns.target.unwrap_or_else(|| {
+        parsed.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)
+    });
+    let mut writer = WriterBuilder::new().delimiter(parsed.delimiter).build();
     let mut out = String::with_capacity(parsed.body.len() + 64);
     if parsed.has_bom {
         out.push('\u{FEFF}');
     }
 
-    let total_rows = parsed.rows.len();
-    for (row_idx, row) in parsed.rows.iter().enumerate() {
-        let row_eol = if !row.row_eol.is_empty() {
-            row.row_eol
-        } else if row_idx + 1 < total_rows || parsed.has_trailing_newline {
-            parsed.eol
+    // Entries are in document order. Splice only edited targets, copying
+    // intervening rows, delimiters and mixed EOLs directly from the original.
+    let header = (parsed.columns.target.is_none() && !updated.is_empty())
+        .then_some((0, parsed.appended_target_header.as_str()));
+    let mut pos = 0;
+    let changes = updated.iter().map(|(i, s)| (*i, s.as_str()));
+    for (index, value) in header.into_iter().chain(changes) {
+        let cells = &parsed.rows[index].cells;
+        if let Some(cell) = cells.get(write_col) {
+            out.push_str(&parsed.body[pos..cell.raw_start]);
+            pos = cell.raw_end;
+            if value.is_empty() && parsed.body[cell.raw_start..pos].starts_with('"') {
+                out.push_str("\"\"");
+                continue;
+            }
         } else {
-            ""
-        };
-
-        if row_idx > 0 && is_blank_row(row) {
-            out.push_str(row_eol);
-            continue;
+            let end = cells.last().expect("every CSV row has a field").raw_end;
+            out.push_str(&parsed.body[pos..end]);
+            pos = end;
+            for _ in cells.len()..=write_col {
+                out.push(parsed.delimiter as char);
+            }
         }
-
-        if row_idx == 0 {
-            for (c_idx, cell) in row.cells.iter().enumerate() {
-                if c_idx > 0 {
-                    out.push(delim_char);
-                }
-                out.push_str(&parsed.body[cell.raw_start..cell.raw_end]);
-            }
-            if should_append {
-                let mut count = row.cells.len();
-                while count < write_col {
-                    out.push(delim_char);
-                    count += 1;
-                }
-                if count > 0 {
-                    out.push(delim_char);
-                }
-                out.push_str(&format_csv_cell(
-                    &parsed.appended_target_header,
-                    parsed.delimiter,
-                ));
-            }
-            out.push_str(row_eol);
-        } else if let Some(new_val) = updated.get(&row_idx) {
-            let final_cols = row.cells.len().max(write_col + 1);
-            for col in 0..final_cols {
-                if col > 0 {
-                    out.push(delim_char);
-                }
-                if col == write_col {
-                    if new_val.is_empty()
-                        && row.cells.get(col).is_some_and(|cell| {
-                            parsed.body[cell.raw_start..cell.raw_end].starts_with('"')
-                        })
-                    {
-                        out.push_str("\"\"");
-                    } else {
-                        out.push_str(&format_csv_cell(new_val, parsed.delimiter));
-                    }
-                } else if let Some(cell) = row.cells.get(col) {
-                    out.push_str(&parsed.body[cell.raw_start..cell.raw_end]);
-                }
-            }
-            out.push_str(row_eol);
-        } else {
-            // Untouched data row: preserve exact raw bytes without padding missing columns.
-            for (c_idx, cell) in row.cells.iter().enumerate() {
-                if c_idx > 0 {
-                    out.push(delim_char);
-                }
-                out.push_str(&parsed.body[cell.raw_start..cell.raw_end]);
-            }
-            out.push_str(row_eol);
-        }
+        push_cell(&mut out, &mut writer, value);
     }
+    out.push_str(&parsed.body[pos..]);
 
     let (ext, mime_type) = match parsed.kind {
         FormatKind::Tsv => (".tsv", "text/tab-separated-values;charset=utf-8"),
