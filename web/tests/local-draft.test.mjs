@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { draftSnippet, draftWriteAction, makeDraftFile } from '../lib/local-draft.ts';
+import { draftSnippet, draftWriteAction, isLocalDraftEnabled, localDraftSupported, makeDraftFile } from '../lib/local-draft.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
+
+test('drafts require IndexedDB, both lock operations and readable storage', t => {
+  function install(name, value) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const localStorage = { getItem: () => 'true' };
+  const locks = { request() {}, query() {} };
+  install('window', { localStorage });
+  install('navigator', { locks });
+  install('indexedDB', {});
+  assert.equal(localDraftSupported(), true);
+  assert.equal(isLocalDraftEnabled(), true);
+  for (const key of ['request', 'query']) {
+    globalThis.navigator.locks = { ...locks, [key]: undefined };
+    assert.equal(localDraftSupported(), false, key);
+  }
+  globalThis.navigator.locks = locks;
+  globalThis.indexedDB = undefined;
+  assert.equal(localDraftSupported(), false, 'missing IndexedDB');
+  globalThis.indexedDB = {};
+  assert.equal(localDraftSupported(), true);
+  localStorage.getItem = () => { throw new Error('storage blocked'); };
+  assert.equal(isLocalDraftEnabled(), false);
+});
 
 test('makeDraftFile restores through importFile, keeps in-manuscript profiles, leaves importedCanonical null, and guards overwrite', async () => {
   const doc1 = createWorkbenchController();

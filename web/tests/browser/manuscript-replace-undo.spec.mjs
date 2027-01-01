@@ -1,54 +1,20 @@
+import { openReviewPage } from '../helpers/review-page.mjs';
 import { lane, pairAsOne, openPairs } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor, readEditorValue, openReview } from '../helpers/editor.mjs';
-import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
+import { fixture } from '../fixtures/manuscript.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
-import { fulfillDocument, plan } from '../helpers/document-fake.mjs';
 
 // Manuscript review on the one document workspace: replacing the document (an imported text or manuscript) asks while
 // unsaved work would be lost, can be undone with its reports, choices and alignments, and never lets a late response of
 // the replaced document win. Quick translation writes into the same document, so nothing is handed over between views.
 
-const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const A = { source: '今汐。', target: 'Jinhsi.', direction: 'en' };
 const B = { source: '声骸。', target: 'Echo.', direction: 'en' };
 
 async function open(page, translatedText) {
-  const reviews = [];
-  const gate = { next: null };
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: {
-      status: 'available', translation_enabled: true,
-      terms: { used: 0, limit: 100, remaining: 100 },
-      translations: { used: 0, limit: 100, remaining: 100 },
-      characters: { used: 0, limit: 10000, remaining: 10000 },
-      reviews: { used: 0, limit: 60, remaining: 60 },
-      reset_at: '2099-01-01T00:00:00Z',
-    } });
-    if (path === '/api/documents/translations') {
-      const body = route.request().postDataJSON();
-      return fulfillDocument(route, body, translatedText ?? (plan(body).text === A.source ? A.target : B.target),
-        { kind: 'exact', requestId: 'synthetic-translation' });
-    }
-    if (path === '/api/reviews') {
-      const body = route.request().postDataJSON();
-      reviews.push(body);
-      const pending = gate.next; gate.next = null;
-      if (pending) await pending;
-      return route.fulfill({ json: freshApiReport(fixture(body.source, body.target, body.direction).report) });
-    }
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
-  // Proves hydration and effects ran before the workbench is edited.
-  // Warm-up gate, not the behavior under test: in built mode the worker
-  // cold-start can push the first pool read past the default 5s on shared
-  // CI runners, so allow a generous wait here.
-  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
-  return { reviews, gate };
+  return openReviewPage(page, { translate: text => translatedText ?? (text === A.source ? A.target : B.target) });
 }
 
 async function translate(page, draft = B) {

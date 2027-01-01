@@ -1,50 +1,21 @@
+import { openReviewPage } from '../helpers/review-page.mjs';
 import { test, expect } from '@playwright/test';
-import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
+import { switchTo, openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { fillEditor } from '../helpers/editor.mjs';
-import { fixture, candidate, freshApiReport } from '../fixtures/manuscript.mjs';
+import { fixture, candidate } from '../fixtures/manuscript.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
 
-const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const SOURCE = '今汐。\n声骸。';
 const TARGET_PARTIAL = 'Jinhsi.\nTwo.';
 
 async function open(page) {
-  const reviews = [];
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: {
-      status: 'available', translation_enabled: true,
-      terms: { used: 0, limit: 100, remaining: 100 },
-      translations: { used: 0, limit: 100, remaining: 100 },
-      characters: { used: 0, limit: 10000, remaining: 10000 },
-      reviews: { used: 0, limit: 60, remaining: 60 },
-      reset_at: '2099-01-01T00:00:00Z',
-    } });
-    if (path === '/api/reviews') {
-      const body = route.request().postDataJSON();
-      reviews.push(body);
-      return route.fulfill({ json: freshApiReport(fixture(body.source, body.target, body.direction).report) });
-    }
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
-  // Warm-up gate, not the behavior under test: in built mode the worker
-  // cold-start can push the first pool read past the default 5s on shared
-  // CI runners, so allow a generous wait here.
-  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
+  const { reviews } = await openReviewPage(page);
   await openManuscript(page);
   return { reviews };
 }
 
 async function download(page, button, language) {
-  if (language) {
-    const toggle = page.locator(`.lang-toggle button:text-is("${language}")`);
-    await expect(async () => {
-      await toggle.click();
-      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    }).toPass({ timeout: 10_000 });
-  }
+  if (language) await switchTo(page, language);
   await revealAction(page, button);
   const waiting = page.waitForEvent('download');
   await page.getByRole('button', { name: button, exact: true }).click();

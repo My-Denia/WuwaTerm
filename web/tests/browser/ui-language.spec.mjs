@@ -1,40 +1,11 @@
+import { openReviewPage } from '../helpers/review-page.mjs';
 import { test, expect } from '@playwright/test';
-import { openManuscript } from '../helpers/semantic-routes.mjs';
+import { BASE, openManuscript, switchTo } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab } from '../helpers/editor.mjs';
-import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 
-const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const SOURCE = '今汐。\n声骸。';
 const TARGET = 'Jinhsi.\nEcho.';
 const CREDENTIAL_CANARY = 'SYNTHETIC_DEVICE_SENTINEL_74A1C9';
-
-async function open(page) {
-  const reviews = [];
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: {
-      status: 'available', translation_enabled: true,
-      terms: { used: 0, limit: 100, remaining: 100 },
-      translations: { used: 0, limit: 100, remaining: 100 },
-      characters: { used: 0, limit: 10000, remaining: 10000 },
-      reviews: { used: 0, limit: 60, remaining: 60 },
-      reset_at: '2099-01-01T00:00:00Z',
-    } });
-    if (path === '/api/reviews') {
-      const body = route.request().postDataJSON();
-      reviews.push(body);
-      return route.fulfill({ json: freshApiReport(fixture(body.source, body.target, body.direction).report) });
-    }
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
-  // Warm-up gate, not the behavior under test: in built mode the worker
-  // cold-start can push the first pool read past the default 5s on shared
-  // CI runners, so allow a generous wait here.
-  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
-  return { reviews };
-}
 
 async function prepare(page) {
   await openManuscript(page);
@@ -44,20 +15,8 @@ async function prepare(page) {
   await expect(page.locator('.review-current')).toBeVisible();
 }
 
-async function switchTo(page, language) {
-  // Retry the click until the pressed state flips: clicking before React
-  // hydration attaches handlers is a no-op, and the flipped state is also
-  // proof the cookie write inside the handler has run.
-  const button = page.locator(`.lang-toggle button:text-is("${language}")`);
-  await expect(button).toBeVisible();
-  await expect(async () => {
-    await button.click();
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
-  }).toPass({ timeout: 10_000 });
-}
-
 test('the first Tab reveals a skip link to the term tool', async ({ page }) => {
-  await open(page);
+  await openReviewPage(page);
   await page.keyboard.press('Tab');
   const skip = page.locator('.skip-link');
   await expect(skip).toBeFocused();
@@ -107,7 +66,7 @@ test('unknown routes render the branded 404 in the current language', async ({ p
 
 
 test('first visit defaults to Chinese with server-rendered lang and metadata', async ({ page }) => {
-  await open(page);
+  await openReviewPage(page);
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page).toHaveTitle(/鸣潮中英术语与翻译/u);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('准确抵达');
@@ -115,7 +74,7 @@ test('first visit defaults to Chinese with server-rendered lang and metadata', a
 });
 
 test('toggling language switches copy in place, keeps workbench state, and sends no requests', async ({ page }) => {
-  const { reviews } = await open(page);
+  const { reviews } = await openReviewPage(page);
   await prepare(page);
   await openInspectorTab(page, 'terms');
   await page.locator('#term-query').fill(CREDENTIAL_CANARY);
@@ -168,7 +127,7 @@ test('toggling language switches copy in place, keeps workbench state, and sends
 });
 
 test('translation direction is independent of interface language', async ({ page }) => {
-  await open(page);
+  await openReviewPage(page);
   await openManuscript(page);
   await fillEditor(page, '#review-source', SOURCE);
   await fillEditor(page, '#review-target', TARGET);
@@ -182,7 +141,7 @@ test('translation direction is independent of interface language', async ({ page
 });
 
 test('language preference persists across reload with matching SSR markup and no hydration errors', async ({ page }) => {
-  await open(page);
+  await openReviewPage(page);
   await switchTo(page, 'English');
   const problems = [];
   page.on('pageerror', error => problems.push(String(error)));
@@ -202,7 +161,7 @@ test('language preference persists across reload with matching SSR markup and no
 test.describe('phone quick translation', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   test('the first screen holds the source box and the translate button in Chinese and English', async ({ page }) => {
-    await open(page);
+    await openReviewPage(page);
     for (const [language, submit] of [['中文', '翻译全文'], ['English', 'Translate all']]) {
       await switchTo(page, language);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -216,7 +175,7 @@ test.describe('phone quick translation', () => {
 });
 
 test('document pages follow the language preference and disclose the cookie in English', async ({ page }) => {
-  await open(page);
+  await openReviewPage(page);
   await switchTo(page, 'English');
   await page.goto(BASE + '/limits');
   await expect(page.locator('h1')).toContainText('One quota, shared by everyone.');
@@ -284,7 +243,7 @@ async function headerLabelLines(page) {
 }
 
 test('the header keeps every label on one line from the phone layout up', async ({ page }) => {
-  await open(page);
+  await openReviewPage(page);
   const widths = [541, 600, 700, 768, 860, 900, 1024, 1100];
   for (const language of ['中文', 'English']) {
     await switchTo(page, language);
@@ -304,7 +263,7 @@ test('the header keeps every label on one line from the phone layout up', async 
 
 test('both languages fit the narrow viewport without horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await open(page);
+  await openReviewPage(page);
   await switchTo(page, 'English');
   await expect(page.locator('.lang-toggle button[aria-pressed="true"]')).toHaveText('English');
   const overflowEn = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

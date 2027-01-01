@@ -1,3 +1,4 @@
+import { confirmedEntries, threeParagraphs } from './fixtures/tm-entries.mjs';
 import { isTranslated } from '../lib/draft-ownership.ts';
 import { memorySlots } from '../lib/tm-segment.ts';
 // Unit tests for Part 5: Batch trusted TM reuse & incremental re-translation in WorkbenchController.
@@ -36,39 +37,20 @@ function okStructureResponse(batch, findingsById = {}) {
   };
 }
 
-function buildEntries() {
-  const s1 = '第一段原文：攻击力提升 10%。';
-  const s2 = '第二段原文：暴击率提升 20%。';
-  const s3 = '第三段原文：共鸣效率提升 30%。';
-  let entries = [];
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s1,
-    targetText: 'Para 1: ATK +10%.',
-    direction: 'en',
-    prevSource: null,
-    nextSource: s2,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s2,
-    targetText: 'Para 2: CRIT Rate +20%.',
-    direction: 'en',
-    prevSource: s1,
-    nextSource: s3,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s3,
-    targetText: 'Para 3: Energy Regen +30%.',
-    direction: 'en',
-    prevSource: s2,
-    nextSource: null,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  return { s1, s2, s3, entries };
+const buildEntries = () => threeParagraphs(REV, GAME);
+
+function reuseController(entries, options) {
+  return createWorkbenchController({
+    initialMode: 'manuscript',
+    initialCapabilities: CAPS,
+    getTmEntries: () => entries,
+    resolveTmAutoReuseBasis: async () => BASIS,
+    post: async (path, body) => {
+      assert.equal(path, '/api/structure-checks');
+      return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
+    },
+    ...options,
+  });
 }
 
 async function flushMicrotasks(rounds = 12) {
@@ -81,11 +63,7 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
   const { s1, s2, s3, entries } = buildEntries();
   const calls = [];
   const route = documentRoute();
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
@@ -170,11 +148,7 @@ test('edited third segment reuses untouched first segment, demotes second to exa
   const s3Edited = '第三段已修改：暴击伤害提升 40%。';
   const calls = [];
   const route = documentRoute(text => (text === s2 ? 'Model Para 2.' : 'Model Para 3 edited.'));
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
@@ -216,11 +190,7 @@ test('edited third segment reuses untouched first segment, demotes second to exa
 
 test('Layer 1 structure-check-v1 finding on a reused segment demotes it to needs_review and surfaces finding in Layer 1', async () => {
   const { s1, s2, s3, entries } = buildEntries();
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       return {
@@ -271,11 +241,7 @@ test('auto-reuse fails closed (0 reused) when live server dictionary identity is
   // P1-03: unaligned non-empty partial target (`A'/C'` against `A/B/C`, `alignments: null`) NEVER auto-reuses!
   const callsPartial = [];
   const routePartial = documentRoute(() => 'Tail translated.');
-  const docPartial = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const docPartial = reuseController(entries, {
     streamPost: routePartial.streamPost,
     post: async (path, body) => {
       callsPartial.push({ path, body });
@@ -305,11 +271,7 @@ test('explicit alignments with target: null reuses only the null segment with 0 
 
   const calls = [];
   const route = documentRoute();
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
@@ -383,41 +345,14 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   const s1 = '首段：攻击力提高 10%。';
   const s2 = '中段：暴击率提高 20%。';
   const s3 = '末段：共鸣效率提高 30%。';
-  let entries = [];
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s1,
-    targetText: 'Para 1: ATK +20%.', // swapped 20% instead of 10%!
-    direction: 'en',
-    prevSource: null,
-    nextSource: s2,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s2,
-    targetText: 'Para 2: CRIT Rate +10%.', // swapped 10% instead of 20%!
-    direction: 'en',
-    prevSource: s1,
-    nextSource: s3,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s3,
-    targetText: 'Para 3: Energy Regen +30%.',
-    direction: 'en',
-    prevSource: s2,
-    nextSource: null,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
+  const entries = confirmedEntries([
+    [s1, 'Para 1: ATK +20%.'],
+    [s2, 'Para 2: CRIT Rate +10%.'],
+    [s3, 'Para 3: Energy Regen +30%.'],
+  ], REV, GAME);
 
   const structBatches = [];
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       structBatches.push(body);
@@ -454,11 +389,7 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   // segment 0's Layer 1 finding MUST remain visible after translation finishes!
   const s3Edited = '末段已改：暴伤提高 40%。';
   const routePartial = documentRoute(() => 'Model translated segment.');
-  const docPartial = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const docPartial = reuseController(entries, {
     post: async (path, body) => {
       if (path === '/api/structure-checks') {
         return {
@@ -486,24 +417,9 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
 
   // Part C: 64 reused segments stay in exactly 1 structure-checks batch of 64 (never 65 items / 2 batches)!
   const segs64 = Array.from({ length: 64 }, (_, i) => `段${i + 1}。`);
-  let entries64 = [];
-  for (let i = 0; i < 64; i += 1) {
-    entries64 = confirmTranslationMemoryEntry(entries64, {
-      sourceText: segs64[i],
-      targetText: `S${i + 1}.`,
-      direction: 'en',
-      prevSource: i > 0 ? segs64[i - 1] : null,
-      nextSource: i + 1 < 64 ? segs64[i + 1] : null,
-      termsDbRevision: REV,
-      gameVersion: GAME,
-    }).entries;
-  }
+  const entries64 = confirmedEntries(segs64.map((src, i) => [src, 'S' + (i + 1) + '.']), REV, GAME);
   const batches64 = [];
-  const doc64 = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries64,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc64 = reuseController(entries64, {
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       batches64.push(body);
@@ -549,11 +465,7 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
   const { s1, s2, s3, entries } = buildEntries();
   const s3Edited = '末段修改：暴击伤害提升 50%。';
   const route = documentRoute(text => (text === s2 ? 'Model Para 2.' : 'Model Para 3 updated.'));
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     streamPost: route.streamPost,
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
@@ -598,17 +510,7 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
 test('Finding #7: local pool 429/503 rejection on first remaining segment keeps modelCalls=0, retranslated=0, and the non-reused units pending', async () => {
   const { s1, s2, entries } = buildEntries();
   const s3Edited = '第三段：暴击伤害提升 40%。';
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
-    post: async (path, body) => {
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      throw new Error(`Unexpected path: ${path}`);
-    },
+  const doc = reuseController(entries, {
     streamPost: documentRoute(() => refusal(429, 'translation_pool_exhausted')).streamPost,
   });
 
@@ -627,17 +529,7 @@ test('Explicit replacement keeps original 3-paragraph target intact when first r
   const { s1, s2, s3, entries } = buildEntries();
   const s3Edited = '末段修改：暴击伤害提升 50%。';
   const originalTarget = 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.';
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
-    post: async (path, body) => {
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      throw new Error(`Unexpected path: ${path}`);
-    },
+  const doc = reuseController(entries, {
     streamPost: documentRoute(() => refusal(429, 'translation_pool_exhausted')).streamPost,
   });
 
@@ -659,17 +551,7 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   // Scenario B: user edits target while first staged request is in flight -> late 429 must keep tmReceipt null.
   let resolveFail;
   const failGate = new Promise(resolve => { resolveFail = resolve; });
-  const docEdit = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
-    post: async (path, body) => {
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      throw new Error(`Unexpected path: ${path}`);
-    },
+  const docEdit = reuseController(entries, {
     streamPost: documentRoute(async () => { await failGate; return refusal(429, 'translation_pool_exhausted'); }).streamPost,
   });
   docEdit.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
@@ -687,17 +569,7 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   let resolveOk;
   const okGate = new Promise(resolve => { resolveOk = resolve; });
   const routeOk = documentRoute(async () => { await okGate; return 'Late translated Para 2.'; });
-  const docAlign = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
-    post: async (path, body) => {
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      throw new Error(`Unexpected path: ${path}`);
-    },
+  const docAlign = reuseController(entries, {
     streamPost: routeOk.streamPost,
   });
   docAlign.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
@@ -732,25 +604,7 @@ test('Item #2 (PRRT_kwDOVe07hM68zizN): 1899-scalar split para + 2 merged TM-reus
   const t2Wrong = 'Para 2: CRIT Rate +99%.'; // triggers number_missing on alignment 1
   const t3Ok = 'Para 3: Energy Regen +30%.';
 
-  let entries = [];
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s2,
-    targetText: t2Wrong,
-    direction: 'en',
-    prevSource: longSource,
-    nextSource: s3,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s3,
-    targetText: t3Ok,
-    direction: 'en',
-    prevSource: s2,
-    nextSource: null,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
+  const entries = confirmedEntries([[longSource, null], [s2, t2Wrong], [s3, t3Ok]], REV, GAME);
 
   const s0Len = Array.from(longSource).length;
   const s1Start = s0Len + 2;
@@ -759,11 +613,7 @@ test('Item #2 (PRRT_kwDOVe07hM68zizN): 1899-scalar split para + 2 merged TM-reus
   const s2End = s2Start + Array.from(s3).length;
   const t0Len = Array.from(longTarget).length;
 
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(entries, {
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       return {
@@ -863,31 +713,11 @@ test('Item #3a & #3b: whitespace-padded TM target matches Layer 1 core key, and 
   // #3a: TM target with leading/trailing spaces must hash by core so structureViews finds the stored finding.
   const s1 = '首段：攻击力提高 10%。';
   const s2 = '中段：暴击率提高 20%。';
-  let paddedEntries = [];
-  paddedEntries = confirmTranslationMemoryEntry(paddedEntries, {
-    sourceText: s1,
-    targetText: '  Para 1: ATK +99%.  ',
-    direction: 'en',
-    prevSource: null,
-    nextSource: s2,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  paddedEntries = confirmTranslationMemoryEntry(paddedEntries, {
-    sourceText: s2,
-    targetText: 'Para 2: CRIT Rate +20%.',
-    direction: 'en',
-    prevSource: s1,
-    nextSource: null,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
+  const paddedEntries = confirmedEntries([
+    [s1, '  Para 1: ATK +99%.  '], [s2, 'Para 2: CRIT Rate +20%.'],
+  ], REV, GAME);
 
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => paddedEntries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const doc = reuseController(paddedEntries, {
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       return {
@@ -1033,17 +863,7 @@ test('Item #5: dictionary-only responses do not increment modelCalls, a grouped 
 
   // #5a: kind !== 'llm' (exact/fuzzy/noop) must NOT count as modelCalls
   const routeDict = documentRoute(() => 'Exact dictionary hit.', { kind: 'exact' });
-  const docDict = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
-    post: async (path, body) => {
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      throw new Error(`Unexpected path: ${path}`);
-    },
+  const docDict = reuseController(entries, {
     streamPost: routeDict.streamPost,
   });
   docDict.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
@@ -1062,11 +882,7 @@ test('Item #5: dictionary-only responses do not increment modelCalls, a grouped 
 
   // One answer for three paragraphs, after two upstream calls. Only Core knows the count.
   const routeZero = documentRoute(() => 'T1.\n\nT2.\n\nT3.', { modelCalls: 2 });
-  const docZeroReuse = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: CAPS,
-    getTmEntries: () => entries,
-    resolveTmAutoReuseBasis: async () => BASIS,
+  const docZeroReuse = reuseController(entries, {
     streamPost: routeZero.streamPost,
   });
   docZeroReuse.editText('source', '全新第一段。\n\n全新第二段。\n\n全新第三段。');

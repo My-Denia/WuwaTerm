@@ -1,3 +1,4 @@
+import { checkProvenanceMerge, provenanceEntry } from './fixtures/tm-entries.mjs';
 // The wuwaterm-tm-v1 contract: strict reader refusals, Windows-to-Web JSON round-trip compatibility,
 // 4-tier matching (context_exact > exact > numeric_variant > normalized_exact), multi-candidate coexistence,
 // and staleness detection (terms_revision_changed, game_version_changed, numeric_changed).
@@ -11,7 +12,6 @@ import {
   TM_FRESHNESS_STALE,
   TM_FRESHNESS_UNKNOWN,
   TM_FRESHNESS_VERIFIED,
-  TM_MATCH_CONTEXT_EXACT,
   TM_ORIGIN_HUMAN,
   TM_ORIGIN_IMPORTED,
   TM_SCHEMA_VERSION,
@@ -276,226 +276,60 @@ test('4-tier matching ranks context_exact > exact > numeric_variant > normalized
 test('context_exact requires request context and exact two-sided neighbour match; single-sided change downgrades to exact', () => {
   const prev = '前置段落';
   const next = '后置段落';
-  const entries = [
-    makeEntry({
-      source_text: '中间句子',
-      target_text: 'Middle (both sides)',
-      prev_source_hash: sourceHash(prev),
-      next_source_hash: sourceHash(next),
-      terms_db_revision: 'r14',
-    }),
-    makeEntry({
-      source_text: '首段句子',
-      target_text: 'Leading (next only)',
-      prev_source_hash: null,
-      next_source_hash: sourceHash(next),
-      terms_db_revision: 'r14',
-    }),
-    makeEntry({
-      source_text: '孤立句子',
-      target_text: 'No context',
-      prev_source_hash: null,
-      next_source_hash: null,
-      terms_db_revision: 'r14',
-    }),
-  ];
-
-  // Both neighbours match -> context_exact
-  const bothMatch = matchTmLookupIndex(buildTmLookupIndex(entries), '中间句子', 'en', {
-    prevSource: prev,
-    nextSource: next,
-    currentTermsDbRevision: 'r14',
-  });
-  assert.equal(bothMatch[0].matchKind, 'context_exact');
-  assert.equal(bothMatch[0].freshness, TM_FRESHNESS_VERIFIED);
-
-  // Deleting or changing either side downgrades to exact
-  for (const opts of [
-    { prevSource: prev, nextSource: null },
-    { prevSource: null, nextSource: next },
-    { prevSource: prev, nextSource: '已修改的后置段落' },
-    { prevSource: '已修改的前置段落', nextSource: next },
-    { prevSource: null, nextSource: null },
+  const over = '邻'.repeat(2001);
+  const index = buildTmLookupIndex([
+    ['中间句子', prev, next],
+    ['首段句子', null, next],
+    ['孤立句子', null, null],
+    ['超长邻段测试', over, next],
+    ['首段超长邻段', null, next],
+  ].map(([source_text, left, right]) => makeEntry({
+    source_text, prev_source_hash: left && sourceHash(left), next_source_hash: right && sourceHash(right),
+    terms_db_revision: 'r14',
+  })));
+  for (const [text, prevSource, nextSource, expected] of [
+    ['中间句子', prev, next, 'context_exact'],
+    ['中间句子', prev, null, 'exact'],
+    ['中间句子', null, next, 'exact'],
+    ['中间句子', prev, '已修改的后置段落', 'exact'],
+    ['中间句子', '已修改的前置段落', next, 'exact'],
+    ['中间句子', null, null, 'exact'],
+    ['首段句子', null, next, 'context_exact'],
+    ['首段句子', '新插入的前一段', next, 'exact'],
+    ['首段句子', null, null, 'exact'],
+    ['孤立句子', undefined, undefined, 'exact'],
+    ['超长邻段测试', over, next, 'exact'],
+    ['首段超长邻段', over, next, 'exact'],
   ]) {
-    const hits = matchTmLookupIndex(buildTmLookupIndex(entries), '中间句子', 'en', {
-      ...opts,
-      currentTermsDbRevision: 'r14',
-    });
-    assert.equal(hits[0].matchKind, 'exact', JSON.stringify(opts));
+    const [hit] = matchTmLookupIndex(index, text, 'en', { prevSource, nextSource, currentTermsDbRevision: 'r14' });
+    assert.equal(hit.matchKind, expected, JSON.stringify({ text, prevSource, nextSource }));
+    if (expected === 'context_exact') assert.equal(hit.freshness, TM_FRESHNESS_VERIFIED);
   }
-
-  // Document-edge entry (prev=null, next=H): matches context_exact only when request is also leading with matching next.
-  assert.equal(
-    matchTmLookupIndex(buildTmLookupIndex(entries), '首段句子', 'en', {
-      prevSource: null,
-      nextSource: next,
-      currentTermsDbRevision: 'r14',
-    })[0].matchKind,
-    'context_exact',
-  );
-  assert.equal(
-    matchTmLookupIndex(buildTmLookupIndex(entries), '首段句子', 'en', {
-      prevSource: '新插入的前一段',
-      nextSource: next,
-      currentTermsDbRevision: 'r14',
-    })[0].matchKind,
-    'exact',
-  );
-  assert.equal(
-    matchTmLookupIndex(buildTmLookupIndex(entries), '首段句子', 'en', {
-      prevSource: null,
-      nextSource: null,
-      currentTermsDbRevision: 'r14',
-    })[0].matchKind,
-    'exact',
-  );
-
-  // Context-free entry stays exact when request has no context.
-  assert.equal(
-    matchTmLookupIndex(buildTmLookupIndex(entries), '孤立句子', 'en', {
-      currentTermsDbRevision: 'r14',
-    })[0].matchKind,
-    'exact',
-  );
-
-  // Neighbour exceeding 2,000 scalars cannot be hashed/certified and is capped at exact.
-  const overNeighbour = '邻'.repeat(2001);
-  assert.equal(
-    matchTmLookupIndex(
-      buildTmLookupIndex([
-        makeEntry({
-          source_text: '超长邻段测试',
-          target_text: 'Overlong neighbour match',
-          prev_source_hash: sourceHash(overNeighbour),
-          next_source_hash: sourceHash(next),
-          terms_db_revision: 'r14',
-        }),
-        makeEntry({
-          source_text: '首段超长邻段',
-          target_text: 'Leading with overlong prev',
-          prev_source_hash: null,
-          next_source_hash: sourceHash(next),
-          terms_db_revision: 'r14',
-        }),
-      ]),
-      '超长邻段测试',
-      'en',
-      { prevSource: overNeighbour, nextSource: next, currentTermsDbRevision: 'r14' },
-    )[0].matchKind,
-    'exact',
-  );
-  assert.equal(
-    matchTmLookupIndex(
-      buildTmLookupIndex([
-        makeEntry({
-          source_text: '首段超长邻段',
-          target_text: 'Leading with overlong prev',
-          prev_source_hash: null,
-          next_source_hash: sourceHash(next),
-          terms_db_revision: 'r14',
-        }),
-      ]),
-      '首段超长邻段',
-      'en',
-      { prevSource: overNeighbour, nextSource: next, currentTermsDbRevision: 'r14' },
-    )[0].matchKind,
-    'exact',
-  );
 });
 
-test('three-state freshness classifies verified_fresh, known_stale, and provenance_unknown consistently with Windows', () => {
-  const entries = [
-    makeEntry({ source_text: '挑战成功', target_text: 'Challenge complete', terms_db_revision: 'r14', game_version: '3.0' }),
-    makeEntry({ source_text: '仅有词库', target_text: 'Terms only', terms_db_revision: 'r14', game_version: null }),
-    makeEntry({ source_text: '没有记录', target_text: 'No record', terms_db_revision: null, game_version: null }),
-  ];
-
-  // verified_fresh: terms match and game versions equal (or both null)
-  const freshBoth = matchTmLookupIndex(buildTmLookupIndex(entries), '挑战成功', 'en', {
-    currentTermsDbRevision: 'r14',
-    currentGameVersion: '3.0',
-  });
-  assert.equal(freshBoth[0].freshness, TM_FRESHNESS_VERIFIED);
-  assert.deepEqual(freshBoth[0].staleReasons, []);
-  assert.equal(freshBoth[0].needsRecheck, false);
-
-  const freshBothNullGame = matchTmLookupIndex(buildTmLookupIndex(entries), '仅有词库', 'en', {
-    currentTermsDbRevision: 'r14',
-    currentGameVersion: null,
-  });
-  assert.equal(freshBothNullGame[0].freshness, TM_FRESHNESS_VERIFIED);
-  assert.deepEqual(freshBothNullGame[0].staleReasons, []);
-  assert.equal(freshBothNullGame[0].needsRecheck, false);
-
-  // known_stale: terms_revision_changed / game_version_changed / numeric_changed
-  const termsChanged = matchTmLookupIndex(buildTmLookupIndex(entries), '挑战成功', 'en', {
-    currentTermsDbRevision: 'r15',
-    currentGameVersion: '3.0',
-  });
-  assert.equal(termsChanged[0].freshness, TM_FRESHNESS_STALE);
-  assert.deepEqual(termsChanged[0].staleReasons, ['terms_revision_changed']);
-  assert.equal(termsChanged[0].needsRecheck, true);
-
-  const bothChanged = matchTmLookupIndex(buildTmLookupIndex(entries), '挑战成功', 'en', {
-    currentTermsDbRevision: 'r15',
-    currentGameVersion: '3.1',
-  });
-  assert.equal(bothChanged[0].freshness, TM_FRESHNESS_STALE);
-  assert.deepEqual(bothChanged[0].staleReasons, ['terms_revision_changed', 'game_version_changed']);
-  assert.equal(bothChanged[0].needsRecheck, true);
-
-  const termsChangedOneNullGame = matchTmLookupIndex(buildTmLookupIndex(entries), '挑战成功', 'en', {
-    currentTermsDbRevision: 'r15',
-    currentGameVersion: null,
-  });
-  assert.equal(termsChangedOneNullGame[0].freshness, TM_FRESHNESS_STALE);
-  assert.deepEqual(termsChangedOneNullGame[0].staleReasons, [
-    'terms_revision_changed',
-    TM_STALE_PROVENANCE_UNKNOWN,
+test('revision and game version independently determine freshness and ordered reasons', () => {
+  const index = buildTmLookupIndex([
+    makeEntry({ source_text: '挑战成功', terms_db_revision: 'r14', game_version: '3.0' }),
+    makeEntry({ source_text: '仅有词库', terms_db_revision: 'r14' }),
+    makeEntry({ source_text: '仅游戏版本', game_version: '3.0' }),
+    makeEntry({ source_text: '没有记录' }),
   ]);
-  assert.equal(termsChangedOneNullGame[0].needsRecheck, true);
-
-  const gameChangedMissingTerms = matchTmLookupIndex(buildTmLookupIndex([
-    makeEntry({ source_text: '仅游戏版本', target_text: 'Game only', terms_db_revision: null, game_version: '3.0' }),
-  ]), '仅游戏版本', 'en', {
-    currentTermsDbRevision: 'r15',
-    currentGameVersion: '3.1',
-  });
-  assert.equal(gameChangedMissingTerms[0].freshness, TM_FRESHNESS_STALE);
-  assert.deepEqual(gameChangedMissingTerms[0].staleReasons, [
-    'game_version_changed',
-    TM_STALE_PROVENANCE_UNKNOWN,
-  ]);
-  assert.equal(gameChangedMissingTerms[0].needsRecheck, true);
-
-  // provenance_unknown: current revision unknown, entry revision null, or one-sided game_version null
-  const unknownCurrent = matchTmLookupIndex(buildTmLookupIndex(entries), '挑战成功', 'en');
-  assert.equal(unknownCurrent[0].freshness, TM_FRESHNESS_UNKNOWN);
-  assert.deepEqual(unknownCurrent[0].staleReasons, [TM_STALE_PROVENANCE_UNKNOWN]);
-  assert.equal(unknownCurrent[0].needsRecheck, true);
-
-  const missingRecord = matchTmLookupIndex(buildTmLookupIndex(entries), '没有记录', 'en', {
-    currentTermsDbRevision: 'r14',
-  });
-  assert.equal(missingRecord[0].freshness, TM_FRESHNESS_UNKNOWN);
-  assert.deepEqual(missingRecord[0].staleReasons, [TM_STALE_PROVENANCE_UNKNOWN]);
-  assert.equal(missingRecord[0].needsRecheck, true);
-
-  const gameNullOnCurrent = matchTmLookupIndex(buildTmLookupIndex(entries), '挑战成功', 'en', {
-    currentTermsDbRevision: 'r14',
-    currentGameVersion: null,
-  });
-  assert.equal(gameNullOnCurrent[0].freshness, TM_FRESHNESS_UNKNOWN);
-  assert.deepEqual(gameNullOnCurrent[0].staleReasons, [TM_STALE_PROVENANCE_UNKNOWN]);
-  assert.equal(gameNullOnCurrent[0].needsRecheck, true);
-
-  const gameNullOnEntry = matchTmLookupIndex(buildTmLookupIndex(entries), '仅有词库', 'en', {
-    currentTermsDbRevision: 'r14',
-    currentGameVersion: '3.0',
-  });
-  assert.equal(gameNullOnEntry[0].freshness, TM_FRESHNESS_UNKNOWN);
-  assert.deepEqual(gameNullOnEntry[0].staleReasons, [TM_STALE_PROVENANCE_UNKNOWN]);
-  assert.equal(gameNullOnEntry[0].needsRecheck, true);
+  const unknown = TM_STALE_PROVENANCE_UNKNOWN;
+  for (const [text, revision, game, state, reasons, recheck] of [
+    ['挑战成功', 'r14', '3.0', TM_FRESHNESS_VERIFIED, [], false],
+    ['仅有词库', 'r14', null, TM_FRESHNESS_VERIFIED, [], false],
+    ['挑战成功', 'r15', '3.0', TM_FRESHNESS_STALE, ['terms_revision_changed'], true],
+    ['挑战成功', 'r15', '3.1', TM_FRESHNESS_STALE, ['terms_revision_changed', 'game_version_changed'], true],
+    ['挑战成功', 'r15', null, TM_FRESHNESS_STALE, ['terms_revision_changed', unknown], true],
+    ['仅游戏版本', 'r15', '3.1', TM_FRESHNESS_STALE, ['game_version_changed', unknown], true],
+    ['挑战成功', undefined, undefined, TM_FRESHNESS_UNKNOWN, [unknown], true],
+    ['没有记录', 'r14', undefined, TM_FRESHNESS_UNKNOWN, [unknown], true],
+    ['挑战成功', 'r14', null, TM_FRESHNESS_UNKNOWN, [unknown], true],
+    ['仅有词库', 'r14', '3.0', TM_FRESHNESS_UNKNOWN, [unknown], true],
+  ]) {
+    const [hit] = matchTmLookupIndex(index, text, 'en', { currentTermsDbRevision: revision, currentGameVersion: game });
+    assert.deepEqual([hit.freshness, hit.staleReasons, hit.needsRecheck], [state, reasons, recheck], text);
+  }
 
   // Ordering compares parsed instants (.5Z > Z), not lexicographical strings.
   const ordered = matchTmLookupIndex(buildTmLookupIndex([
@@ -567,95 +401,9 @@ test('confirmTranslationMemoryEntry and mergeTranslationMemoryEntries enforce hu
 });
 
 test('mergeTranslationMemoryEntries keeps a single provenance witness, completes only within the same revision, is idempotent, and never fabricates verified_fresh', () => {
-  const prev = '前一句。';
-  const next = '后一句。';
-  const prevHash = contextHash(prev);
-  const nextHash = contextHash(next);
-
-  // Counterexample aligned with Windows test_translation_memory.py:
-  // local (null, 3.0) + imported (r14, null) must adopt (r14, null) as one witness,
-  // never splicing into a fabricated (r14, 3.0) pair.
-  const local = [makeEntry({
-    source_text: '主C',
-    target_text: 'main DPS',
-    prev_source_hash: prevHash,
-    next_source_hash: nextHash,
-    origin: TM_ORIGIN_IMPORTED,
-    terms_db_revision: null,
-    game_version: '3.0',
-    note: '',
-    use_count: 1,
-    created_at: '2026-11-27T00:00:00Z',
-    updated_at: '2026-11-27T00:00:00Z',
-  })];
-  const incoming = [makeEntry({
-    source_text: '主C',
-    target_text: 'main DPS',
-    prev_source_hash: prevHash,
-    next_source_hash: nextHash,
-    origin: TM_ORIGIN_HUMAN,
-    terms_db_revision: 'r14',
-    game_version: null,
-    note: '人工',
-    use_count: 1,
-    created_at: '2026-11-27T00:00:00Z',
-    updated_at: '2026-11-27T00:00:00Z',
-  })];
-
-  const mergedOnce = mergeTranslationMemoryEntries(local, incoming);
-  const mergedTwice = mergeTranslationMemoryEntries(mergedOnce, incoming);
-  assert.deepEqual(mergedTwice, mergedOnce);
-  assert.equal(mergedOnce.length, 1);
-  assert.equal(mergedOnce[0].origin, TM_ORIGIN_HUMAN);
-  assert.equal(mergedOnce[0].use_count, 1);
-  assert.equal(mergedOnce[0].terms_db_revision, 'r14');
-  assert.equal(mergedOnce[0].game_version, null);
-  assert.equal(mergedOnce[0].note, '人工');
-
-  // Under live service basis (r14, 3.0), the merged entry must stay provenance_unknown
-  // so it cannot enter verified_fresh auto-reuse.
-  const [hit] = matchTmLookupIndex(buildTmLookupIndex(mergedOnce), '主C', 'en', {
-    prevSource: prev,
-    nextSource: next,
-    currentTermsDbRevision: 'r14',
-    currentGameVersion: '3.0',
+  let entries = [provenanceEntry(null, '3.0')];
+  checkProvenanceMerge(incoming => {
+    entries = mergeTranslationMemoryEntries(entries, incoming);
+    return entries;
   });
-  assert.equal(hit.matchKind, TM_MATCH_CONTEXT_EXACT);
-  assert.equal(hit.freshness, TM_FRESHNESS_UNKNOWN);
-  assert.equal(hit.needsRecheck, true);
-  assert.deepEqual(hit.staleReasons, [TM_STALE_PROVENANCE_UNKNOWN]);
-
-  // Different revision (r15, 3.1) must not splice game_version onto local (r14, null).
-  const crossRev = mergeTranslationMemoryEntries(mergedOnce, [makeEntry({
-    source_text: '主C',
-    target_text: 'main DPS',
-    prev_source_hash: prevHash,
-    next_source_hash: nextHash,
-    origin: TM_ORIGIN_IMPORTED,
-    terms_db_revision: 'r15',
-    game_version: '3.1',
-  })]);
-  assert.equal(crossRev[0].terms_db_revision, 'r14');
-  assert.equal(crossRev[0].game_version, null);
-
-  // Same revision (r14, 3.0) completes the missing game_version legitimately.
-  const sameRevCompleted = mergeTranslationMemoryEntries(mergedOnce, [makeEntry({
-    source_text: '主C',
-    target_text: 'main DPS',
-    prev_source_hash: prevHash,
-    next_source_hash: nextHash,
-    origin: TM_ORIGIN_IMPORTED,
-    terms_db_revision: 'r14',
-    game_version: '3.0',
-  })]);
-  assert.equal(sameRevCompleted[0].terms_db_revision, 'r14');
-  assert.equal(sameRevCompleted[0].game_version, '3.0');
-  const [verifiedHit] = matchTmLookupIndex(buildTmLookupIndex(sameRevCompleted), '主C', 'en', {
-    prevSource: prev,
-    nextSource: next,
-    currentTermsDbRevision: 'r14',
-    currentGameVersion: '3.0',
-  });
-  assert.equal(verifiedHit.freshness, TM_FRESHNESS_VERIFIED);
-  assert.equal(verifiedHit.needsRecheck, false);
 });

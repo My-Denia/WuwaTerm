@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import sqlite3
@@ -19,6 +18,8 @@ from wuwaterm.models import TermRecord
 from wuwaterm.name_boundary import load_name_boundary_table
 
 from scripts import verify_db as verify_db_module
+from tests.conftest import provenance
+from tests._product_test_helpers import exclusion_metadata_json as _exclusions
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,14 +139,16 @@ def test_imported_verifier_closes_read_only_connection(monkeypatch, verified_db)
     assert closed == [True]
 
 
-def test_database_creation_requires_measured_provenance(tmp_path):
-    target = tmp_path / "terms.db"
-    target.write_bytes(b"old database")
-
-    with pytest.raises(ValueError, match="measured source_provenance"):
-        create_database(target, [])
-
-    assert target.read_bytes() == b"old database"
+@pytest.mark.parametrize(
+    "measured, message",
+    [(None, "measured source_provenance"), (provenance(), "profile and measured provenance disagree")],
+    ids=["missing", "conflict"],
+)
+def test_database_creation_requires_measured_provenance(verified_db, measured, message):
+    before = verified_db.read_bytes()
+    with pytest.raises(ValueError, match=message):
+        create_database(verified_db, [], get_source_profile("dimbreath_legacy"), measured)
+    assert verified_db.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -196,193 +199,76 @@ def test_strong_verifier_rejects_corrupt_database(verified_db, tmp_path):
     assert "database verification failed" in result.stderr
 
 
-def _with_exclusions(source: Path, tmp_path: Path, name: str, value: str) -> Path:
-    candidate = _copy_db(source, tmp_path, name)
-    with sqlite3.connect(candidate) as conn:
-        conn.execute(
-            "INSERT INTO metadata(key, value) VALUES ('free_text_lock_exclusions', ?)",
-            (value,),
-        )
-    return candidate
+def _add_exclusions(db: Path, key: str, value: str) -> None:
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", (key, value))
 
 
-def _exclusions(surfaces: list[list[object]], **overrides: object) -> str:
-    value: dict[str, object] = {
-        "version": 1,
-        "min_occurrences": 10,
-        "max_aligned_ratio": [1, 5],
-        "surfaces": surfaces,
-    }
-    value.update(overrides)
-    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+EN_KEY = "free_text_lock_exclusions"
+ZH_KEY = "free_text_lock_exclusions_zh"
+EXCLUSION_CASES = [
+    (EN_KEY, "--require-free-text-exclusions", "Test 3", "Not A Term"),
+    (ZH_KEY, "--require-free-text-zh-exclusions", "测试3", "无此词面"),
+]
 
 
-@pytest.mark.parametrize("flags", [(), ("--require-free-text-exclusions",)])
-def test_verifier_accepts_valid_free_text_exclusions(verified_db, tmp_path, flags):
-    candidate = _with_exclusions(
-        verified_db, tmp_path, "valid.db", _exclusions([["Test 3", 12, 1]])
-    )
+@pytest.mark.parametrize("key,flag,term,unknown", EXCLUSION_CASES)
+@pytest.mark.parametrize("required", [False, True])
+def test_verify_exclusion_metadata(verified_db, key, flag, term, unknown, required):
+    def check(code, message):
+        result = _verify(verified_db, *([flag] if required else []))
+        assert result.returncode == code, result.stderr
+        assert message in (result.stderr if code else result.stdout)
 
-    result = _verify(candidate, *flags)
-
-    assert result.returncode == 0, result.stderr
-    assert "free_text_lock_exclusions\t1 surfaces" in result.stdout
-
-
-def test_verifier_treats_missing_free_text_exclusions_by_flag(verified_db):
-    plain = _verify(verified_db)
-    assert plain.returncode == 0, plain.stderr
-    assert "free_text_lock_exclusions\tabsent" in plain.stdout
-
-    required = _verify(verified_db, "--require-free-text-exclusions")
-    assert required.returncode == 1
-    assert "free_text_lock_exclusions is missing" in required.stderr
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "not json",
-        _exclusions([["Test 3", 12, 1]], version=2),
-        _exclusions([["Test 3", 12, 1]], max_aligned_ratio=[1, 4]),
-        _exclusions([["Test 3", 12, 3]]),
-        _exclusions([["Not A Term", 12, 0]]),
-    ],
-)
-@pytest.mark.parametrize("flags", [(), ("--require-free-text-exclusions",)])
-def test_verifier_rejects_invalid_free_text_exclusions(
-    verified_db, tmp_path, value, flags
-):
-    candidate = _with_exclusions(verified_db, tmp_path, "invalid.db", value)
-
-    result = _verify(candidate, *flags)
-
-    assert result.returncode == 1
-    assert "free_text_lock_exclusions" in result.stderr
+    if required:
+        check(1, f"{key} is missing")
+    else:
+        check(0, f"{key}\tabsent")
+    valid = [[term, 12, 1]]
+    _add_exclusions(verified_db, key, _exclusions(valid))
+    check(0, f"{key}\t1 surfaces")
+    invalid = [
+        "not json", _exclusions(valid, version=2),
+        _exclusions(valid, max_aligned_ratio=[1, 4]),
+        _exclusions([[term, 12, 3]]), _exclusions([[unknown, 12, 0]]),
+    ]
+    if key == ZH_KEY:
+        invalid.append(_exclusions([["Test 3", 12, 0]]))
+    for value in invalid:
+        with sqlite3.connect(verified_db) as conn:
+            conn.execute("UPDATE metadata SET value = ? WHERE key = ?", (value, key))
+        check(1, key)
 
 
-def test_builder_verify_db_requires_free_text_exclusions(verified_db, tmp_path):
+def test_builder_verify_db_requires_free_text_exclusions(verified_db):
     env = os.environ.copy()
     env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env.get('PATH', '')}"
     env["WUWATERM_DB_PATH"] = str(verified_db)
-    entrypoint = ["sh", str(ROOT / "deploy" / "builder-entrypoint.sh"), "verify-db"]
-
-    missing = subprocess.run(
-        entrypoint, cwd=ROOT, env=env, text=True, capture_output=True,
-        timeout=20, check=False,
-    )
-    assert missing.returncode == 1
-    assert "free_text_lock_exclusions is missing" in missing.stderr
-
-    env["WUWATERM_DB_PATH"] = str(
-        _with_exclusions(verified_db, tmp_path, "built.db", _exclusions([]))
-    )
-    zh_missing = subprocess.run(
-        entrypoint, cwd=ROOT, env=env, text=True, capture_output=True,
-        timeout=20, check=False,
-    )
-    assert zh_missing.returncode == 1
-    assert "free_text_lock_exclusions_zh is missing" in zh_missing.stderr
-
-    env["WUWATERM_DB_PATH"] = str(
-        _with_zh_exclusions(
-            _with_exclusions(verified_db, tmp_path, "both.db", _exclusions([])),
-            tmp_path,
-            "both-zh.db",
-            _zh_exclusions([]),
+    for missing in (EN_KEY, ZH_KEY, None):
+        result = subprocess.run(
+            ["sh", str(ROOT / "deploy" / "builder-entrypoint.sh"), "verify-db"],
+            cwd=ROOT, env=env, text=True, capture_output=True, timeout=20, check=False,
         )
-    )
-    present = subprocess.run(
-        entrypoint, cwd=ROOT, env=env, text=True, capture_output=True,
-        timeout=20, check=False,
-    )
-    assert present.returncode == 0, present.stderr
-
-
-# Chinese-surface free-text lock exclusions (the zh metadata key).
-def _with_zh_exclusions(source: Path, tmp_path: Path, name: str, value: str) -> Path:
-    candidate = _copy_db(source, tmp_path, name)
-    with sqlite3.connect(candidate) as conn:
-        conn.execute(
-            "INSERT INTO metadata(key, value) VALUES "
-            "('free_text_lock_exclusions_zh', ?)",
-            (value,),
-        )
-    return candidate
-
-
-def _zh_exclusions(surfaces: list[list[object]], **overrides: object) -> str:
-    value: dict[str, object] = {
-        "version": 1,
-        "min_occurrences": 10,
-        "max_aligned_ratio": [1, 5],
-        "surfaces": surfaces,
-    }
-    value.update(overrides)
-    return json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
-
-
-@pytest.mark.parametrize("flags", [(), ("--require-free-text-zh-exclusions",)])
-def test_verifier_accepts_valid_free_text_zh_exclusions(verified_db, tmp_path, flags):
-    candidate = _with_zh_exclusions(
-        verified_db, tmp_path, "valid-zh.db", _zh_exclusions([["测试3", 12, 1]])
-    )
-
-    result = _verify(candidate, *flags)
-
-    assert result.returncode == 0, result.stderr
-    assert "free_text_lock_exclusions_zh\t1 surfaces" in result.stdout
-
-
-def test_verifier_treats_missing_free_text_zh_exclusions_by_flag(verified_db):
-    plain = _verify(verified_db)
-    assert plain.returncode == 0, plain.stderr
-    assert "free_text_lock_exclusions_zh\tabsent" in plain.stdout
-
-    required = _verify(verified_db, "--require-free-text-zh-exclusions")
-    assert required.returncode == 1
-    assert "free_text_lock_exclusions_zh is missing" in required.stderr
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "not json",
-        _zh_exclusions([["测试3", 12, 1]], version=2),
-        _zh_exclusions([["测试3", 12, 1]], max_aligned_ratio=[1, 4]),
-        _zh_exclusions([["测试3", 12, 3]]),
-        _zh_exclusions([["无此词面", 12, 0]]),
-        _zh_exclusions([["Test 3", 12, 0]]),
-    ],
-)
-@pytest.mark.parametrize("flags", [(), ("--require-free-text-zh-exclusions",)])
-def test_verifier_rejects_invalid_free_text_zh_exclusions(
-    verified_db, tmp_path, value, flags
-):
-    candidate = _with_zh_exclusions(verified_db, tmp_path, "invalid-zh.db", value)
-
-    result = _verify(candidate, *flags)
-
-    assert result.returncode == 1
-    assert "free_text_lock_exclusions_zh" in result.stderr
+        if missing is None:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode == 1
+            assert f"{missing} is missing" in result.stderr
+            _add_exclusions(verified_db, missing, _exclusions([]))
 
 
 def test_verifier_checks_each_exclusion_key_independently(verified_db, tmp_path):
     # A valid English key does not excuse an invalid zh key, and the zh
     # flag does not require the English key.
-    both = _with_zh_exclusions(
-        _with_exclusions(verified_db, tmp_path, "en.db", _exclusions([["Test 3", 12, 1]])),
-        tmp_path,
-        "both.db",
-        "not json",
-    )
+    both = _copy_db(verified_db, tmp_path, "both.db")
+    _add_exclusions(both, EN_KEY, _exclusions([["Test 3", 12, 1]]))
+    _add_exclusions(both, ZH_KEY, "not json")
     result = _verify(both, "--require-free-text-zh-exclusions")
     assert result.returncode == 1
     assert "free_text_lock_exclusions_zh is invalid" in result.stderr
 
-    zh_only = _with_zh_exclusions(
-        verified_db, tmp_path, "zh-only.db", _zh_exclusions([["测试3", 12, 1]])
-    )
+    zh_only = verified_db
+    _add_exclusions(zh_only, ZH_KEY, _exclusions([["测试3", 12, 1]]))
     result = _verify(zh_only, "--require-free-text-zh-exclusions")
     assert result.returncode == 0, result.stderr
 
