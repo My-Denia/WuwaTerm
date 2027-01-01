@@ -71,6 +71,15 @@ def build_v2(module):
     return {'payload': payload, 'content': module.serialize_workfile(payload)}
 
 
+def edit_text(payload, side, text, edit=None):
+    from wuwaterm_client.document.edit_store import DocumentEditStore
+    from wuwaterm_client.semantic_session import Session
+    store = DocumentEditStore(Session(), editor_state_provider=dict, on_direction_changed=lambda: False)
+    store.open_document(payload)
+    store.edit_text(side, text, edit=edit)
+    return {**store.payload, 'segments': list(store.payload['segments'])}
+
+
 def build_v3(module, scenario):
     # A long manuscript run through the Windows client's own segment runtime, not read from a Web file:
     # the probe on segment 0, a check of segment 1, a term choice in each, a re-check of segment 0 with
@@ -81,7 +90,7 @@ def build_v3(module, scenario):
     payload = {'source': scenario['source'], 'target': scenario['target'], 'direction': 'en', 'alignments': None,
                'choices': [], 'history': [], 'semantic_decisions': [], 'semantic_texts': [], 'semantic_history': []}
     pairs = lambda value: segmentation.pair_segments(value['source'], value['target'])
-    payload = records.with_parts(payload, records.normalize(payload, pairs(payload)))
+    payload = records.with_parts(payload, records.rebuild(payload, pairs(payload)))
     candidate, extra, size = scenario['candidate'], scenario['extra'], len(scenario['candidate']['zh'])
     state = {'payload': payload, 'basis': None}
 
@@ -129,9 +138,8 @@ def build_v3(module, scenario):
     # A target-only edit of segment 0, as the editor reports it, then normalized to the new pairing.
     before, (old, new) = state['payload']['target'], scenario['target_edit']
     start = before.index(old)
-    parts = records.apply_edits(records.parts_of(state['payload']), before, 'target', [(start, start + len(old), len(new))])
-    edited = records.with_parts({**state['payload'], 'target': before.replace(old, new, 1)}, parts)
-    state['payload'] = records.with_parts(edited, records.normalize(edited, pairs(edited), state['basis']))
+    state['payload'] = edit_text(state['payload'], 'target', before.replace(old, new, 1),
+                                 (start, start + len(old), len(new)))
     requests = check(0)
     parts = records.parts_of(state['payload'])
     payload = records.with_parts(state['payload'], parts._replace(progress={'current': 1, 'completed': [0, 1]}))
@@ -148,7 +156,7 @@ def build_layered(module, scenario):
                'semantic_texts': [], 'semantic_history': []}
     pairs, version = segmentation.pair_segments_with_gaps(payload['source'], payload['target'],
                                                           alignments=payload['alignments'])
-    payload = records.with_parts(payload, records.normalize(payload, pairs, version=version))
+    payload = records.with_parts(payload, records.rebuild(payload, pairs, version=version))
     basis, features = None, tuple(scenario['features'])
     for check in scenario['checks']:
         index = check['index']
@@ -177,7 +185,7 @@ def reopen_layered(module, content, basis, sessions):
     payload = module.parse_workfile(content)
     pairs, version = segmentation.pair_segments_with_gaps(payload['source'], payload['target'],
                                                           alignments=payload['alignments'])
-    payload = records.with_parts(payload, records.normalize(payload, pairs, version=version))
+    payload = records.with_parts(payload, records.rebuild(payload, pairs, version=version))
     states = [[records.record_view(record, payload, basis, features).state
                for record in records.parts_of(payload).segments] for features in sessions]
     return {'parsed': module.parse_workfile(content), 'rewritten': module.serialize_workfile(payload), 'states': states}
@@ -189,7 +197,7 @@ def v3_runtime(operation, payload):
     if operation == 'alignment_inputs':
         return [records.plan_request(payload, r['index'], None).alignment_input for r in payload['segments']]
     pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
-    parts = records.normalize(payload, pairs)
+    parts = records.rebuild(payload, pairs)
     return {'segments': parts.segments, 'segment_choice_history': parts.history, 'progress': parts.progress}
 
 
@@ -197,20 +205,18 @@ def duplicate_case(module, case, basis):
     records = importlib.import_module('wuwaterm_client.segment_records')
     segmentation = importlib.import_module('wuwaterm_client.segmentation')
     payload = module.parse_workfile(json.dumps(case['workfile']))
-    parts = records.parts_of(payload)
+    batches = {}
     for edit in case['edits']:
         if 'side' in edit:
             side = edit['side']
             before = payload[side]
             start, old_end, inserted = edit['start'], edit['old_end'], edit['insert']
-            parts = records.apply_edits(parts, before, side, [(start, old_end, len(inserted))])
-            payload = records.with_parts({**payload, side: before[:start] + inserted + before[old_end:]}, parts)
-        elif 'direction' in edit:
-            payload = records.with_parts({**payload, 'direction': edit['direction']}, parts)
+            batches[side] = [(start, old_end, len(inserted))]
+            payload[side] = before[:start] + inserted + before[old_end:]
         else:
-            payload = records.with_parts({**payload, 'alignments': edit['alignments']}, parts)
+            payload.update(edit)
     pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
-    normalized = records.normalize(payload, pairs, basis)
+    normalized = records.rebuild(payload, pairs, basis, reopening=not batches, batches=batches)
     return module.serialize_workfile(records.with_parts(payload, normalized))
 
 
@@ -252,22 +258,10 @@ def run_operation_trace(module, trace, bases, candidates):
         )
         return {**value, 'request_id': 'trace-windows'}
 
-    def apply_edit_only(side, before, after, payload_now):
-        pref = 0
-        limit = min(len(before), len(after))
-        while pref < limit and before[pref] == after[pref]:
-            pref += 1
-        suff = 0
-        while suff < limit - pref and before[len(before) - 1 - suff] == after[len(after) - 1 - suff]:
-            suff += 1
-        old_end = len(before) - suff
-        new_len = len(after) - suff - pref
-        parts = records.apply_edits(records.parts_of(payload_now), before, side, [(pref, old_end, new_len)])
-        return records.with_parts({**payload_now, side: after}, parts)
-
-    def normalize_payload(payload_now, basis_now):
-        pairs = segmentation.pair_segments(payload_now['source'], payload_now['target'], alignments=payload_now['alignments'])
-        return records.with_parts(payload_now, records.normalize(payload_now, pairs, basis_now))
+    def normalize_payload(payload, basis, batches=None):
+        pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
+        parts = records.rebuild(payload, pairs, basis, reopening=not batches, batches=batches)
+        return records.with_parts(payload, parts)
 
     def delete_paragraph_splice(text, index):
         parts = text.split('\n\n')
@@ -284,8 +278,7 @@ def run_operation_trace(module, trace, bases, candidates):
         return '\n\n'.join(parts), start, old_end
 
     payload = build_initial(trace['initial'])
-    pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
-    payload = records.with_parts(payload, records.normalize(payload, pairs))
+    payload = normalize_payload(payload, None)
     basis = None
     captured = {}
     checkpoints = []
@@ -333,19 +326,15 @@ def run_operation_trace(module, trace, bases, candidates):
             s_before, t_before = payload['source'], payload['target']
             s_after, s_start, s_end = delete_paragraph_splice(s_before, step['paragraph'])
             t_after, t_start, t_end = delete_paragraph_splice(t_before, step['paragraph'])
-            parts = records.apply_edits(records.parts_of(payload), s_before, 'source', [(s_start, s_end, 0)])
-            parts = records.apply_edits(parts, t_before, 'target', [(t_start, t_end, 0)])
-            edited = records.with_parts({**payload, 'source': s_after, 'target': t_after}, parts)
-            payload = normalize_payload(edited, basis)
+            payload = normalize_payload({**payload, 'source': s_after, 'target': t_after}, basis,
+                                        {'source': [(s_start, s_end, 0)], 'target': [(t_start, t_end, 0)]})
         elif op == 'replace_text':
             side = step['side']
             before = payload[side]
             after = before.replace(step['find'], step['replace'], 1)
-            payload = normalize_payload(apply_edit_only(side, before, after, payload), basis)
+            payload = edit_text(payload, side, after)
         elif op == 'set_direction':
-            edited = {**payload, 'direction': step['direction']}
-            pairs = segmentation.pair_segments(edited['source'], edited['target'], alignments=edited['alignments'])
-            payload = records.with_parts(edited, records.normalize(edited, pairs, basis))
+            payload = normalize_payload({**payload, 'direction': step['direction']}, basis)
         elif op == 'set_progress':
             parts = records.parts_of(payload)
             if 'current' in step:
@@ -1112,7 +1101,15 @@ test('both clients read historical v8 snapshots and preserve upgraded v3 bytes',
     const fromWindows = windows({ operation: 'parse', content });
     assert.ok(fromWindows.result, `${c.file}: Windows rejected it (${fromWindows.error})`);
     assert.deepEqual(fromWindows.result, web, `${c.file}: Windows parse differs from Web parse`);
-    assert.equal(windows({ operation: 'serialize', payload: fromWindows.result }).result, canonical, `${c.file}: Windows bytes`);
+    const saved = windows({ operation: 'serialize', payload: fromWindows.result }).result;
+    if (web.translation_state.version === 3) {
+      assert.equal(saved, canonical, `${c.file}: Windows bytes`);
+    } else {
+      assert.deepEqual(fromWindows.result, parseWorkfile(canonical), c.file);
+      sameUpgrade(upgraded, saved, c.file);
+      assert.equal(serializeWorkfile(parseWorkfile(saved)), saved, c.file);
+      assert.equal(windows({ operation: 'reopen_v8', content: saved }).result, saved, c.file);
+    }
   }
 });
 
