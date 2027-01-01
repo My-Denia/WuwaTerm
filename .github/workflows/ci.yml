@@ -243,7 +243,7 @@ jobs:
   pyo3-extension:
     name: PyO3 wheel & Python ${{ matrix.python-version }} parity
     needs: [source, native-wheel]
-    if: needs.source.outputs.route_parity == 'true'
+    if: github.event_name != 'workflow_dispatch' && needs.source.outputs.route_parity == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -255,8 +255,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.source.outputs.source_commit }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
+      - name: Confirm the event checkout matches the wheel source
+        env:
+          SOURCE: ${{ needs.source.outputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE"
       - uses: ./.github/actions/native-parity
 
   test:

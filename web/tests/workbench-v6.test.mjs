@@ -11,7 +11,7 @@ import { setSharedTextKernelClientOverride } from '../lib/structure-worker-clien
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
 import { segmentParagraphs } from '../lib/tm-segment.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
-import { documentRoute } from './helpers/document-fake.mjs';
+import { documentResponse, documentRoute } from './helpers/document-fake.mjs';
 
 const restoreParagraphProtection = (entries, target) => paragraphProtectionOf(opened(target, entries));
 const fileOf = (name, text) => {
@@ -427,13 +427,18 @@ test('whole-document machine translation replaces the target and clears old prot
   const v6 = maker.save().content;
   assert.equal(protection(maker).length, 2);
 
-  const doc = createWorkbenchController({ streamPost: documentRoute(() => 'Machine target.').streamPost });
+  const doc = createWorkbenchController({
+    streamPost: async (_path, body) => documentResponse(body, text => text === '今汐' ? 'First.' : 'Second.'),
+  });
   await doc.importFile(fileOf('wuwaterm-manuscript.json', v6));
   assert.equal(protection(doc).length, 2);
   await doc.retranslate();
+  await new Promise(resolve => setImmediate(resolve));
   const after = doc.getSnapshot();
-  assert.equal(after.draft.target, 'Machine target.');
+  assert.equal(after.run.phase, 'done');
+  assert.equal(after.draft.target, 'First.\n\nSecond.');
   assert.deepEqual(protection(doc), [], 'old anchors cannot survive a replaced target');
+  assert.equal((await doc.exportStructured())?.content, 'id,zh,en\n1,今汐,First.\n2,声骸,Second.\n');
 });
 
 test('reopening a valid v6 file while the local WASM kernel is unavailable preserves formatEnvelope for saving and disables export cleanly', async () => {
