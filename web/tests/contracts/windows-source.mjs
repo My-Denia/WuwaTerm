@@ -21,7 +21,9 @@ export function requireWindowsRoot() {
     'strings.py', 'manuscript.py', 'semantic.py', 'segment_records.py', 'segmentation.py', 'semantic_session.py',
     'document/edit_store.py', 'document/ownership.py', 'document/state.py', 'document_edits.py', 'markdown_report.py',
   ];
-  for (const path of modules.map(name => `src/wuwaterm_client/${name}`)) {
+  const paths = modules.map(name => `src/wuwaterm_client/${name}`);
+  paths.push('tests/segment_fixture.py');
+  for (const path of paths) {
     assert.deepEqual(readFileSync(join(root, path)), git('show', `${pin}:${path}`), `Windows source differs from pinned commit: ${path}`);
   }
   return root;

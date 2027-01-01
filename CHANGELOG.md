@@ -7,6 +7,17 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.29 - 2027-01-02
+
+- Glossary scanning maps normalized text back to source offsets only on
+  lines with matches, preserving per-group deduplication (#1134).
+- The native kernel (wheel 0.4.32) and bundled Web 1.1.23 reuse unaffected
+  review windows for eligible insertions inside unpaired source paragraphs
+  (#1135).
+- Self-host setup defaults to Web 1.1.23, Windows 1.1.18 and Telegram 0.21.0.
+  Stop Telegram and back up its state before the SQLite schema 2 upgrade.
+  Rollback to 0.20.12 requires exporting the current state with `export-v1`.
+
 ## 1.0.28 - 2027-01-01
 
 - The shared Rust kernel (native wheel 0.4.31) automatically pairs new

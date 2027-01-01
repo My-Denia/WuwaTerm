@@ -721,3 +721,9 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 ## 2027-01-01 Web 1.1.22 发布
 
 [Web 1.1.22](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.22)（`3118d5c6`）从[候选构建](https://github.com/My-Denia/WuwaTerm/actions/runs/53160782931)直接[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/53161224912)。已下载并核对全部 9 个资产的大小和 SHA-256。发布时公共站仍运行 Web 1.1.20（Sites 第 85 版），VPS 生产 API 仍运行 Core 1.0.26，GitHub 最新版仍为 Core 1.0.27。
+
+## 2027-01-02 生产升级与回退验证
+
+- Core 1.0.28 仅替换 API 镜像，摘要与发布一致，沿用已验证的双库。`/readyz` 返回 200，容器重启 0 次。
+- Telegram 0.21.0 上线前停机备份，在断网副本演练 schema 2 升级与 `export-v1` 回退。上线后单实例轮询就绪，数据库完整性检查通过，队列持久化已开启。
+- 公共站 Web 1.1.23 已部署到 Sites 第 87 版，回退点为第 86 版，无数据迁移。新旧版各 25 个资源可读，线上 WASM 与 CI 和仓库一致。`/api/meta` 返回 200、13,990 个词条。新旧标签页的 250 段离线审校结果及 v8 导出 Blob 逐字节一致，新版编辑、撤销和重做通过。

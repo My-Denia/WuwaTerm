@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import { WORKFILE_FORMAT_V8, makeChoice, parseWorkfile, reconcileChoice, reconcileChoices, semanticPartsOf, serializeWorkfile } from '../../lib/manuscript.js';
 import * as L from '../../lib/long-review.ts';
@@ -11,13 +10,13 @@ import { FRESH_MATCHER_REVISION, dictionary, fixture, freshApiReport, hash } fro
 import { requireWindowsRoot } from './windows-source.mjs';
 
 const windowsRoot = requireWindowsRoot();
-const manuscriptPath = join(windowsRoot, 'src/wuwaterm_client/manuscript.py');
 
 // Load the pinned Windows manuscript runtime and its native kernel without starting Qt.
 const pythonBridge = String.raw`
 import importlib
 import json
 import os
+import runpy
 import sys
 import types
 
@@ -26,9 +25,13 @@ if sys.version_info < (3, 12):
 # manuscript.py imports its stdlib-only sibling semantic.py relatively, so register the
 # package directory without running the client's UI or API imports.
 package = types.ModuleType('wuwaterm_client')
-package.__path__ = [os.path.dirname(sys.argv[1])]
+package.__path__ = [os.path.join(sys.argv[1], 'src', 'wuwaterm_client')]
 sys.modules['wuwaterm_client'] = package
 module = importlib.import_module('wuwaterm_client.manuscript')
+# Windows keeps full pair materialization in its test fixture.
+fixture = runpy.run_path(os.path.join(sys.argv[1], 'tests', 'segment_fixture.py'))
+pair_segments = fixture['pair_segments']
+pair_segments_with_gaps = fixture['pair_segments_with_gaps']
 request = json.load(sys.stdin)
 
 
@@ -86,10 +89,9 @@ def build_v3(module, scenario):
     # its resolution; then a second choice in segment 0 that a changed result unconfirms and that matches
     # again; a target-only edit of segment 0 and its re-check; and the user's position and finished marks.
     records = importlib.import_module('wuwaterm_client.segment_records')
-    segmentation = importlib.import_module('wuwaterm_client.segmentation')
     payload = {'source': scenario['source'], 'target': scenario['target'], 'direction': 'en', 'alignments': None,
                'choices': [], 'history': [], 'semantic_decisions': [], 'semantic_texts': [], 'semantic_history': []}
-    pairs = lambda value: segmentation.pair_segments(value['source'], value['target'])
+    pairs = lambda value: pair_segments(value['source'], value['target'])
     payload = records.with_parts(payload, records.rebuild(payload, pairs(payload)))
     candidate, extra, size = scenario['candidate'], scenario['extra'], len(scenario['candidate']['zh'])
     state = {'payload': payload, 'basis': None}
@@ -150,12 +152,11 @@ def build_layered(module, scenario):
     # A long manuscript run through the Windows client's own runtime, with its own gap-tolerant pairing and
     # the session's review features: segments 0 and 2 are checked, then one choice in segment 2.
     records = importlib.import_module('wuwaterm_client.segment_records')
-    segmentation = importlib.import_module('wuwaterm_client.segmentation')
     payload = {'source': scenario['source'], 'target': scenario['target'], 'direction': 'en',
                'alignments': scenario['alignments'], 'choices': [], 'history': [], 'semantic_decisions': [],
                'semantic_texts': [], 'semantic_history': []}
-    pairs, version = segmentation.pair_segments_with_gaps(payload['source'], payload['target'],
-                                                          alignments=payload['alignments'])
+    pairs, version = pair_segments_with_gaps(payload['source'], payload['target'],
+                                             alignments=payload['alignments'])
     payload = records.with_parts(payload, records.rebuild(payload, pairs, version=version))
     basis, features = None, tuple(scenario['features'])
     for check in scenario['checks']:
@@ -181,10 +182,9 @@ def reopen_layered(module, content, basis, sessions):
     # The Windows client opening a long manuscript: parse, pair (gap-tolerantly), normalize, save again, and
     # derive each record's state under the given session features (None: capabilities not known yet).
     records = importlib.import_module('wuwaterm_client.segment_records')
-    segmentation = importlib.import_module('wuwaterm_client.segmentation')
     payload = module.parse_workfile(content)
-    pairs, version = segmentation.pair_segments_with_gaps(payload['source'], payload['target'],
-                                                          alignments=payload['alignments'])
+    pairs, version = pair_segments_with_gaps(payload['source'], payload['target'],
+                                             alignments=payload['alignments'])
     payload = records.with_parts(payload, records.rebuild(payload, pairs, version=version))
     states = [[records.record_view(record, payload, basis, features).state
                for record in records.parts_of(payload).segments] for features in sessions]
@@ -193,17 +193,15 @@ def reopen_layered(module, content, basis, sessions):
 
 def v3_runtime(operation, payload):
     records = importlib.import_module('wuwaterm_client.segment_records')
-    segmentation = importlib.import_module('wuwaterm_client.segmentation')
     if operation == 'alignment_inputs':
         return [records.plan_request(payload, r['index'], None).alignment_input for r in payload['segments']]
-    pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
+    pairs = pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
     parts = records.rebuild(payload, pairs)
     return {'segments': parts.segments, 'segment_choice_history': parts.history, 'progress': parts.progress}
 
 
 def duplicate_case(module, case, basis):
     records = importlib.import_module('wuwaterm_client.segment_records')
-    segmentation = importlib.import_module('wuwaterm_client.segmentation')
     payload = module.parse_workfile(json.dumps(case['workfile']))
     batches = {}
     for edit in case['edits']:
@@ -215,14 +213,13 @@ def duplicate_case(module, case, basis):
             payload[side] = before[:start] + inserted + before[old_end:]
         else:
             payload.update(edit)
-    pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
+    pairs = pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
     normalized = records.rebuild(payload, pairs, basis, reopening=not batches, batches=batches)
     return module.serialize_workfile(records.with_parts(payload, normalized))
 
 
 def run_operation_trace(module, trace, bases, candidates):
     records = importlib.import_module('wuwaterm_client.segment_records')
-    segmentation = importlib.import_module('wuwaterm_client.segmentation')
 
     def build_initial(initial):
         return {
@@ -259,7 +256,7 @@ def run_operation_trace(module, trace, bases, candidates):
         return {**value, 'request_id': 'trace-windows'}
 
     def normalize_payload(payload, basis, batches=None):
-        pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
+        pairs = pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
         parts = records.rebuild(payload, pairs, basis, reopening=not batches, batches=batches)
         return records.with_parts(payload, parts)
 
@@ -354,7 +351,7 @@ def run_operation_trace(module, trace, bases, candidates):
             payload = records.with_parts(payload, records.restore(payload, step['position'], step['segment']))
         elif op == 'assert':
             parts = records.parts_of(payload)
-            pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
+            pairs = pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
             states = [records.record_view(r, payload, basis).state for r in parts.segments]
             choices = [[[c['choice'], c['source_span']['start'], c['confirmed']] for c in r['choices']] for r in parts.segments]
             plan = records.term_plan(payload, pairs, basis)
@@ -432,7 +429,7 @@ json.dump(response, sys.stdout, ensure_ascii=False)
 
 function windows(request) {
   const result = spawnSync(process.env.WUWATERM_WINDOWS_PYTHON || process.env.WUWATERM_CONTRACT_PYTHON || 'python3',
-    ['-I', '-B', '-c', pythonBridge, manuscriptPath],
+    ['-I', '-B', '-c', pythonBridge, windowsRoot],
     // A v3 file may be 44 MiB, so the pipes and the clock allow for one.
     { input: JSON.stringify(request), encoding: 'utf8', timeout: 120000, maxBuffer: 256 * 1024 * 1024 });
   assert.equal(result.status, 0, `Windows manuscript process failed: ${result.error || result.stderr}`);
