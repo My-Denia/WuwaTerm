@@ -76,28 +76,45 @@ impl ManuscriptSession {
                 || t.version != next.version;
             if !result.window_structural_change {
                 next.prepare(&self.doc);
+                let change = match inverse {
+                    [e] => review::Changes::new(vec![[e.start, e.end, e.text.chars().count()]])
+                        .ok()
+                        .map(|map| (e.side, map)),
+                    _ => None,
+                };
+                // Anchored windows can have stale absolute starts. Their lengths
+                // still partition each old body. Map each new fragment back
+                // through the splice, including both edges of a replacement.
+                let mut ends = [0; 2];
+                let mut changed = |side: Side, old: Region, new: Region| {
+                    let end = &mut ends[side as usize];
+                    let start = *end;
+                    *end += old.end - old.start;
+                    let Some((edited, map)) = &change else {
+                        return true;
+                    };
+                    let span = [new.start, new.end];
+                    let prior = if side == *edited {
+                        map.untouched(span)
+                    } else {
+                        Some(span)
+                    };
+                    prior != Some([start, *end])
+                        || old.core_start - old.start != new.core_start - new.start
+                        || old.end - old.core_end != new.end - new.core_end
+                };
                 for (j, (old, new)) in t.windows.iter().zip(&next.windows).enumerate() {
                     if old.units != new.units {
                         result.window_structural_change = true;
                         break;
                     }
-                    // A split occurrence can cover several windows. Keep
-                    // fragments that merely moved out of the invalidation.
-                    let shape =
-                        |r: Region| (r.end - r.start, r.core_start - r.start, r.end - r.core_end);
-                    if old.trusted != new.trusted
-                        || inverse.len() != 1
+                    let source = changed(Source, old.pair.source, new.pair.source);
+                    let target = changed(Target, old.pair.target, new.pair.target);
+                    if source
+                        || target
+                        || old.trusted != new.trusted
                         || old.pair.status != new.pair.status
-                        || shape(old.pair.source) != shape(new.pair.source)
-                        || shape(old.pair.target) != shape(new.pair.target)
-                        || inverse.iter().any(|e| {
-                            let r = if e.side == Source {
-                                new.pair.source
-                            } else {
-                                new.pair.target
-                            };
-                            r.start <= e.start && e.start < r.end
-                        })
+                        || old.pair.hard_cut != new.pair.hard_cut
                     {
                         result.changed_windows.push(j);
                     }
@@ -196,7 +213,11 @@ impl ReviewTable {
         };
         r.end = r.end.checked_add_signed(shift)?;
         r.core_end = r.core_end.checked_add_signed(shift)?;
-        if r.core_end - r.core_start > self.limit {
+        // An insertion beyond trimmed padding can turn it into interior text.
+        if i == w.units.start && r.core_start != x
+            || i + 1 == w.units.end && r.core_end != y
+            || r.core_end.checked_sub(r.core_start)? > self.limit
+        {
             return None;
         }
         // Shrinking can admit the first row of the next window, or move
@@ -210,8 +231,17 @@ impl ReviewTable {
                 if left.units.len() >= crate::formats::MAX_AUTO_ALIGNMENTS {
                     continue;
                 }
+                let first = self.windows[k].units.start;
+                // A split row can contribute just its first fragment.
+                if self
+                    .windows
+                    .get(k + 1)
+                    .is_some_and(|w| w.units.start == first)
+                {
+                    return None;
+                }
                 let prev = left.pair(d);
-                let next = d.at(self.windows[k].units.start);
+                let next = d.at(first);
                 if core(&d.source, next.s)?[1] - prev.source.core_start <= self.limit
                     && core(&d.target, next.t?)?[1] - prev.target.core_start <= self.limit
                 {
