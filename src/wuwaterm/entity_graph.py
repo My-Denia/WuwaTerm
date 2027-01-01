@@ -762,8 +762,7 @@ class EntityGraph:
             else extract_weapon_subtype_cues(text)
         )
         # Only exact/graph_neighbor candidates suppress 1-hop generation; weak
-        # partial_surface/gloss hits must not block functional 1-hop recovery
-        # (e.g. prose_translation drops lowercase partial_surface hits).
+        # partial_surface/gloss hits must not block 1-hop recovery.
         existing_direct_entity_ids = {
             cand.entity_id
             for cand in candidate_list

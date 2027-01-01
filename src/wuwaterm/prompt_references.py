@@ -91,19 +91,9 @@ class PromptReferenceCall:
 
 
 @dataclass(frozen=True)
-class PromptReferenceItem:
-    """Deduplicated prompt reference item with the call indexes that rendered it."""
+class PromptReferenceItem(PromptReferenceRecord):
+    """Deduplicated prompt reference with the calls that rendered it."""
 
-    kind: PromptReferenceKind
-    source: str
-    zh: str
-    en: str
-    category: str | None = None
-    entity_id: str | None = None
-    entity_type: str | None = None
-    trust_tier: TrustTier | None = None
-    retrieval_channel: RetrievalChannel | None = None
-    gloss: str | None = None
     call_indexes: tuple[int, ...] = ()
 
 
@@ -201,19 +191,7 @@ class PromptReferenceCollector:
                 for entry in self._calls
             )
             items = tuple(
-                PromptReferenceItem(
-                    kind=record.kind,
-                    source=record.source,
-                    zh=record.zh,
-                    en=record.en,
-                    category=record.category,
-                    entity_id=record.entity_id,
-                    entity_type=record.entity_type,
-                    trust_tier=record.trust_tier,
-                    retrieval_channel=record.retrieval_channel,
-                    gloss=record.gloss,
-                    call_indexes=tuple(indexes),
-                )
+                PromptReferenceItem(**vars(record), call_indexes=tuple(indexes))
                 for record, indexes in self._items.items()
             )
             revisions = tuple(
@@ -246,18 +224,9 @@ class PromptReferenceCollector:
                     )
                 )
             for item in snapshot.items:
-                record = PromptReferenceRecord(
-                    kind=item.kind,
-                    source=item.source,
-                    zh=item.zh,
-                    en=item.en,
-                    category=item.category,
-                    entity_id=item.entity_id,
-                    entity_type=item.entity_type,
-                    trust_tier=item.trust_tier,
-                    retrieval_channel=item.retrieval_channel,
-                    gloss=item.gloss,
-                )
+                fields = vars(item).copy()
+                del fields["call_indexes"]
+                record = PromptReferenceRecord(**fields)
                 indexes = self._items.setdefault(record, [])
                 for old_idx in item.call_indexes:
                     mapped_idx = call_index_map.get(old_idx)

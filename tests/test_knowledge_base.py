@@ -1177,7 +1177,7 @@ def test_weapon_reson_multi_weapon_edges_en_only_te_anchors_and_strict_href(
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
         assert not any(
             hit.entity_id == "term:850086"
-            for hit in reader.query("We played Gladiator's Agon yesterday.", prose_translation=True)
+            for hit in reader.query("We played Gladiator's Agon yesterday.")
         )
 
 
@@ -2008,40 +2008,6 @@ def test_builder_drops_nickname_colliding_with_another_entity_canonical_name(tmp
     assert ("resonator:1505", "岸宝") in surfaces
 
 
-def test_prose_translation_admits_real_multiword_and_cjk_partial_hits(tmp_path: Path):
-
-    kb_path, rev = _create_kb(
-        tmp_path,
-        "prose_real_hits_kb.db",
-        [
-            _ent("event:waking_moon", "event", "朝月会", "Waking Moon Festival", src="BinData/activity/activity.json", sid="1"),
-            _ent("area:simulacrum_nexus", "area", "梦枢天罗", "Simulacrum Nexus of Mengzhou", src="BinData/area/area.json", sid="2"),
-            _ent("echo:skywatch", "echo", "异相·巡霄枪卫", "Phantom: Skywatch Lancer", src="BinData/phantom/phantom.json", sid="3"),
-            _ent("echo:smolder", "echo", "异相·不熄猎手", "Phantom: Smolder", src="BinData/phantom/phantom.json", sid="4"),
-            _ent("weapon:training_rectifier", "weapon", "教学音感仪", "Training Rectifier", sid="5"),
-        ],
-        rev="a" * 64,
-    )
-
-    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        waking = reader.query("[Gifts of Waking Moon] 7-Day Login Event", prose_translation=True)
-        assert [c.entity_id for c in waking] == ["event:waking_moon"]
-
-        nexus = reader.query("New Tacet Discord Nest: Simulacrum Nexus Tacet Discord Nest", prose_translation=True)
-        assert [c.entity_id for c in nexus] == ["area:simulacrum_nexus"]
-
-        # Head word "Phantom" is locked, so uncovered_spans holds only "Smolder" /
-        # "Skywatch Lancer"; counting on matched_source_spans preserves both.
-        phantom_line = "Phantom Echoes: Phantom - Skywatch Lancer, Phantom - Smolder"
-        phantoms = reader.query(phantom_line, locked_surfaces=("Phantom",), prose_translation=True)
-        assert {c.entity_id for c in phantoms} == {"echo:skywatch", "echo:smolder"}
-
-        zh_hits = reader.query("5星共鸣者「心」(导电 | 音感仪)", prose_translation=True)
-        assert [c.entity_id for c in zh_hits] == ["weapon:training_rectifier"]
-
-    # Render-time prompt gate also enforces the same matched_source_spans count.
-
-
 def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
 
     kb_path, rev = _create_kb(
@@ -2067,9 +2033,7 @@ def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
         }
         for query_text, expected_ids in expected.items():
             lookup_hits = reader.query_with_evidence(query_text)
-            prose_path_hits = reader.query(query_text, prose_translation=True)
             assert {h.entity_id for h in lookup_hits} == expected_ids, query_text
-            assert {c.entity_id for c in prose_path_hits} == expected_ids, query_text
 
 
 def test_tower_of_adversity_acronym_never_names_the_map_area(tmp_path: Path):
@@ -2098,13 +2062,12 @@ def test_tower_of_adversity_acronym_never_names_the_map_area(tmp_path: Path):
     )
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert reader.query_with_evidence("ToA") == ()
-        assert reader.query("ToA", prose_translation=True) == ()
         # The Chinese gameplay names still resolve for the zh->en direction.
         assert {h.entity_id for h in reader.query_with_evidence("逆境深塔")} == {"area:1301"}
         assert {h.entity_id for h in reader.query_with_evidence("深塔")} == {"area:1301"}
 
 
-def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
+def test_standalone_query_returns_gloss_only_candidates(tmp_path: Path):
     kb_path, rev = _create_kb(
         tmp_path,
         "prose_gloss_kb.db",
@@ -2126,9 +2089,6 @@ def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
         # Standalone /v1/knowledge/query lookup still returns gloss hits.
         assert [h.entity_id for h in reader.query_with_evidence(en_prose)] == ["lore:blazing_valor"]
         assert [h.entity_id for h in reader.query_with_evidence(zh_prose)] == ["skill:tianluo_fox"]
-        # Prose translation path drops gloss-only hits in both directions.
-        assert reader.query(en_prose, prose_translation=True) == ()
-        assert reader.query(zh_prose, prose_translation=True) == ()
 
 
 def test_cjk_leading_stem_indexes_only_allowed_categories(tmp_path: Path):
@@ -2273,9 +2233,9 @@ def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
     verify_knowledge_database(kb_path, terms_db_path=terms_db)
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        hit_ids = {c.entity_id for c in reader.query("[朝月赠礼]七日签到活动", prose_translation=True)}
+        hit_ids = {c.entity_id for c in reader.query("[朝月赠礼]七日签到活动")}
         assert "term:852014" in hit_ids
-        assert reader.query("他从此不见踪影。", prose_translation=True) == ()
+        assert reader.query("他从此不见踪影。") == ()
 
 
 def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
@@ -2407,7 +2367,9 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
 
             s1 = drifted_runtime.status(service)
             s2 = drifted_runtime.status(service)
-            hits = drifted_runtime.query_candidates_with_revision(service, "欢迎椿").candidates
+            scanner, revision = drifted_runtime.translation_scanner(service, use_knowledge=True)
+            assert revision
+            hits = scanner.scan("欢迎椿", to_chinese=False)
         assert s1.available is True and s2.available is True
         assert hits  # Startup and queries remain unblocked on stale artifacts.
         stale_warnings = [
@@ -2643,19 +2605,10 @@ def test_fts_name_prefilter_matches_unfiltered_mixed_script_retrieval(
         assert reader._names_can_match("act") is False
         assert reader._names_can_match("无关旁") is False
 
-        filtered_results = {
-            prose: reader.query_with_diagnostics(text, prose_translation=prose)
-            for prose in (False, True)
-        }
+        filtered = reader.query_with_diagnostics(text)
         monkeypatch.setattr(reader, "_names_can_match", lambda _probe: True)
-        unfiltered_results = {
-            prose: reader.query_with_diagnostics(text, prose_translation=prose)
-            for prose in (False, True)
-        }
-
-    for prose in (False, True):
-        assert filtered_results[prose] == unfiltered_results[prose]
-        candidate_ids = {c.entity_id for c in filtered_results[prose][1].candidates}
+        assert filtered == reader.query_with_diagnostics(text)
+        candidate_ids = {c.entity_id for c in filtered[1].candidates}
         assert {"weapon:2", "weapon:3", "weapon:4", "item:5"} <= candidate_ids
         assert "weapon:1" not in candidate_ids
 
@@ -3351,18 +3304,10 @@ def test_combat_clone_does_not_compete_with_resonator_in_translation(tmp_path: P
 
     with closing(TermService(terms)) as service, closing(KnowledgeRuntime(kb)) as runtime:
         for surface in ("清风", "清風"):
-            text = f"鸣潮{surface}"
-            result = runtime.query_candidates_with_revision(service, text, source_to_chinese=False)
-            assert [c.entity_id for c in result.candidates if c.entity_type == "resonator"] == [
-                "resonator:1001"
-            ]
-            locked = runtime.query_candidates_with_revision(
-                service, text, locked_surfaces=(surface,), source_to_chinese=False
-            )
-            assert any(
-                fact.anchored and fact.entity_id == "resonator:1001" and fact.hint == "pronoun: she/her"
-                for fact in locked.structured_facts
-            )
+            scanner, revision = runtime.translation_scanner(service, use_knowledge=True)
+            assert revision
+            refs = scanner.scan(f"鸣潮{surface}", to_chinese=False)
+            assert [ref.entity_id for ref in refs if ref.category == "resonator"] == ["resonator:1001"]
 
 
 def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
@@ -3380,10 +3325,17 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
     assert stats.surface_prior_rows > 0
     assert stats.sense_rows > 0
     with closing(sqlite3.connect(kb_path)) as conn:
+        assert conn.execute(
+            "SELECT entity_id, pronoun FROM kb_dossiers "
+            "WHERE entity_id IN ('role:1001', 'resonator:1001') AND pronoun != ''"
+        ).fetchall() == [("resonator:1001", "she/her")]
         # Competing senses are preserved instead of collapsing to one.
         senses = conn.execute(
             "SELECT en_norm, field_role FROM kb_senses WHERE surface_zh = '风刃'"
         ).fetchall()
+        assert conn.execute(
+            "SELECT 1 FROM kb_phrases WHERE phrase_zh = '风卫队巡查官'"
+        ).fetchone()
     assert len({en for en, _ in senses}) >= 2 and len({role for _, role in senses}) >= 2
     assert stats.phrase_rows >= 1
 
@@ -3420,12 +3372,6 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
         assert reader.is_negative_shield("石川由依", script="zh-Hant") == "hard"
         # A traditional-only spelling is not served under the simplified script.
         assert reader.query_surface_prior("清風", script="Hans") == ()
-        # Official compound phrase verified by the corpus.
-        phrases = reader.query_phrases("风卫队巡查官守护此处。")
-        assert any(phrase.phrase_zh == "风卫队巡查官" for phrase in phrases)
-        rows = reader.query_entity_pronouns(["role:1001", "resonator:1001", "resonator:1001"])
-        assert [(r["entity_id"], r["pronoun"]) for r in rows] == [("resonator:1001", "she/her")]
-        assert reader.query_entity_pronouns(["role:1001"]) == ()
         # Native zh-Hant alias hit on the existing resonator entity (清風 folds to
         # the ordinary word 清风, so like 清风 it requires domain context).
         assert reader.query("清風") == ()
@@ -3455,8 +3401,6 @@ def test_legacy_v5_artifact_without_structured_tables_still_serves(tmp_path: Pat
         assert reader.has_structured_tables is False
         assert reader.query_surface_prior("清風") == ()
         assert reader.is_negative_shield("聲優甲") == "none"
-        assert reader.query_phrases("风卫队巡查官") == ()
-        assert reader.query_entity_pronouns(["resonator:1001"]) == ()
 
     # The metadata still claims the current builder, so verification must
     # report the missing tables instead of silently accepting the artifact.
@@ -3537,8 +3481,6 @@ def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: 
         assert reader.has_structured_tables is True
         assert reader.query_surface_prior("任何") == ()
         assert reader.is_negative_shield("任何") == "none"
-        assert reader.query_phrases("任何文本") == ()
-        assert reader.query_entity_pronouns(["resonator:1603"]) == ()
 
 
 def test_combat_properties_and_player_expressions_use_exact_indexes(tmp_path: Path):
@@ -3584,46 +3526,6 @@ def test_combat_properties_and_player_expressions_use_exact_indexes(tmp_path: Pa
                 f"SELECT count(*) FROM {table} JOIN kb_entities USING(entity_id) "
                 "WHERE entity_type IN ('property', 'community_expression') OR surface = 'ER'"
             ).fetchone() == (0,)
-
-
-def test_prompt_reader_skips_fts_for_exact_names_and_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    path, rev = _create_kb(
-        tmp_path, "exact.db",
-        [
-            _ent("term:1", "term", "今州", "Jinzhou"),
-            _ent("weapon:2", "weapon", "北境之锋", "Northern Edge"),
-        ],
-        aliases=[AliasSpec("weapon:2", "Icebound", "en", "nickname")],
-    )
-
-    def unexpected_fts(*args, **kwargs):
-        pytest.fail("Prompt retrieval must skip FTS probe extraction and search")
-
-    monkeypatch.setattr("wuwaterm.knowledge_db.extract_fts_probes", unexpected_fts)
-    monkeypatch.setattr(KnowledgeBaseReader, "_query_fts_batched", unexpected_fts)
-    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
-        hits = reader.query("Icebound in Jinzhou", prompt_injection=True)
-        assert {(c.source_surface, c.evidence_tier) for c in hits} == {
-            ("Jinzhou", "exact_surface"), ("Icebound", "exact_alias"),
-        }
-
-
-def test_prompt_reader_reserves_budget_for_exact_hits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from wuwaterm.knowledge_db import _CHANNEL_WEIGHTS
-
-    # Force the partial above the exact hit independently of BM25 changes.
-    monkeypatch.setitem(_CHANNEL_WEIGHTS, "fts5_trigram", 5.0)
-    path, rev = _create_kb(tmp_path, "slots.db", [
-        _ent("term:1", "term", "深海侍祭之令", "Order of the Deep Acolyte"),
-        _ent("term:2", "term", "今州", "Jinzhou"),
-    ])
-    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
-        text = "Order of the Deep in 今州"
-        assert reader.query_with_evidence(text, max_candidates=1)[0].entity_id == "term:1"
-        assert reader.query(text, prose_translation=True, max_candidates=1)[0].evidence_tier == "partial_surface"
-        assert not reader.query("Order of the Deep", prose_translation=True, prompt_injection=True)
-        hits = reader.query(text, prose_translation=True, prompt_injection=True, max_candidates=1)
-        assert [c.entity_id for c in hits] == ["term:2"]
 
 
 def test_atomic_facts_exact_names(synthetic_kb):
@@ -3681,7 +3583,6 @@ def test_pre_atomic_database_still_reads_without_facts(synthetic_kb):
         conn.execute("DROP TABLE kb_atomic_anchors")
         conn.execute("DROP TABLE kb_atomic_facts")
     with KnowledgeBaseReader(db, expected_terms_db_revision=revision) as reader:
-        assert reader.query_atomic_facts(("Yangyang",)) == ()
         assert reader.entity_count() > 0
     with pytest.raises(VerificationError, match="missing atomic fact tables"):
         verify_knowledge_database(db, expected_terms_db_revision=revision)

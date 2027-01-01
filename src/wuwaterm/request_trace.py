@@ -129,8 +129,6 @@ UNKNOWN_VALUE: Final = "-"
 
 _STRATEGY_COUNTER_FIELDS: Final[tuple[str, ...]] = (
     "paragraph_regroup_applied",
-    "placeholder_repair_attempts",
-    "placeholder_repair_succeeded",
     "post_verify_repair_attempts",
     "post_verify_repair_succeeded",
     "html_fallback_attempts",
@@ -193,8 +191,6 @@ class RequestTrace:
         "_provider_profile",
         "_cancelled",
         "_paragraph_regroup_applied",
-        "_placeholder_repair_attempts",
-        "_placeholder_repair_succeeded",
         "_post_verify_repair_attempts",
         "_post_verify_repair_succeeded",
         "_html_fallback_attempts",
@@ -226,8 +222,6 @@ class RequestTrace:
         self._provider_profile = UNKNOWN_VALUE
         self._cancelled = False
         self._paragraph_regroup_applied = 0
-        self._placeholder_repair_attempts = 0
-        self._placeholder_repair_succeeded = 0
         self._post_verify_repair_attempts = 0
         self._post_verify_repair_succeeded = 0
         self._html_fallback_attempts = 0
@@ -313,14 +307,6 @@ class RequestTrace:
     @property
     def post_verify_repair_succeeded(self) -> int:
         return self._post_verify_repair_succeeded
-
-    @property
-    def placeholder_repair_attempts(self) -> int:
-        return self._placeholder_repair_attempts
-
-    @property
-    def placeholder_repair_succeeded(self) -> int:
-        return self._placeholder_repair_succeeded
 
     @property
     def html_fallback_attempts(self) -> int:
@@ -590,13 +576,6 @@ def note_paragraph_regroup() -> None:
         trace._paragraph_regroup_applied += 1
 
 
-def note_placeholder_repair(*, succeeded: bool) -> None:
-    """Record one placeholder-repair attempt and whether the answer restored."""
-    if (trace := _active.get()) is not None:
-        trace._placeholder_repair_attempts += 1
-        trace._placeholder_repair_succeeded += int(succeeded)
-
-
 def note_post_verify_repair(*, succeeded: bool) -> None:
     """Record one deterministic post-verify corrective call and whether it was kept."""
     if (trace := _active.get()) is not None:
@@ -652,7 +631,6 @@ def strategy_fields(trace: RequestTrace | None) -> str:
         f"configured_thinking={UNKNOWN_VALUE if t is None else t.configured_thinking} "
         f"initial_thinking={UNKNOWN_VALUE if t is None else t.initial_thinking_mode} "
         f"paragraph_regroup={0 if t is None else t.paragraph_regroup_applied} "
-        f"placeholder_repair={0 if t is None else t.placeholder_repair_succeeded}/{0 if t is None else t.placeholder_repair_attempts} "
         f"post_verify_repair={0 if t is None else t.post_verify_repair_succeeded}/{0 if t is None else t.post_verify_repair_attempts} "
         f"html_fallback={0 if t is None else t.html_fallback_attempts} "
         f"budget_exhausted={0 if t is None else t.budget_exhausted} "
@@ -836,7 +814,6 @@ class RuntimeMetrics:
                     "configured_thinking": dict(sorted(self._thinking_counts["configured_thinking"].items())),
                     "initial_thinking": dict(sorted(self._thinking_counts["initial_thinking"].items())),
                     "paragraph_regroup_applied": c["paragraph_regroup_applied"],
-                    "placeholder_repair": _ratio_block(c["placeholder_repair_attempts"], c["placeholder_repair_succeeded"]),
                     "post_verify_repair": _ratio_block(c["post_verify_repair_attempts"], c["post_verify_repair_succeeded"]),
                     "html_fallback_attempts": c["html_fallback_attempts"],
                     "budget_exhausted_count": c["budget_exhausted"],

@@ -476,7 +476,6 @@ def test_short_knowledge_query_recall(tmp_path: Path) -> None:
     )
 
     with KnowledgeBaseReader(gate.kb_db, expected_terms_db_revision=gate.terms_rev) as reader:
-        # Short queries keep identical results under both prose_translation=False and True.
         # Note: Rejuv->sonata_fetter:14 is curated_aliases.json:2598-2605 community_abbrev_ctx
         # (requires_domain_context=True), so bare 'Rejuv' hits weapon_reson:21040023 only.
         for short_query, expected_ids in (
@@ -485,21 +484,16 @@ def test_short_knowledge_query_recall(tmp_path: Path) -> None:
             ("Tacet", {"term:850003"}),
             ("深塔", {"area:1301"}),
         ):
-            base_ids = {c.entity_id for c in reader.query(short_query, prose_translation=False)}
-            prose_ids = {c.entity_id for c in reader.query(short_query, prose_translation=True)}
+            base_ids = {c.entity_id for c in reader.query(short_query)}
             assert base_ids == expected_ids, (
                 f"[knowledge-admission] short query {short_query!r} baseline changed: "
                 f"expected {expected_ids}, got {base_ids}"
-            )
-            assert prose_ids == base_ids, (
-                f"[knowledge-admission] short query {short_query!r} diverged under prose_translation=True: "
-                f"expected {base_ids}, got {prose_ids}"
             )
 
         # Confirm curated_aliases.json:2598-2605: 'Rejuv' admits sonata_fetter:14 when non-homograph domain context is supplied.
         ctx_ids = {
             c.entity_id
-            for c in reader.query("Rejuv", locked_surfaces=("Shorekeeper",), prose_translation=True)
+            for c in reader.query("Rejuv", locked_surfaces=("Shorekeeper",))
         }
         assert "sonata_fetter:14" in ctx_ids, (
             f"[knowledge-admission] domain-context query ('Rejuv' + locked 'Shorekeeper') lost sonata_fetter:14; got {ctx_ids}"

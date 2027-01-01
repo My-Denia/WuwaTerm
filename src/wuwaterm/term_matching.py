@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import unicodedata
+from bisect import bisect_right
 from collections import OrderedDict, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -856,7 +857,18 @@ class UnifiedLexiconScanner:
             ])
 
     def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
-        raw = _apostrophes(text)
+        return self.scan_groups((text,), to_chinese=to_chinese)[0]
+
+    def scan_groups(
+        self, groups: Sequence[str], *, to_chinese: bool,
+    ) -> tuple[tuple[GlossaryReference, ...], ...]:
+        """Scan once, keeping the first eligible occurrence per spelling in each group."""
+        # Lexicon entries cannot contain newlines. The separator prevents
+        # matches across units and preserves word boundaries at both edges.
+        raw = _apostrophes("\n".join(groups))
+        starts = [0]
+        for group in groups[:-1]:
+            starts.append(starts[-1] + len(group) + 1)
         nfkc = unicodedata.normalize("NFKC", raw)
         normalized = nfkc.casefold() if to_chinese else fold_hant(nfkc)
         # NFKC can compose and expand within the same string. Only after
@@ -865,10 +877,12 @@ class UnifiedLexiconScanner:
         spans = None
         if nfkc != raw or len(normalized) != len(nfkc):
             spans = _source_spans(raw, nfkc, casefold=to_chinese)
-        seen: set[int] = set()
-        result: list[GlossaryReference] = []
+        seen: set[tuple[int, int]] = set()
+        result: list[list[GlossaryReference]] = [[] for _ in groups]
         for start, end, idx in self._scanners[to_chinese].scan_and_select(normalized):
-            if idx in seen:
+            offset = start if spans is None else spans[start][0]
+            group_index = bisect_right(starts, offset) - 1
+            if (group_index, idx) in seen:
                 continue
             if to_chinese:
                 neighbors = normalized[max(0, start - 1):start] + normalized[end:end + 1]
@@ -885,12 +899,12 @@ class UnifiedLexiconScanner:
                 and (not to_chinese or s.category != "official_phrase" or source[0].isupper())
             ]
             if choices:
-                seen.add(idx)
+                seen.add((group_index, idx))
                 display = choices[0].source if to_chinese else source
                 for sense in choices[:3]:
                     canonical = sense.canonical or display
                     zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
-                    result.append(GlossaryReference(
+                    result[group_index].append(GlossaryReference(
                         display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier,
                     ))
-        return tuple(result)
+        return tuple(tuple(refs) for refs in result)

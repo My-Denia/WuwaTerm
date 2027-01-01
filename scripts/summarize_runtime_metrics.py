@@ -195,8 +195,6 @@ def summarize_lines(
     paragraph_regroup_applied = 0
     post_verify_repair_attempts = 0
     post_verify_repair_succeeded = 0
-    placeholder_repair_attempts = 0
-    placeholder_repair_succeeded = 0
     html_fallback_attempts = 0
     budget_exhausted_count = 0
 
@@ -321,9 +319,6 @@ def summarize_lines(
             pv_ok, pv_att = _parse_ratio(fields.get("post_verify_repair"))
             post_verify_repair_succeeded += pv_ok
             post_verify_repair_attempts += pv_att
-            ph_ok, ph_att = _parse_ratio(fields.get("placeholder_repair"))
-            placeholder_repair_succeeded += ph_ok
-            placeholder_repair_attempts += ph_att
             html_fallback_attempts += _parse_int(fields.get("html_fallback")) or 0
             budget_exhausted_count += _parse_int(fields.get("budget_exhausted")) or 0
 
@@ -474,13 +469,6 @@ def summarize_lines(
                     post_verify_repair_succeeded, post_verify_repair_attempts
                 ),
             },
-            "placeholder_repair": {
-                "attempts": placeholder_repair_attempts,
-                "succeeded": placeholder_repair_succeeded,
-                "rescue_rate": _rate(
-                    placeholder_repair_succeeded, placeholder_repair_attempts
-                ),
-            },
             "html_fallback_attempts": html_fallback_attempts,
             "budget_exhausted_count": budget_exhausted_count,
         },
@@ -550,7 +538,6 @@ def format_markdown(summary: dict[str, Any]) -> str:
         f"| initial_thinking | {json.dumps(strat['initial_thinking'], sort_keys=True) if strat['initial_thinking'] else '-'} |",
         f"| paragraph_regroup_applied | {strat['paragraph_regroup_applied']} |",
         f"| post_verify_repair | {strat['post_verify_repair']['succeeded']}/{strat['post_verify_repair']['attempts']} ({_fmt_pct(strat['post_verify_repair']['rescue_rate'])}) |",
-        f"| placeholder_repair | {strat['placeholder_repair']['succeeded']}/{strat['placeholder_repair']['attempts']} ({_fmt_pct(strat['placeholder_repair']['rescue_rate'])}) |",
         f"| html_fallback_attempts | {strat['html_fallback_attempts']} |",
         f"| budget_exhausted_count | {strat['budget_exhausted_count']} |",
     ]

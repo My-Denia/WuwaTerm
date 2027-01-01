@@ -80,6 +80,14 @@ def test_unified_glossary_and_batch_receipts(tmp_path, monkeypatch):
     assert second.knowledge_revision == plan.knowledge_revision and second.knowledge_revision
     assert first.items + second.items == batch.spec.rendered_prompt_references.items
     assert any(i.entity_id == "doc:3" and i.source == "Records" for i in second.items)
+    # An expansion and a composition before repeated terms must not move
+    # receipts between groups. A split phrase must not enter the prompt.
+    repeated = ("ﬁ Records Game", "", "Mode Cafe\u0301 Records", "records2")
+    prepared = translator.prepare_batch_request(repeated, "\n\n".join(repeated), to_chinese=True)
+    assert [[item.source for item in group.items] for group in prepared.group_prompt_references] == [
+        ["Records"], [], ["Records"], [],
+    ]
+    assert [item.source for item in prepared.spec.rendered_prompt_references.items] == ["Records"]
     off = translator._prepare_unit(groups[1], to_chinese=True, retrieval_mode="off")
     assert off.knowledge_revision is None and all(r.entity_id is None for r in off.locked.references)
     assert [r.en for r in off.locked.references] == ["Truthseeker's Pass", "Main Quests", "Square"]

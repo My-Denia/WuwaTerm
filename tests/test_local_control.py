@@ -1947,7 +1947,10 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
             layout.knowledge_db_path(new_rev),
             expected_terms_db_revision=compute_terms_db_revision(layout.terms_db_path(new_rev)),
         ) as reader:
-            rows = reader.query_entity_pronouns(["resonator:1001"])
+            rows = reader._conn.execute(
+                "SELECT entity_id, pronoun FROM kb_dossiers "
+                "WHERE entity_id = 'resonator:1001' AND pronoun != ''"
+            )
             assert [(r["entity_id"], r["pronoun"]) for r in rows] == [("resonator:1001", "she/her")]
             assert reader.is_negative_shield("声优甲") == "hard"
 

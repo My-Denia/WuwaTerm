@@ -107,7 +107,6 @@ class EntityTypePolicy:
     index_cjk_stem: bool = False
     blocks_stem: bool = True
     context_gate: Literal["none", "domain", "combat"] = "none"
-    prose_translation_eligible: bool = True
     late_supplement: bool = False
     profile_eligible: bool = True
     surface_kind: Literal["name", "phrase", "description"] = "name"
@@ -148,12 +147,12 @@ ENTITY_TYPE_POLICIES = {
         index_mode="exact", blocks_stem=False, context_gate="domain",
     ),
     "official_phrase": EntityTypePolicy(surface_kind="phrase", context_gate="domain"),
-    "echo_skill": EntityTypePolicy(surface_kind="description", echo_boss_bonus=0.0035, prose_translation_eligible=False),
-    "cv": EntityTypePolicy(index_mode="shield", prose_translation_eligible=False),
+    "echo_skill": EntityTypePolicy(surface_kind="description", echo_boss_bonus=0.0035),
+    "cv": EntityTypePolicy(index_mode="shield"),
     "combat_actor": replace(
-        _RESONATOR, prose_translation_eligible=False, profile_eligible=False,
+        _RESONATOR, profile_eligible=False,
     ),
-    "plot_quest": EntityTypePolicy(index_mode="archive", prose_translation_eligible=False),
+    "plot_quest": EntityTypePolicy(index_mode="archive"),
 }
 
 
@@ -281,33 +280,6 @@ class DomainKnowledgeCandidate:
         for start, end in self.matched_source_spans:
             if start < 0 or end <= start:
                 raise ValueError(f"invalid matched_source_span: {(start, end)!r}")
-
-
-@dataclass(frozen=True)
-class StructuredEntityFact:
-    """One bounded, read-only KB v6 hint tied to one entity in the request.
-
-    ``hint`` is already projected into the request's target language by
-    ``knowledge_runtime``. ``anchored`` marks a fact for an entity the
-    request already names through a lock or dictionary reference: it renders as
-    background only, never as a second ``source=target`` line. The structure is deliberately independent of
-    ``DomainKnowledgeCandidate`` so the candidate field contract stays fixed.
-    """
-
-    entity_id: str
-    surface: str
-    hint: str
-    zh: str = ""
-    en: str = ""
-    entity_type: str = "term"
-    field_role: str = "other"
-    anchored: bool = False
-    render_kind: Literal["entity_hint", "standalone_fact"] = "entity_hint"
-    subject_offsets: tuple[int, ...] = ()
-
-    def __post_init__(self) -> None:
-        if not self.entity_id or not self.surface or not self.hint:
-            raise ValueError("entity_id, surface and hint must be non-empty")
 
 
 @dataclass(frozen=True)
@@ -580,18 +552,6 @@ def outermost_spans(spans: Iterable[tuple[int, int]]) -> set[tuple[int, int]]:
             outer.add((start, end))
             right = end
     return outer
-
-
-@dataclass(frozen=True)
-class AtomicFact:
-    fact_id: str
-    priority: int
-    hint: str
-    category: str
-    zh: str
-    en: str
-    anchors: tuple[tuple[str, ...], ...]
-    keywords: tuple[str, ...]
 
 
 def select_query_hits(
