@@ -55,10 +55,8 @@ section records the invariants the schema alone cannot enforce.
   `lock_eligible`) keep their names, ordering, and values.
 - Top-level `abstained: bool` (default `false`) and
   `decision_reason: "matched" | "no_candidates" | "below_evidence_threshold" | "homograph_suppressed"`
-  (default `"matched"`) report the outcome of the unified cross-query
-  evidence admission & abstention gate (`evaluate_knowledge_admission` in
-  `src/wuwaterm/domain_knowledge.py`, shared by both `/v1/knowledge/query` and
-  translation prompt preparation).
+  (default `"matched"`) report the outcome of `select_query_hits` in
+  `src/wuwaterm/domain_knowledge.py`.
   - When no raw candidates survive category filtering, the gate returns
     `hits: []`, `abstained: true`, `decision_reason: "no_candidates"`.
   - When every raw candidate is suppressed by the homograph / ordinary-word
@@ -70,9 +68,6 @@ section records the invariants the schema alone cannot enforce.
     `decision_reason: "below_evidence_threshold"`.
   - When one or more candidates pass, `abstained` is `false` and
     `decision_reason` is `"matched"`.
-  - Translation prompt preparation shares the same gate: an abstained query
-    injects zero companion KB candidates, keeping prompt bytes identical to
-    no-KB translation.
 - Top-level `source_provenance` reports `source_profile`, `source_commit`,
   `source_game_version`, `source_resource_version`, `source_changelist`, and
   `terms_db_revision` read directly from `kb_metadata`.
@@ -122,9 +117,10 @@ section records the invariants the schema alone cannot enforce.
   per-direction relation index and stops after `LIMIT` rows without scanning
   large per-entity partitions; SQL statement count stays constant (`<= 2`) and
   SQLite VM steps stay O(1) as per-entity evidence grows.
-- `DomainKnowledgeCandidate` is unchanged. Translation prompt retrieval
-  (`KnowledgeRuntime.query_candidates_with_revision`) continues calling `reader.query()` and
-  never reads `kb_contexts` or `kb_relations`; prompt bytes are unchanged.
+- Translation uses `KnowledgeRuntime.translation_scanner` with a revision-bound
+  lexicon. It skips query ranking, contexts and relations. A batch scans its
+  groups together and attributes each rendered reference to the groups where
+  it matched, including repeated mentions across groups.
 - Unused placeholder definitions (`KnowledgeQuery`, `KnowledgeHit`,
   `KnowledgeQueryOutcome`, `KnowledgeRetriever`) are removed from
   `src/wuwaterm/application.py`.
@@ -175,11 +171,6 @@ When `include_prompt_references` is `true`, the response includes:
   - `attempt_kind` is `"initial" | "timeout_fallback" | "paragraph_repair"`.
     Since 2026-12-23 Core no longer sends a timeout fallback request, so
     `"timeout_fallback"` stays in the enum without being produced.
-    A bounded lock-placeholder repair retry (after `LockedSentence.restore`
-    rejects a missing or duplicated `__WUWA_TERM_...__` token, judged by the
-    same fail-closed restore) reports `"paragraph_repair"` on the frozen `/v1`
-    wire contract while internal `request_trace` / `RuntimeMetrics` keep their
-    own `placeholder_repair` counter.
   - `outcome` is `"response_received"` (the transport returned content; this
     does **not** claim post-validation passed or that the output was adopted) or
     `"failed"` (transport raised an exception, timed out, or was cancelled,

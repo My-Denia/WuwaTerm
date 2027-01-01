@@ -34,7 +34,6 @@ from .domain_knowledge import (
     EvidenceTier,
     KnowledgeDecisionReason,
     RetrievalChannel,
-    AtomicFact,
     TRUST_TIERS,
     TrustTier,
     entity_policy,
@@ -49,7 +48,6 @@ from .domain_knowledge import (
     is_short_typed_query,
     is_single_cjk_char,
 )
-from .english_plural import plural_forms
 from .term_matching import GlossarySense
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .knowledge_probes import (
@@ -552,17 +550,6 @@ class SurfacePrior:
 
 
 @dataclass(frozen=True)
-class KnowledgePhrase:
-    """One verified compound CJK/English phrase pair."""
-
-    phrase_zh: str
-    phrase_en: str
-    support: int
-    dice: float
-    pmi: float
-
-
-@dataclass(frozen=True)
 class KnowledgeDossierRelation:
     """One typed L3 edge stored on a dossier card."""
 
@@ -816,7 +803,6 @@ _SQL_IN_CHUNK = 200
 _SUPPLEMENT_TYPES = tuple(k for k, v in ENTITY_TYPE_POLICIES.items() if v.late_supplement)
 
 _EVIDENCE_UNION_CHUNK = 50
-_EN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 
 # Deterministic lightweight context-disambiguation cues & moderate score nudges.
 # All adjustments are additive ranking signals and never hard-filter candidates.
@@ -1090,16 +1076,6 @@ class KnowledgeBaseReader:
         self._has_structured_tables = False
         self._name_starts: tuple[str, ...] | None = None
         self._name_trigrams: frozenset[str] | None = None
-        self._phrase_index: (
-            tuple[
-                tuple[KnowledgePhrase, ...],
-                tuple[str, ...],
-                dict[str, tuple[int, ...]],
-                dict[str, tuple[int, ...]],
-                dict[str, int],
-            ]
-            | None
-        ) = None
         try:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
@@ -1182,7 +1158,6 @@ class KnowledgeBaseReader:
         self._entity_graph = None
         self._sonata_piece_by_entity = None
         self._entity_elements = None
-        self._phrase_index = None
         self._name_starts = None
         self._name_trigrams = None
         handles = self._live_handles_locked()
@@ -1260,7 +1235,6 @@ class KnowledgeBaseReader:
                     f"{KB_PARALLEL_CORPUS_METADATA_KEY}={corpus_marker!r} disagrees "
                     "with the knowledge database table set"
                 )
-        self.has_atomic_facts = EXPECTED_KB_ATOMIC_TABLES <= existing_tables
         present_structured = EXPECTED_KB_STRUCTURED_TABLES & existing_tables
         if present_structured and present_structured != EXPECTED_KB_STRUCTURED_TABLES:
             raise KnowledgeBaseError(
@@ -1292,6 +1266,9 @@ class KnowledgeBaseReader:
             "SELECT entity_id, entity_type, zh, en, trust_tier FROM kb_entities "
             "WHERE entity_type NOT IN ('echo_skill', 'cv', 'plot_quest', 'combat_actor')"
         ):
+            # v6 also stores label-only combat actors as derived resonators.
+            if not entity_policy(kind, tier).profile_eligible:
+                continue
             if kind == "lore_tip" and eid not in linked:
                 continue
             entities[eid] = kind, zh, en
@@ -1464,27 +1441,6 @@ class KnowledgeBaseReader:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
 
-    def query_atomic_facts(self, surfaces: Collection[str]) -> tuple[AtomicFact, ...]:
-        """Fetch potential facts once. Only prompt admission can confirm anchors."""
-        if not self.has_atomic_facts:
-            return ()
-        facts: dict[str, AtomicFact] = {}
-        for chunk in _iter_chunks(sorted({s.casefold() for s in surfaces}), _SQL_IN_CHUNK):
-            marks = ",".join("?" for _ in chunk)
-            for row in self._conn.execute(
-                "SELECT * FROM kb_atomic_facts WHERE fact_id IN "
-                f"(SELECT fact_id FROM kb_atomic_anchors WHERE anchor_key IN ({marks}))",
-                chunk,
-            ):
-                fid = row["fact_id"]
-                facts[fid] = AtomicFact(
-                    fid, row["priority"], row["fact_text"], row["category"],
-                    row["subject_zh"], row["subject_en"],
-                    tuple(tuple(group) for group in json.loads(row["anchor_keys"])),
-                    tuple(json.loads(row["context_keywords"])),
-                )
-        return tuple(facts.values())
-
     def query_surface_prior(
         self, surface: str, *, script: str | None = None
     ) -> tuple[SurfacePrior, ...]:
@@ -1549,206 +1505,6 @@ class KnowledgeBaseReader:
         surfaces are never shielded.
         """
         return decide_surface_shield(self.query_surface_prior(surface, script=script))
-
-    def _load_phrase_index(
-        self,
-    ) -> tuple[
-        tuple[KnowledgePhrase, ...],
-        tuple[str, ...],
-        dict[str, tuple[int, ...]],
-        dict[str, tuple[int, ...]],
-        dict[str, int],
-    ]:
-        cached = self._phrase_index
-        if cached is not None:
-            return cached
-        best_by_key: dict[tuple[str, str], KnowledgePhrase] = {}
-        for row in self._conn.execute(
-            "SELECT phrase_zh, phrase_en, support, dice, pmi FROM kb_phrases "
-            "ORDER BY phrase_zh, phrase_en"
-        ):
-            phrase = KnowledgePhrase(
-                phrase_zh=str(row["phrase_zh"]),
-                phrase_en=str(row["phrase_en"]),
-                support=int(row["support"]),
-                dice=float(row["dice"]),
-                pmi=float(row["pmi"]),
-            )
-            en_tokens = tuple(_tok.casefold() for _tok in _EN_TOKEN_RE.findall(phrase.phrase_en))
-            en_key = " ".join(en_tokens) or phrase.phrase_en.casefold()
-            dedup_key = (phrase.phrase_zh, en_key)
-            prev = best_by_key.get(dedup_key)
-            if prev is None or (
-                -phrase.dice,
-                -phrase.support,
-                -phrase.pmi,
-                phrase.phrase_en == phrase.phrase_en.casefold(),
-                phrase.phrase_en,
-            ) < (
-                -prev.dice,
-                -prev.support,
-                -prev.pmi,
-                prev.phrase_en == prev.phrase_en.casefold(),
-                prev.phrase_en,
-            ):
-                best_by_key[dedup_key] = phrase
-        rows = tuple(best_by_key.values())
-        folded_zh_rows = tuple(fold_hant(phrase.phrase_zh) for phrase in rows)
-        zh_buckets: dict[str, list[int]] = {}
-        en_index: dict[str, list[int]] = {}
-        en_widths: dict[str, int] = {}
-        for idx, phrase in enumerate(rows):
-            folded_zh = folded_zh_rows[idx]
-            if len(folded_zh) >= 2:
-                zh_buckets.setdefault(folded_zh[:2], []).append(idx)
-            en_tokens = tuple(_tok.casefold() for _tok in _EN_TOKEN_RE.findall(phrase.phrase_en))
-            en_norm = " ".join(en_tokens)
-            if en_norm:
-                en_index.setdefault(en_norm, []).append(idx)
-                first = en_tokens[0]
-                en_widths[first] = max(en_widths.get(first, 0), len(en_tokens))
-        index = (
-            rows,
-            folded_zh_rows,
-            {key: tuple(value) for key, value in zh_buckets.items()},
-            {key: tuple(value) for key, value in en_index.items()},
-            en_widths,
-        )
-        self._phrase_index = index
-        return index
-
-    def query_phrases(
-        self, text: str, *, folded_text: str | None = None, to_chinese: bool = False
-    ) -> tuple[KnowledgePhrase, ...]:
-        """Return verified official compound phrases that occur in ``text``.
-
-        Folds Traditional Chinese characters 1-to-1 to Simplified via the
-        shared ``name_boundary`` table so Traditional input finds simplified
-        ``kb_phrases`` rows without shifting offsets, then orders hits longest
-        first so a maximal compound wins over its fragments.
-        """
-        if not self._has_structured_tables or not text:
-            return ()
-        rows, folded_zh_rows, zh_buckets, en_index, en_widths = self._load_phrase_index()
-        if not rows:
-            return ()
-        matched: set[int] = set()
-        folded = fold_hant(text) if folded_text is None else folded_text
-        for start in range(len(folded) - 1):
-            for idx in zh_buckets.get(folded[start : start + 2], ()):
-                if folded.startswith(folded_zh_rows[idx], start):
-                    matched.add(idx)
-        tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(text)]
-        if tokens:
-            for start, token in enumerate(tokens):
-                for width in range(1, min(en_widths.get(token, 0), len(tokens) - start) + 1):
-                    key = " ".join(tokens[start : start + width])
-                    matched.update(en_index.get(key, ()))
-                    # Probe only existing official stems. Avoid doubling the phrase index.
-                    if to_chinese and width > 1 and key.endswith("s"):
-                        for suffix in ("s", "es"):
-                            stem = key.removesuffix(suffix)
-                            if stem != key and stem in en_index and key in plural_forms(stem):
-                                matched.update(en_index[stem])
-            for token in tokens:
-                if "-" in token:
-                    for part in token.split("-"):
-                        if part:
-                            matched.update(en_index.get(part, ()))
-        hits = [rows[idx] for idx in matched]
-        hits.sort(
-            key=lambda row: (-len(row.phrase_zh), -row.support, row.phrase_zh, row.phrase_en)
-        )
-        return tuple(hits)
-
-    def query_entity_pronouns(self, entity_ids: Collection[str]) -> tuple[sqlite3.Row, ...]:
-        """Read only the projected character hints, in stable entity/card order."""
-        if not self._has_structured_tables:
-            return ()
-        rows: list[sqlite3.Row] = []
-        ordered = sorted({key for key in entity_ids if key})
-        for chunk in _iter_chunks(ordered, _SQL_IN_CHUNK):
-            placeholders = ",".join("?" for _ in chunk)
-            rows.extend(self._conn.execute(
-                "SELECT entity_id, entity_type, field_role, name_zh, name_en, pronoun "
-                f"FROM kb_dossiers WHERE entity_id IN ({placeholders}) "
-                "AND pronoun != '' ORDER BY entity_id, card_id",
-                chunk,
-            ))
-        return tuple(rows)
-
-    def resolve_entity_ids_for_surfaces(
-        self,
-        surfaces: Collection[str],
-        *,
-        limit: int = 16,
-        max_entities_per_surface: int = 4,
-    ) -> tuple[tuple[str, str], ...]:
-        """Map surfaces to entity ids through indexed name and alias columns.
-
-        Returns ``(surface, entity_id)`` pairs for at most ``limit`` distinct
-        surfaces, in input order and then entity-id order. Combat labels
-        are excluded before the per-surface cap, including alias matches.
-        This is the bounded bridge from a
-        locked or referenced official surface to the dossier keyed by entity
-        id. A surface may map to several entities; the caller decides whether
-        that ambiguity is usable evidence.
-        """
-        if limit <= 0 or max_entities_per_surface <= 0:
-            return ()
-        ordered = tuple(
-            dict.fromkeys(
-                surface for surface in surfaces if surface and surface.strip()
-            )
-        )[:limit]
-        norm_to_surfaces: dict[str, list[str]] = {}
-        for surface in ordered:
-            norm = normalize_text(surface)
-            if norm:
-                norm_to_surfaces.setdefault(norm, []).append(surface)
-        if not norm_to_surfaces:
-            return ()
-        found: dict[str, list[str]] = {surface: [] for surface in ordered}
-        for chunk in _iter_chunks(tuple(norm_to_surfaces), _SQL_IN_CHUNK):
-            chunk_set = set(chunk)
-            placeholders = ",".join("?" for _ in chunk)
-            entity_rows = self._conn.execute(
-                f"SELECT entity_id, entity_type, trust_tier, zh_norm, en_norm FROM kb_entities "
-                f"WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
-                f"ORDER BY entity_id",
-                [*chunk, *chunk],
-            ).fetchall()
-            alias_rows = self._conn.execute(
-                "SELECT entity_id, entity_type, e.trust_tier, alias_norm "
-                "FROM kb_aliases JOIN kb_entities AS e USING (entity_id) "
-                f"WHERE alias_norm IN ({placeholders}) "
-                f"ORDER BY entity_id, alias_surface",
-                chunk,
-            ).fetchall()
-            matched: list[tuple[str, str]] = []
-            for row in entity_rows:
-                if not entity_policy(row["entity_type"], row["trust_tier"]).profile_eligible:
-                    continue
-                entity_id = str(row["entity_id"])
-                for norm in (str(row["zh_norm"]), str(row["en_norm"])):
-                    if norm in chunk_set:
-                        matched.append((norm, entity_id))
-            for row in alias_rows:
-                if not entity_policy(row["entity_type"], row["trust_tier"]).profile_eligible:
-                    continue
-                norm = str(row["alias_norm"])
-                if norm in chunk_set:
-                    matched.append((norm, str(row["entity_id"])))
-            for norm, entity_id in matched:
-                for surface in norm_to_surfaces.get(norm, ()):
-                    bucket = found[surface]
-                    if entity_id not in bucket and len(bucket) < max_entities_per_surface:
-                        bucket.append(entity_id)
-        return tuple(
-            (surface, entity_id)
-            for surface in ordered
-            for entity_id in found[surface]
-        )
 
     def _query_exact_aliases(
         self, text: str,
@@ -2008,7 +1764,6 @@ class KnowledgeBaseReader:
         per_probe_limit: int,
         existing_tier0_entities: set[str],
         categories: frozenset[str] | None = None,
-        include_gloss: bool = True,
     ) -> tuple[
         set[str],
         list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]],
@@ -2026,20 +1781,12 @@ class KnowledgeBaseReader:
             tier0_queries, per_probe_limit=per_probe_limit, categories=categories
         )
         tier0_by_probe = dict(tier0_queries)
-        tier1_queries = (
-            [
-                (idx, f"context_gloss : {quote_fts5_phrase(p.lower() if p.isascii() else p)}")
-                for idx, (p, _) in enumerate(extracted)
-            ]
-            if include_gloss
-            else []
-        )
-        tier1_matches = (
-            self._execute_fts_tier_batch(
-                tier1_queries, per_probe_limit=per_probe_limit, categories=categories
-            )
-            if include_gloss
-            else {}
+        tier1_queries = [
+            (idx, f"context_gloss : {quote_fts5_phrase(p.lower() if p.isascii() else p)}")
+            for idx, (p, _) in enumerate(extracted)
+        ]
+        tier1_matches = self._execute_fts_tier_batch(
+            tier1_queries, per_probe_limit=per_probe_limit, categories=categories
         )
 
         # Phase 1 (bounded in SQL): each probe already contributed at most
@@ -2333,8 +2080,6 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-        prose_translation: bool = False,
-        prompt_injection: bool = False,
         source_to_chinese: bool | None = None,
     ) -> _RetrievalDetails:
         empty_details = _RetrievalDetails(
@@ -2358,21 +2103,17 @@ class KnowledgeBaseReader:
             ),
         ]
 
-        # Only standalone queries use partial and gloss evidence. Keep FTS
-        # contributions out of exact prompt hits before scores and spans merge.
-        fts_probe_spans_map: dict[str, tuple[tuple[int, int], ...]] = {}
-        if not prompt_injection:
-            fts_probes = extract_fts_probes(text)
-            fts_probe_spans_map = dict(fts_probes)
-            _, fts_hits = self._query_fts_batched(
-                text, fts_probes, per_probe_limit=max(max_candidates, 8) * 4,
-                existing_tier0_entities={hit.entity_id for hit in raw_hits},
-                categories=category_filter, include_gloss=not prose_translation,
-            )
-            raw_hits.extend(
-                _RawChannelHit(eid, surf, "fts5_trigram", rank, tier, spans, None, bm25, probes)
-                for rank, (eid, surf, tier, spans, bm25, probes) in enumerate(fts_hits, start=1)
-            )
+        fts_probes = extract_fts_probes(text)
+        fts_probe_spans_map = dict(fts_probes)
+        _, fts_hits = self._query_fts_batched(
+            text, fts_probes, per_probe_limit=max(max_candidates, 8) * 4,
+            existing_tier0_entities={hit.entity_id for hit in raw_hits},
+            categories=category_filter,
+        )
+        raw_hits.extend(
+            _RawChannelHit(eid, surf, "fts5_trigram", rank, tier, spans, None, bm25, probes)
+            for rank, (eid, surf, tier, spans, bm25, probes) in enumerate(fts_hits, start=1)
+        )
 
         # Stage 2: Entity-level evidence-tier truncation BEFORE any span/score merge.
         best_tier_by_entity: dict[str, int] = {}
@@ -2458,13 +2199,9 @@ class KnowledgeBaseReader:
             entity_id, surface = key
             if (row := entities.get(entity_id)) is None:
                 continue
-            if prose_translation and not entity_policy(row["entity_type"], row["trust_tier"]).profile_eligible:
-                continue
             entity_tier_raw = str(row["trust_tier"])
             tier_raw = acc.trust_tier if acc.trust_tier is not None else entity_tier_raw
             if tier_raw not in TRUST_TIERS:
-                continue
-            if prose_translation and not entity_policy(row["entity_type"], tier_raw).prose_translation_eligible:
                 continue
             zh_text, en_text = str(row["zh"]), str(row["en"])
             entity_type, context_gloss = str(row["entity_type"]), str(row["context_gloss"])
@@ -2624,17 +2361,6 @@ class KnowledgeBaseReader:
             ]
             entities.update(self._load_entities({c.entity_id for c in late}))
             ranked_candidates = (*ranked_candidates, *late)
-        if prompt_injection:
-            # Preserve every exact hit until locks, references and the full
-            # batch are available. Only the planner spends the prompt budget.
-            return _RetrievalDetails(
-                selected=tuple(
-                    c for c in ranked_candidates
-                    if category_filter is None or c.entity_type in category_filter
-                ), graph_outcome=graph_outcome,
-                entities=entities, best_tier_by_entity=best_tier_by_entity,
-                channel_contributions=channel_contributions, pre_boost_scores=pre_boost_scores,
-            )
         admission = select_query_hits(
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
@@ -2659,14 +2385,11 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-        prose_translation: bool = False,
-        prompt_injection: bool = False,
         source_to_chinese: bool | None = None,
     ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
         """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
 
-        Prompt injection returns unadmitted exact candidates for the planner.
-        Otherwise every returned item is an immutable ``DomainKnowledgeCandidate`` with
+        Every returned item is an immutable ``DomainKnowledgeCandidate`` with
         ``lock_eligible=False`` and has passed the query selection
         isolation, evidence-tier, and budget gate.
         """
@@ -2679,8 +2402,6 @@ class KnowledgeBaseReader:
             use_graph=use_graph,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
-            prose_translation=prose_translation,
-            prompt_injection=prompt_injection,
             source_to_chinese=source_to_chinese,
         )
         return details.selected, details.graph_outcome
@@ -2875,14 +2596,11 @@ class KnowledgeBaseReader:
         use_graph: bool = True,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-        prose_translation: bool = False,
-        prompt_injection: bool = False,
         source_to_chinese: bool | None = None,
     ) -> tuple[DomainKnowledgeCandidate, ...]:
         """Run hybrid Lexical RAG retrieval (exact alias + short-ngram + FTS5 trigram) with RRF fusion.
 
-        Prompt injection returns unadmitted exact candidates for the planner.
-        Otherwise every returned item is an immutable ``DomainKnowledgeCandidate`` with
+        Every returned item is an immutable ``DomainKnowledgeCandidate`` with
         ``lock_eligible=False`` and has passed the query selection
         isolation and budget gate.
         """
@@ -2895,8 +2613,6 @@ class KnowledgeBaseReader:
             use_graph=use_graph,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
-            prose_translation=prose_translation,
-            prompt_injection=prompt_injection,
             source_to_chinese=source_to_chinese,
         )
         return selected

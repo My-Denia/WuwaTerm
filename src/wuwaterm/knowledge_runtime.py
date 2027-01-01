@@ -11,31 +11,20 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from .cjk_span import fold_hant
 from .domain_knowledge import (
-    AtomicFact,
-    DomainKnowledgeCandidate,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
-    StructuredEntityFact,
-    build_normalized_index,
-    find_normalized_spans,
-    is_canonical_official_surface,
-    is_homograph_risk_surface,
 )
-from .english_plural import plural_forms
 from .knowledge_db import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
@@ -55,9 +44,6 @@ from .knowledge_db import (
 )
 from .lookup import DictionarySnapshot, TermService, free_text_exclusions
 from .term_matching import UnifiedLexiconScanner
-from .normalize import is_cjk_character, normalize_text
-from .term_preparation import without_cut_names
-from .text_spans import is_span_covered
 
 
 LOGGER = logging.getLogger(__name__)
@@ -132,19 +118,6 @@ class KnowledgeReadScope:
 _read_scope: ContextVar[KnowledgeReadScope | None] = ContextVar(
     "knowledge_read_scope", default=None
 )
-
-
-@dataclass(frozen=True)
-class DomainKnowledgeCandidatesResult:
-    """Soft prompt candidates paired with the exact KB revision read under lock."""
-
-    candidates: tuple[DomainKnowledgeCandidate, ...] = ()
-    knowledge_revision: str | None = None
-    # Bounded v6 archive hints read in the same snapshot as the
-    # candidates. They never enter ``candidates`` and default to empty, so a
-    # v5 artifact or an old caller is unchanged.
-    structured_facts: tuple[StructuredEntityFact, ...] = ()
-    atomic_facts: tuple[AtomicFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -320,289 +293,6 @@ def _file_sha256_and_stat(
         if _stat_key_from_result(st_after) != before_key:
             return None
     return digest.hexdigest(), before_key
-
-
-# Bounded structured-knowledge enrichment. The v6 archive/mined tables are an
-# optional layer on top of the lexical candidates; these caps keep one
-# translation segment's enrichment to a fixed number of indexed reads.
-_MAX_ANCHOR_SURFACES = 8
-# Empirical Dice floor for ``kb_phrases`` rows entering translation
-# prompts (only 0.0 and 0.60 were compared on the offline corpus).
-_MIN_PHRASE_DICE = 0.60
-_EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
-
-# Character dossier hints are kept strictly to grammatical gender/pronoun:
-# offline audits on the development and OOS corpora showed 0/111 non-pronoun
-# dossier fields (ability, outfit, country, faction, skill, ref) appeared in
-# source text, while leaking cross-domain noise onto non-game prose.
-_PRONOUN_GENDER = {"she/her": "女", "he/him": "男"}
-
-
-def _kb_script_for_surface(surface: str) -> str | None:
-    """Stored script filter for a surface, or ``None`` for a two-way check.
-
-    Latin surfaces are only ever stored as ``Latn``. CJK has no cheap
-    Hans/Hant classifier here, and a shared spelling is stored under both
-    scripts, so every CJK script row is considered: the shield rules already
-    protect core official entities and well-linked surfaces.
-    """
-    if not surface:
-        return None
-    if any(is_cjk_character(char) for char in surface):
-        return None
-    if any(char.isascii() and char.isalpha() for char in surface):
-        return "en"
-    return None
-
-
-def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
-    if not text or not surface:
-        return ()
-    spans: list[tuple[int, int]] = []
-    start = text.find(surface)
-    while start >= 0:
-        spans.append((start, start + len(surface)))
-        start = text.find(surface, start + len(surface))
-    return tuple(spans)
-
-
-# One guide can name more phrases than the 512 patterns ``re`` keeps.
-@lru_cache(maxsize=2048)
-def _latin_phrase_pattern(phrase: str, to_chinese: bool) -> re.Pattern[str] | None:
-    words = _EN_PHRASE_TOKEN_RE.findall(phrase)
-    if not words:
-        return None
-    parts = [re.escape(word) for word in words]
-    if to_chinese and len(words) > 1:
-        for plural in plural_forms(words[-1]):
-            parts[-1] += "(?:" + re.escape(plural[len(words[-1]):]) + ")?"
-    return re.compile(
-        r"(?<![A-Za-z0-9])"
-        + r"[^A-Za-z0-9\r\n]+".join(parts)
-        + r"(?![A-Za-z0-9])",
-        re.IGNORECASE,
-    )
-
-
-def _phrase_source_spans(
-    text: str, surface: str, *, folded_text: str | None, to_chinese: bool
-) -> tuple[tuple[int, int], ...]:
-    if any(is_cjk_character(char) for char in surface):
-        folded = fold_hant(text) if folded_text is None else folded_text
-        return _literal_spans(folded, fold_hant(surface))
-    pattern = _latin_phrase_pattern(surface, to_chinese)
-    return () if pattern is None else tuple(m.span() for m in pattern.finditer(text))
-
-
-def _is_single_lowercase_latin_word(surface: str) -> bool:
-    stripped = surface.strip()
-    return bool(
-        stripped and stripped.isascii() and stripped.isalpha() and stripped.islower()
-    )
-
-
-def _official_phrase_candidates(
-    reader: KnowledgeBaseReader,
-    text: str,
-    existing: Sequence[DomainKnowledgeCandidate],
-    *,
-    to_chinese: bool | None,
-    locked_surfaces: Collection[str] = (),
-    reference_surfaces: Collection[str] = (),
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Source-side official compound phrases ordered by Dice then support.
-
-    Exclude dictionary and exact-entity coverage here. Competing phrases
-    remain alternatives until prompt admission checks their local context.
-    """
-    if to_chinese is None:
-        return ()
-    folded_text = None if to_chinese else fold_hant(text)
-    phrases = reader.query_phrases(text, folded_text=folded_text, to_chinese=to_chinese)
-    if not phrases:
-        return ()
-
-    covered_spans: list[tuple[int, int]] = []
-    surfaces = dict.fromkeys(s for s in (*locked_surfaces, *reference_surfaces) if s)
-    for candidate in existing:
-        if (
-            candidate.evidence_tier in ("exact_surface", "exact_alias")
-            and not candidate.policy.late_supplement
-            and is_canonical_official_surface(candidate)
-        ):
-            if candidate.matched_source_spans:
-                covered_spans.extend(candidate.matched_source_spans)
-            else:
-                surfaces[candidate.source_surface] = None
-    if surfaces:
-        norm_index = build_normalized_index(text)
-        for surface in surfaces:
-            covered_spans.extend(find_normalized_spans(norm_index, surface))
-
-    added: list[tuple[tuple[float, int, str, str, int], DomainKnowledgeCandidate]] = []
-    for phrase in phrases:
-        if phrase.dice < _MIN_PHRASE_DICE:
-            continue
-        source, target = (
-            (phrase.phrase_en, phrase.phrase_zh)
-            if to_chinese
-            else (phrase.phrase_zh, phrase.phrase_en)
-        )
-        if not source or not target or source == target:
-            continue
-        spans = _phrase_source_spans(text, source, folded_text=folded_text, to_chinese=to_chinese)
-        uncovered = tuple(
-            span for span in spans if not is_span_covered(span, covered_spans)
-        )
-        if not uncovered:
-            continue
-        # An ordinary lowercase single English word is not a title; inspect the
-        # uncovered written forms so a capitalized mention still qualifies even
-        # when an earlier occurrence was lowercase (works for both lowercase
-        # and official-cased phrase tables).
-        source_stripped = source.strip()
-        if to_chinese and source_stripped.isascii() and source_stripped.isalpha():
-            uncovered = tuple(
-                span
-                for span in uncovered
-                if not _is_single_lowercase_latin_word(text[span[0] : span[1]])
-            )
-            if not uncovered:
-                continue
-        # English title casing cannot disambiguate an everyday Chinese source.
-        if not to_chinese and is_homograph_risk_surface(phrase.phrase_zh):
-            continue
-        span_groups: dict[str, list[tuple[int, int]]] = {}
-        if to_chinese:
-            span_groups[text[uncovered[0][0] : uncovered[0][1]]] = list(uncovered)
-        else:
-            for span in uncovered:
-                span_groups.setdefault(text[span[0] : span[1]], []).append(span)
-        for source_as_written, group_spans in span_groups.items():
-            # CV names and other hard shields never become prompt evidence, even
-            # when a phrase row happens to contain them.
-            if reader.is_negative_shield(
-                source_as_written,
-                script=_kb_script_for_surface(source_as_written),
-            ) == "hard":
-                continue
-            added.append(
-                (
-                    (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en, group_spans[0][0]),
-                    DomainKnowledgeCandidate(
-                        entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
-                        source_surface=source_as_written,
-                        zh=phrase.phrase_zh,
-                        en=phrase.phrase_en,
-                        entity_type="official_phrase",
-                        trust_tier="official_authoritative",
-                        retrieval_channel="lexical_alias",
-                        # Above RRF entity scores (< 0.2) and strictly ordered by
-                        # Dice descending, breaking ties by corpus support.
-                        score=1.0
-                        + phrase.dice
-                        + 1e-7 * phrase.support / (phrase.support + 1.0),
-                        matched_source_spans=tuple(group_spans),
-                        evidence_tier="exact_surface",
-                        surface_coverage=1.0,
-                        matched_char_len=len(source_as_written),
-                        matched_probe_count=1,
-                        requires_domain_context=True,
-                    ),
-                )
-            )
-    added.sort(key=lambda item: item[0])
-    return tuple(candidate for _key, candidate in added)
-
-
-def _anchor_entity_pairs(
-    reader: KnowledgeBaseReader, surfaces: Sequence[str]
-) -> tuple[tuple[str, str], ...]:
-    """Unambiguous ``(surface, entity_id)`` pairs for locked/referenced text.
-
-    Only a surface that resolves to exactly one entity is returned: with two
-    possible entities there is no defensible dossier to attach, and guessing
-    one would put another entity's facts into the prompt. The lookup is the
-    bounded indexed reader helper, never a scan.
-    """
-    if not surfaces:
-        return ()
-    grouped: dict[str, list[str]] = {}
-    for surface, entity_id in reader.resolve_entity_ids_for_surfaces(
-        surfaces, limit=_MAX_ANCHOR_SURFACES
-    ):
-        grouped.setdefault(surface, []).append(entity_id)
-    return tuple(
-        (surface, entity_ids[0])
-        for surface, entity_ids in grouped.items()
-        if len(entity_ids) == 1
-    )
-
-
-def _enrich_with_structured_evidence(
-    reader: KnowledgeBaseReader,
-    candidates: Sequence[DomainKnowledgeCandidate],
-    text: str,
-    *,
-    to_chinese: bool | None,
-    locked_surfaces: Collection[str] = (),
-    reference_surfaces: Collection[str] = (),
-) -> tuple[tuple[DomainKnowledgeCandidate, ...], tuple[StructuredEntityFact, ...]]:
-    """Attach KB v6 facts and official phrases to one result.
-
-    Runs inside the caller's single read session, so every row belongs to the
-    same ``knowledge_revision`` as the lexical candidates. Facts are collected
-    for real entity-level exact hits and for locked/referenced official
-    surfaces resolved through the bounded indexed helper; all reads are capped
-    by the module limits. Nothing here changes admission or locks.
-    """
-    facts: list[StructuredEntityFact] = []
-    if to_chinese is not None:
-        anchored = (*locked_surfaces, *reference_surfaces)
-        blocked = {normalize_text(surface) for surface in anchored}
-        # Soft hints attach by entity. Background hints also need the
-        # specific attested surface for reference attribution.
-        soft: dict[str, str] = {}
-        for c in candidates:
-            if (
-                c.evidence_tier in ("exact_surface", "exact_alias")
-                and c.policy.surface_kind != "phrase"
-                and not any(normalize_text(s) in blocked for s in (c.source_surface, c.zh, c.en))
-            ):
-                soft.setdefault(c.entity_id, c.source_surface)
-        anchors = _anchor_entity_pairs(reader, anchored)
-        entity_ids = set(soft).union(entity_id for _, entity_id in anchors)
-        by_entity: dict[str, dict[str, sqlite3.Row]] = {}
-        for row in reader.query_entity_pronouns(entity_ids):
-            pronoun = row["pronoun"]
-            if pronoun in _PRONOUN_GENDER:
-                by_entity.setdefault(row["entity_id"], {}).setdefault(pronoun, row)
-        for is_anchor, pairs in (
-            (False, ((surface, eid) for eid, surface in soft.items())),
-            (True, anchors),
-        ):
-            for surface, entity_id in pairs:
-                for pronoun, row in by_entity.get(entity_id, {}).items():
-                    facts.append(StructuredEntityFact(
-                        entity_id=entity_id, surface=surface, anchored=is_anchor,
-                        hint=f"性别: {_PRONOUN_GENDER[pronoun]}" if to_chinese else f"pronoun: {pronoun}",
-                        zh=row["name_zh"], en=row["name_en"],
-                        entity_type=row["entity_type"], field_role=row["field_role"],
-                    ))
-    return (
-        (
-            *_official_phrase_candidates(
-                reader,
-                text,
-                candidates,
-                to_chinese=to_chinese,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=reference_surfaces,
-            ),
-            *candidates,
-        ),
-        tuple(facts),
-    )
 
 
 class KnowledgeRuntime:
@@ -1039,131 +729,6 @@ class KnowledgeRuntime:
             if scope is not None and scope.cache_revision is not None:
                 scope.cacheable = False
         return self._lexicon(service.snapshot(), None), None
-
-    def _prefetch_facts(
-        self, reader: KnowledgeBaseReader, surfaces: Collection[str],
-    ) -> tuple[AtomicFact, ...]:
-        if not surfaces or not getattr(reader, "has_atomic_facts", False):
-            return ()
-        try:
-            return reader.query_atomic_facts(surfaces)
-        except (KnowledgeBaseError, sqlite3.Error, ValueError):
-            self._logger.warning("atomic fact lookup failed; keeping lexical knowledge only")
-            scope = _read_scope.get()
-            if scope is not None:
-                scope.cacheable = False
-            return ()
-
-    def batch_facts(
-        self, service: TermService, revision: str | None, surfaces: Collection[str],
-    ) -> tuple[AtomicFact, ...]:
-        """Only use the still-pinned batch reader, never reopen after a failure."""
-        pinned = getattr(self._thread_session, "active", None)
-        if pinned and pinned[0] is service and pinned[1][1] == revision:
-            return self._prefetch_facts(pinned[1][0], surfaces)
-        return ()
-
-    def query_candidates_with_revision(
-        self,
-        service: TermService,
-        text: str,
-        *,
-        locked_surfaces: Collection[str] = (),
-        reference_surfaces: Collection[str] = (),
-        source_to_chinese: bool | None = None,
-        batch_surfaces: set[str] | None = None,
-    ) -> DomainKnowledgeCandidatesResult:
-        """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
-
-        A failed base query returns no evidence.
-        """
-        if self._path is None or not text or not text.strip():
-            return DomainKnowledgeCandidatesResult()
-        scope = _read_scope.get()
-        try:
-            with self._query_session(service) as (reader, revision):
-                if scope is not None:
-                    if scope.cache_revision != revision:
-                        scope.cacheable = False
-                text = without_cut_names(
-                    text, service.snapshot().lockable_snapshot().matcher
-                )
-                try:
-                    raw = reader.query(
-                        text,
-                        locked_surfaces=locked_surfaces,
-                        reference_surfaces=reference_surfaces,
-                        # Relationship expansion belongs to explicit knowledge queries.
-                        use_graph=False,
-                        prose_translation=True,
-                        prompt_injection=True,
-                        source_to_chinese=source_to_chinese,
-                    )
-                except (KnowledgeBaseError, sqlite3.Error):
-                    if scope is not None:
-                        scope.cacheable = False
-                    with self._lock:
-                        degraded = self._mark_query_failed_locked(reader)
-                    pinned = getattr(self._thread_session, "active", None)
-                    if pinned is not None and pinned[1][0] is reader:
-                        self._thread_session.active = None
-                    if degraded:
-                        self._logger.warning(
-                            "companion knowledge database query failed; degrading to "
-                            "dictionary-only mode until a retry succeeds"
-                        )
-                    return DomainKnowledgeCandidatesResult()
-                candidates = raw
-                structured_facts: tuple[StructuredEntityFact, ...] = ()
-                # ``KnowledgeBaseReader`` always exposes the capability; a
-                # duck-typed alternate reader simply has no structured layer.
-                if getattr(reader, "has_structured_tables", False):
-                    # The reader's own Stage 3b already applies the hard/soft
-                    # negative-shield decision to each matched surface, so a
-                    # second shield pass here would only re-read the same rows.
-                    try:
-                        candidates, structured_facts = (
-                            _enrich_with_structured_evidence(
-                                reader,
-                                candidates,
-                                text,
-                                to_chinese=source_to_chinese,
-                                locked_surfaces=locked_surfaces,
-                                reference_surfaces=reference_surfaces,
-                            )
-                        )
-                    except (KnowledgeBaseError, sqlite3.Error):
-                        # Structured evidence is optional enrichment: a failed
-                        # v6 read must not discard the (shielded) lexical
-                        # candidates.
-                        if scope is not None:
-                            scope.cacheable = False
-                surfaces = {*locked_surfaces, *reference_surfaces, *(c.source_surface for c in candidates)}
-                atomic_facts: tuple[AtomicFact, ...] = ()
-                if batch_surfaces is None:
-                    atomic_facts = self._prefetch_facts(reader, surfaces)
-                else:
-                    batch_surfaces.update(surfaces)
-        except KnowledgeUnavailableError:
-            if scope is not None and scope.cache_revision is not None:
-                scope.cacheable = False
-            return DomainKnowledgeCandidatesResult()
-        with self._lock:
-            self._note_query_ok_locked(reader)
-        # Nothing is cut here: prompt admission checks each candidate against
-        # the whole request first and applies the one count/scalar budget after
-        # that, so a phrase it would reject cannot take the place of one it
-        # would keep.
-        if not candidates and not structured_facts and not (
-            (locked_surfaces or reference_surfaces) and getattr(reader, "has_atomic_facts", False)
-        ):
-            return DomainKnowledgeCandidatesResult()
-        return DomainKnowledgeCandidatesResult(
-            candidates=tuple(candidates),
-            knowledge_revision=revision,
-            structured_facts=structured_facts,
-            atomic_facts=atomic_facts,
-        )
 
     def query_domain_knowledge(
         self,

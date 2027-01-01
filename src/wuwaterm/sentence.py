@@ -76,7 +76,6 @@ from .structural_checks import (
 from .term_matching import (
     CASE_VARIANT_CATEGORIES as CASE_VARIANT_CATEGORIES,
     GlossaryReference,
-    UnifiedLexiconScanner,
     exact_lockable_sources as exact_lockable_sources,
     select_term_spans as select_term_spans,
 )
@@ -684,10 +683,9 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
-        lexicon: tuple[UnifiedLexiconScanner, str | None] | None = None,
     ) -> _PreparedUnit:
         text = _protected_visible_query_text(source) if isinstance(source, ProtectedText) else source
-        scanner, revision = lexicon or self._knowledge_runtime.translation_scanner(
+        scanner, revision = self._knowledge_runtime.translation_scanner(
             self.service, use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
         )
         references = scanner.scan(text, to_chinese=to_chinese)
@@ -1739,32 +1737,36 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         group_memory_references: Sequence[Sequence[MemoryReference]] | None = None,
     ) -> PreparedBatchRequest:
-        """Prepare each unit once, then merge into one streaming batch request."""
+        """Scan once and attribute only references sent in the combined prompt."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
         op_budget = _resolve_operation_budget(execution_budget)
-        units: list[_PreparedUnit] = []
-        lexicon = None
-        for source in group_texts:
+
+        def check_active() -> None:
             if cancel_event is not None and cancel_event.is_set():
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
             if op_budget is not None:
                 op_budget.check_can_continue()
-            if lexicon is None:
-                lexicon = self._knowledge_runtime.translation_scanner(
-                    self.service,
-                    use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
-                )
-            units.append(self._prepare_unit(source, to_chinese=to_chinese, lexicon=lexicon))
 
-        # No text rewriting or offset projection. Group ownership follows the
-        # exact same references as the combined request and each group's retry.
+        check_active()
+        scanner, revision = self._knowledge_runtime.translation_scanner(
+            self.service,
+            use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
+        )
+        grouped = scanner.scan_groups(group_texts, to_chinese=to_chinese)
+        check_active()
+        units = tuple(
+            _PreparedUnit(source, LockedSentence(
+                source, (), refs, any(ref.entity_id is None for ref in refs),
+            ), revision)
+            for source, refs in zip(group_texts, grouped, strict=True)
+        )
         policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         plan = TranslationPlan(
             source_text=source_text, prepared_text=source_text, locked_text=source_text,
             locks=(), references=tuple(dict.fromkeys(
-                ref for unit in units for ref in unit.locked.references
+                ref for refs in grouped for ref in refs
             )),
-            to_chinese=to_chinese, context=context, knowledge_revision=lexicon[1] if lexicon else None,
+            to_chinese=to_chinese, context=context, knowledge_revision=revision,
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
@@ -1795,7 +1797,7 @@ class SentenceTranslator:
             )
             g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
             group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
-        return PreparedBatchRequest(spec, policy, tuple(units), tuple(group_prompt_refs))
+        return PreparedBatchRequest(spec, policy, units, tuple(group_prompt_refs))
 
     async def finalize_batch_group(
         self,

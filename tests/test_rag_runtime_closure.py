@@ -1378,9 +1378,9 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
 
         # (d) Translation candidate retrieval executes 0 kb_contexts/kb_relations queries.
         traced_sql.clear()
-        tr_cands = runtime.query_candidates_with_revision(
-            service, "ResonatorUnit0 ResonatorUnit1"
-        ).candidates
+        scanner, revision = runtime.translation_scanner(service, use_knowledge=True)
+        assert revision
+        tr_cands = scanner.scan("ResonatorUnit0 ResonatorUnit1", to_chinese=True)
         assert len(tr_cands) >= 2
         assert not [s for s in traced_sql if "kb_contexts" in s or "kb_relations" in s]
     finally:
@@ -1978,14 +1978,14 @@ def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
     runtime = KnowledgeRuntime(kb_path, clock=lambda: clock[0])
     try:
         assert runtime.status(service).available
-        good_query = KnowledgeBaseReader.query
+        good_query = KnowledgeBaseReader.translation_lexicon
 
         def locked(_self: Any, *_args: Any, **_kwargs: Any) -> Any:
             raise sqlite3.OperationalError("database is locked")
 
-        monkeypatch.setattr(KnowledgeBaseReader, "query", locked)
+        monkeypatch.setattr(KnowledgeBaseReader, "translation_lexicon", locked)
         with caplog.at_level(logging.WARNING, logger="wuwaterm.knowledge_runtime"):
-            assert runtime.query_candidates_with_revision(service, "Camellya").candidates == ()
+            assert runtime.translation_scanner(service, use_knowledge=True)[1] is None
             assert runtime.status(service).reason == "unreadable"
 
             # Inside the cooldown the artifact is not re-opened ...
@@ -1995,7 +1995,7 @@ def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
             # ... and every consecutive failure extends the interval.
             for _ in range(4):
                 clock[0] += 600.0
-                assert runtime.query_candidates_with_revision(service, "Camellya").candidates == ()
+                assert runtime.translation_scanner(service, use_knowledge=True)[1] is None
 
             # At the cap the artifact is tried again rather than latched, and
             # not before: 60 s is the longest the wait ever becomes.
@@ -2004,12 +2004,12 @@ def test_query_failure_cooldown_retries_instead_of_latching_until_restart(
             clock[0] += 2.0
             assert runtime.status(service).available
 
-        monkeypatch.setattr(KnowledgeBaseReader, "query", good_query)
+        monkeypatch.setattr(KnowledgeBaseReader, "translation_lexicon", good_query)
         # Five failed queries, one logged transition: not one line per request.
         degradations = [
             record
             for record in caplog.records
-            if "degrading to dictionary-only mode" in record.message
+            if "knowledge lexicon unavailable" in record.message
         ]
         assert len(degradations) == 1
     finally:
@@ -2096,7 +2096,7 @@ def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
             st = runtime.status(service)
             assert st.available is False
             assert st.reason == "revision_mismatch"
-            assert runtime.query_candidates_with_revision(service, "夜归").candidates == ()
+            assert runtime.translation_scanner(service, use_knowledge=True)[1] is None
             with pytest.raises(KnowledgeUnavailableError):
                 runtime.query_domain_knowledge(service, "夜归")
         assert hash_calls == 0

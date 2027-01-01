@@ -178,7 +178,7 @@ _KNOWN_REQUESTED_EFFORTS = frozenset(
     }
 )
 _KNOWN_ATTEMPT_KINDS = frozenset(
-    {"initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"}
+    {"initial", "timeout_fallback", "paragraph_repair"}
 )
 _KNOWN_DIRECTIONS = frozenset({"zh->en", "en->zh"})
 CONTROLLED_CANCEL_REASONS = frozenset(
