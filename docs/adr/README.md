@@ -20,7 +20,7 @@ Decisions behind the running system and historical records of retired components
 | [0014](0014-private-web-presentation-layer.md) | Private web presentation layer | Retired after `v0.16.0` |
 | [0015](0015-desktop-manuscript-workflow.md) | 桌面稿件审校与保存 | Accepted; import rule partly superseded by manuscript v3 |
 | [0016](0016-desktop-resonance-workbench.md) | 以双语稿件为中心的桌面工作台 | Accepted direction; implementation subject to validation |
-| [0017](0017-contextual-term-references.md) | Contextual term references on the model path | Accepted; amends 0006 |
+| [0017](0017-contextual-term-references.md) | Contextual term references on the model path | Accepted; amends 0006; translation admission superseded by [ADR 0031](0031-unified-lexicon-and-conditional-glossary-translation.md) |
 | [0018](0018-semantic-review.md) | Semantic review keeps model findings and dictionary constraints apart | Accepted (contract and engine); experimental and off by default |
 | [0019](0019-document-context-and-human-precedents.md) | Document context and human precedents for model calls | Accepted (contract); supplements 0017; preparation note amended 2026-12-11; regroup scope amended 2026-12-11 |
 | [0020](0020-held-out-usability-evaluation.md) | Held-out usability evaluation of translations | Accepted (evaluation protocol) |
@@ -34,6 +34,6 @@ Decisions behind the running system and historical records of retired components
 | [0028](0028-localized-term-candidates.md) | On-demand localized term candidates (`localized-terms-candidates-v1`) | Accepted (lookup and HTTP contract) |
 | [0029](0029-evidence-ledger-and-structured-domain-knowledge.md) | Evidence ledger and structured domain knowledge | Accepted (engine, data contracts and HTTP behavior; translation admission superseded by 0031, evidence ledger and term-driven repair retired) |
 | [0030](0030-document-translation-engine.md) | One Core engine for document translation | Accepted (Core engine, document API, and Web/Windows/Telegram clients migrated; amended 2026-12-25 for whole-document streaming batches and the retired compatibility path) |
+| [0031](0031-unified-lexicon-and-conditional-glossary-translation.md) | Unified lexicon and conditional glossary translation | Accepted |
 
 Maintainer map: [Architecture](../architecture.md).
-| [0031](0031-unified-lexicon-and-conditional-glossary-translation.md) | Unified lexicon and conditional glossary translation | Accepted |

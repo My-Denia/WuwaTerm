@@ -1,6 +1,7 @@
 # ADR 0017: Contextual term references on the model path
 
-- Status: Accepted
+- Status: Accepted. Translation admission superseded by
+  [ADR 0031](0031-unified-lexicon-and-conditional-glossary-translation.md).
 - Date: 2026-11-08
 - Amends: [ADR 0006](0006-dictionary-first-before-llm.md) steps 3–4 for the
   model path. Exact lookup, the no-model path, whole-input lookup and review are

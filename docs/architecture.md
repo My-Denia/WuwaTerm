@@ -485,16 +485,17 @@ translation layer only: the public `structure-check-v1` output is unchanged.
 corrective call for an incomplete answer. In `en->zh` that means fewer paragraphs than the source, a
 lost ordinary placeholder, a lost or broken tag, or HTML structure that came
 back without words; `zh->en` repairs broken paired tags. A completely blank
-answer fails at once in both directions. A missing structural placeholder has its own
-bounded retry, which draws on the same corrective slot. A missed soft
-reference or a different term rendering never triggers repair
+answer fails at once in both directions. A missed soft reference or a
+different term rendering never triggers repair
 ([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md)).
 Official names, numbers and extra paragraphs do not trigger repair either.
 The same applies to a gender switch such as `{Male=his;Female=her}`, whose values
 are text to translate. The retry repeats the segment's whole first request
 (references, context and thinking mode) and adds the draft and its defects.
-Core rejects answers that lose a structural placeholder. The corrective
-answer replaces the draft only when no paired tag is broken, no structure damage was added and fewer defects remain
+Core rejects a first answer with damaged `ProtectedText` placeholders
+without retrying. If a corrective answer damages them, Core keeps the
+valid draft. The corrective answer replaces the draft only when no paired
+tag is broken, no structure damage was added and fewer defects remain
 (or the layout defect became a smaller one). A draft that is still short of
 paragraphs is delivered, because it is readable, but `application` does not
 store it in the translation cache, so translating the same text again asks the
