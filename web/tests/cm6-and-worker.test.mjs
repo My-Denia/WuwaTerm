@@ -788,6 +788,11 @@ test('native undo and redo replay the typed occurrence and grouped scalar ranges
   doc.redo();
   replay('🌙aaaaa🌙b', [[2, 2, 'a']]);
   doc.undo();
+  const candidate = '🌙xaaaa🌙b';
+  doc.editText('source', candidate, { composing: true, typed: { base, ranges: [{ from: 2, to: 2, insert: 'x' }] } });
+  doc.editText('source', '🌙aaaaa🌙b', { typed: { base: candidate, ranges: [{ from: 2, to: 3, insert: 'a' }] } });
+  doc.undo();
+  replay(base, [[2, 3, '']]);
   doc.editText('source', '🌙🌙aa🌙!', { typed: { base, ranges: [
     { from: 2, to: 4, insert: '🌙' }, { from: 8, to: 9, insert: '!' },
   ] } });

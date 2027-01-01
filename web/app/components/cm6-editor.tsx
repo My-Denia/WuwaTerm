@@ -342,7 +342,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       starting = false;
       // Let CM apply its pending DOM change first, including Android's frame.
       requestAnimationFrame(() => {
-        if (viewRef.current === view && !starting && !view.compositionStarted) finish();
+        if (viewRef.current === view && !starting && (!view.compositionStarted || !view.hasFocus)) finish();
       });
     };
 
@@ -403,7 +403,8 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             if (update.docChanged) {
               const event = (name: string) => update.transactions.some(tr => tr.isUserEvent(name));
               const composing = starting || update.view.composing || event('input.type.compose');
-              if (!composing) finish();
+              // Some keyboards signal a new composition only through CM.
+              if (!composing || (!starting && update.view.compositionStarted && event('input.type.compose.start'))) finish();
               composingActiveRef.current = composing;
               const base = docTextRef.current;
               const ranges: RawChange[] = [];
