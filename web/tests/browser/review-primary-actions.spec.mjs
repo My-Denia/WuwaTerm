@@ -1,10 +1,9 @@
+import { openReviewPage, reviewPool } from '../helpers/review-page.mjs';
 import { test, expect } from '@playwright/test';
-import { openManuscript, openMoreActions, revealAction } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
-import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
+import { fillPair, switchTo, openManuscript, openMoreActions, revealAction } from '../helpers/semantic-routes.mjs';
+import { expectEditorValue } from '../helpers/editor.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 
-const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const SOURCE = '今汐。';
 const TARGET = 'Jinhsi.';
 
@@ -21,52 +20,13 @@ const EN = {
   importFile: 'Choose a manuscript file',
 };
 
-function poolBody(reviewsRemaining) {
-  return {
-    status: 'available',
-    translation_enabled: true,
-    terms: { used: 0, limit: 100, remaining: 100 },
-    translations: { used: 0, limit: 30, remaining: 30 },
-    characters: { used: 0, limit: 12000, remaining: 12000 },
-    reviews: { used: 60 - reviewsRemaining, limit: 60, remaining: reviewsRemaining },
-    reset_at: '2099-01-01T00:00:00Z',
-  };
-}
-
-/** Synthetic local routes only: /api/pool plus an optional inert /api/reviews recorder. */
 async function open(page, reviewsRemaining) {
-  const reviews = [];
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: poolBody(reviewsRemaining) });
-    if (path === '/api/reviews') {
-      const body = route.request().postDataJSON();
-      reviews.push(body);
-      return route.fulfill({ json: freshApiReport(fixture(body.source, body.target, body.direction).report) });
-    }
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
+  const { reviews } = await openReviewPage(page, { pool: () => reviewPool(reviewsRemaining) });
   await openManuscript(page);
   await expect(page.locator('.review-quota')).toContainText(`${reviewsRemaining} / 60`, { timeout: 30_000 });
   // These cases are about the actions below the manuscript, with the review panel closed as it starts.
   await page.getByTestId('review-toggle').click();
   return reviews;
-}
-
-async function switchTo(page, language) {
-  const button = page.locator(`.lang-toggle button:text-is("${language}")`);
-  await expect(button).toBeVisible();
-  await expect(async () => {
-    await button.click();
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
-  }).toPass({ timeout: 10_000 });
-}
-
-async function fillPair(page) {
-  await fillEditor(page, '#review-source', SOURCE);
-  await fillEditor(page, '#review-target', TARGET);
 }
 
 async function downloadFrom(page, name) {
@@ -134,7 +94,7 @@ async function layout(page) {
 
 test('the input form and its check action precede every manuscript file tool', async ({ page }) => {
   await open(page, 60);
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   const order = await documentOrder(page);
   expect(order.formCount).toBe(1);
   // The exact existing draft-tool block, still one uncollapsed sibling block.
@@ -159,7 +119,7 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 720 }], ['390
       await open(page, 60);
       for (const [language, labels, toggle] of [['中文', ZH, null], ['English', EN, 'English']]) {
         if (toggle) await switchTo(page, toggle);
-        await fillPair(page);
+        await fillPair(page, SOURCE, TARGET);
         await page.screenshot({ path: testInfo.outputPath(`primary-actions-${name}-${language}.png`), fullPage: true });
         const box = await layout(page);
         const check = page.getByRole('button', { name: labels.submit, exact: true });
@@ -214,7 +174,7 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
   expect(emptyNext.label).toBe(ZH.import);
 
   // Filled form: source -> target -> Check translation.
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await page.locator('#review-source').focus();
   await page.keyboard.press('Tab');
   expect((await active()).id).toBe('review-target');
@@ -245,7 +205,7 @@ test('with no report yet, save/import/export really work and send no review requ
   // An empty draft has nothing to save or export: it offers import alone.
   await expect(page.locator('.draft-actions button')).toHaveText([ZH.import]);
 
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await expect(page.locator('.review-summary')).toHaveCount(0);
 
   const txt = await downloadFrom(page, ZH.exportTxt);
@@ -284,7 +244,7 @@ test('with no report yet, save/import/export really work and send no review requ
 
 test('at zero review quota the local file tools stay usable and send no review request', async ({ page }) => {
   const reviews = await open(page, 0);
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await page.getByTestId('review-toggle').click();
   const check = page.getByRole('button', { name: ZH.check, exact: true });
   await expect(check).toBeDisabled();

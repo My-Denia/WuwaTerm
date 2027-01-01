@@ -249,7 +249,7 @@ def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
         TermRecord("resonator", "RoleInfo.json", "2", "R2", "心", "Hsin"),
         TermRecord("item", "Item.json", "3", "I3", "声骸", "Echo"),
     ])
-    original = (("椿", ("椿", "Camellya")), ("心", ("心", "Hsin")))
+    original = (("心", ("心", "Hsin")), ("椿", ("椿", "Camellya")))
     with closing(TermService(db_path)) as service:
         inflight = service.snapshot()
         assert inflight.lockable_snapshot().eligible_lockable.single_char_sources == original
@@ -267,6 +267,6 @@ def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
         updated = service.snapshot()
         assert updated is not inflight
         assert updated.lockable_snapshot().eligible_lockable.single_char_sources == (
-            *original, ("守", ("守", "Shorekeeper")),
+            ("守", ("守", "Shorekeeper")), *original,
         )
         assert inflight.lockable_snapshot().eligible_lockable.single_char_sources == original

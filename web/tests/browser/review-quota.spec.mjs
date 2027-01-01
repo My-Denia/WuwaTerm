@@ -1,10 +1,8 @@
-import { openPairs, lane } from '../helpers/editor.mjs';
+import { openReviewPage, reviewPool } from '../helpers/review-page.mjs';
+import { openPairs, lane, fillEditor } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
-import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
-import { fillEditor } from '../helpers/editor.mjs';
-import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
+import { BASE, fillPair, switchTo, openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 
-const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const SOURCE = '今汐。';
 const TARGET = 'Jinhsi.';
 
@@ -12,18 +10,6 @@ const ZH_FULL = '今日还剩 60 / 60 次检查（全站共用）。';
 const ZH_EMPTY = '今日还剩 0 / 60 次检查（全站共用）。';
 const EN_FULL = '60 / 60 shared checks left today.';
 const EN_EMPTY = '0 / 60 shared checks left today.';
-
-function poolBody(reviewsRemaining) {
-  return {
-    status: 'available',
-    translation_enabled: true,
-    terms: { used: 0, limit: 100, remaining: 100 },
-    translations: { used: 0, limit: 30, remaining: 30 },
-    characters: { used: 0, limit: 12000, remaining: 12000 },
-    reviews: { used: 60 - reviewsRemaining, limit: 60, remaining: reviewsRemaining },
-    reset_at: '2099-01-01T00:00:00Z',
-  };
-}
 
 // The full allowance rows live in the runtime drawer; the status line shows the same snapshot in short form.
 async function cellStrongText(page, label) {
@@ -41,32 +27,12 @@ async function exactText(locator) {
   return locator.evaluate(node => node.textContent);
 }
 
-async function switchTo(page, language) {
-  const button = page.locator(`.lang-toggle button:text-is("${language}")`);
-  await expect(button).toBeVisible();
-  await expect(async () => {
-    await button.click();
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
-  }).toPass({ timeout: 10_000 });
-}
-
-async function fillPair(page) {
-  await fillEditor(page, '#review-source', SOURCE);
-  await fillEditor(page, '#review-target', TARGET);
-}
-
 test('first-run shows a full shared review allowance in Chinese and English', async ({ page }) => {
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: poolBody(60) });
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
+  await openReviewPage(page, { pool: () => reviewPool(60), allowReview: false });
   await expect.poll(async () => cellStrongText(page, '今日检查'), { timeout: 30_000 }).toBe('60 / 60 次');
   expect(await cellStrongText(page, '今日术语查询')).toBe('100 / 100 次');
   await openManuscript(page);
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await expect.poll(async () => exactText(page.locator('.review-quota p').first())).toBe(ZH_FULL);
   await expect(page.locator('body')).toContainText('UTC 00:00（北京时间 08:00）重置。');
   await expect(page.getByRole('button', { name: '检查术语', exact: true })).toBeEnabled();
@@ -79,21 +45,10 @@ test('first-run shows a full shared review allowance in Chinese and English', as
 });
 
 test('a full review quota disables the two admission buttons and leaves local actions usable', async ({ page }) => {
-  const reviews = [];
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: poolBody(0) });
-    if (path === '/api/reviews') {
-      reviews.push(route.request().postDataJSON());
-      return route.fulfill({ json: freshApiReport(fixture(SOURCE, TARGET).report) });
-    }
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
+  const { reviews } = await openReviewPage(page, { pool: () => reviewPool(0) });
   await expect.poll(async () => cellStrongText(page, '今日检查'), { timeout: 30_000 }).toBe('0 / 60 次');
   await openManuscript(page);
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await expect.poll(async () => exactText(page.locator('.review-quota p').first())).toBe(ZH_EMPTY);
   await expect(page.locator('.review-quota')).toContainText('今日检查额度已用完');
   const check = page.getByRole('button', { name: '检查术语', exact: true });
@@ -126,20 +81,10 @@ test('a full review quota disables the two admission buttons and leaves local ac
 
 test('adopt and not-term stay available after a check once the snapshot reaches zero', async ({ page }) => {
   let remaining = 60;
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: poolBody(remaining) });
-    if (path === '/api/reviews') {
-      const body = route.request().postDataJSON();
-      return route.fulfill({ json: freshApiReport(fixture(body.source, body.target, body.direction).report) });
-    }
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
+  await openReviewPage(page, { pool: () => reviewPool(remaining) });
   await expect.poll(async () => cellStrongText(page, '今日检查'), { timeout: 30_000 }).toBe('60 / 60 次');
   await openManuscript(page);
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await page.getByRole('button', { name: /^全部 \d+$/ }).click();
   await expect(page.getByRole('button', { name: '采用此官方词对', exact: true }).first()).toBeEnabled();
@@ -152,27 +97,17 @@ test('adopt and not-term stay available after a check once the snapshot reaches 
 });
 
 test('a 200 pool response without reviews is an incomplete snapshot and does not disable review', async ({ page }) => {
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: {
-      status: 'available',
-      translation_enabled: true,
-      terms: { used: 0, limit: 100, remaining: 100 },
-      translations: { used: 0, limit: 60, remaining: 60 },
-      characters: { used: 0, limit: 12000, remaining: 12000 },
-      reset_at: '2099-01-01T00:00:00Z',
-    } });
-    throw new Error(`Unexpected API request: ${path}`);
-  });
-  await page.goto(BASE + '/');
+  const incomplete = reviewPool(60);
+  delete incomplete.reviews;
+  incomplete.translations = { used: 0, limit: 60, remaining: 60 };
+  await openReviewPage(page, { pool: () => incomplete, allowReview: false });
   await expect(page.locator('.pool-strip')).toContainText('额度状态暂不可用', { timeout: 30_000 });
   await openManuscript(page);
   await expect(page.locator('.review-quota')).toContainText('额度状态暂不可用');
   await expect(page.locator('.drawer-pool')).toHaveCount(0);
   const body = await page.locator('body').evaluate(node => node.textContent ?? '');
   expect(body.includes('60 / 60')).toBe(false);
-  await fillPair(page);
+  await fillPair(page, SOURCE, TARGET);
   await expect(page.getByRole('button', { name: '检查术语', exact: true })).toBeEnabled();
 });
 

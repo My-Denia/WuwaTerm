@@ -1,12 +1,11 @@
+import { openReviewPage } from '../helpers/review-page.mjs';
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { readFileSync } from 'node:fs';
-import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
+import { fixture } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
-import { fulfillDocument, plan } from '../helpers/document-fake.mjs';
 
-const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const A = { source: '今汐。', target: 'Jinhsi.', direction: 'en' };
 const B = { source: '声骸。', target: 'Echo.', direction: 'en' };
 const C = { source: '共鸣。', target: 'Resonance.', direction: 'en' };
@@ -29,39 +28,9 @@ async function confirmWorkfileImport(page) {
 }
 
 async function open(page) {
-  const reviews = [];
-  const translations = [];
-  const gate = { next: null };
-  await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'synthetic' } });
-    if (path === '/api/pool') return route.fulfill({ json: {
-      status: 'available', translation_enabled: true,
-      terms: { used: 0, limit: 100, remaining: 100 },
-      translations: { used: 0, limit: 100, remaining: 100 },
-      characters: { used: 0, limit: 10000, remaining: 10000 },
-      reviews: { used: 0, limit: 60, remaining: 60 },
-      reset_at: '2099-01-01T00:00:00Z',
-    } });
-    if (path === '/api/documents/translations') {
-      const body = route.request().postDataJSON();
-      translations.push(body);
-      return fulfillDocument(route, body, plan(body).text === A.source ? A.target : B.target,
-        { kind: 'exact', requestId: 'synthetic-translation' });
-    }
-    if (path === '/api/reviews') {
-      const body = route.request().postDataJSON();
-      reviews.push(body);
-      const pending = gate.next; gate.next = null;
-      if (pending) await pending;
-      return route.fulfill({ json: freshApiReport(fixture(body.source, body.target, body.direction).report) });
-    }
-    return route.fulfill({ status: 404 });
-  });
-  await page.goto(BASE + '/');
-  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
+  const rec = await openReviewPage(page, { translate: text => text === A.source ? A.target : B.target });
   await openManuscript(page);
-  return { reviews, translations, gate };
+  return rec;
 }
 
 async function setupFileReadInterception(page) {
