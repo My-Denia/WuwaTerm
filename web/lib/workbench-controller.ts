@@ -13,7 +13,7 @@ import {
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
 import { projection, summary, releasePreview, editedByHand, canTranslatePart, translationKeys, translationPart } from './draft-ownership.ts';
-import { type ManuscriptSessionHandle, type PairAction } from './ownership.ts';
+import type { ManuscriptSessionHandle, PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './text-offsets.js';
 import { captureChoiceBases, emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
@@ -57,6 +57,7 @@ import {
   dismissTranslationStream as docDismissTranslationStream,
   editDraft,
   writeDraft,
+  replacements,
   priorFields,
   replacement,
   saveManuscript,
@@ -694,12 +695,8 @@ export class WorkbenchController {
     const before = this.state;
     const editing = next && next !== before.draft;
     if (editing || push) this.endTyping();
-    let edits;
-    if (editing && !summary(next)) {
-      const written = writeDraft(this.host, next, splices);
-      splices = written.splices;
-      edits = written.edits;
-    }
+    const written = editing && !summary(next) ? writeDraft(this.host, next, splices) : undefined;
+    const edits = written?.edits ?? (editing && splices ? replacements(before.draft, next, splices) : undefined);
     const native = !!editing && summary(next)?.info !== summary(before.draft)?.info;
     const patch = priorFields(before, next, !!update);
     const pushed = push ? this.pushUndo(patch, native) : null;
@@ -710,49 +707,27 @@ export class WorkbenchController {
       // The first delivery fills the step reserved when the run started.
       history = [...history.slice(0, -1), { kind: 'session', serial: last.serial, patch: { ...patch, ...last.patch } }];
     }
-    let nextDraft = before.draft;
-    let nextSemantic = before.semantic;
-    let contextTrimmed = before.contextTrimmed;
-    let phase = before.phase;
-    let translating = before.translating;
-    let error = before.error;
-    let generation = before.generation;
-    let inFlight = before.inFlight;
-
+    const draft = next ?? before.draft;
+    let semantic = before.semantic;
     if (editing) {
       if (push) {
         this.rt.docAbort?.abort();
         this.rt.docAbort = null;
         this.rt.docGeneration += 1;
-        phase = 'idle';
-        translating = false;
-        error = null;
-        generation = this.rt.docGeneration;
-        inFlight = false;
       }
-      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
-      if (summary(next)?.session !== this.session) {
-        // A completed replacement preview is a fork with the same prior journal.
-        releasePreview(before.draft);
-      }
-      nextDraft = next;
-      contextTrimmed = false;
+      semantic = mapSemanticEdit(semantic, before.draft, draft, written?.splices ?? splices) as SemanticState;
+      // A completed replacement preview is a fork with the same prior journal.
+      if (summary(draft)?.session !== this.session) releasePreview(before.draft);
     }
-    if (update) {
-      nextSemantic = update(nextSemantic);
-    }
-    const extra = extraPatch ? extraPatch(nextSemantic, serial) : {};
+    if (update) semantic = update(semantic);
+    const extra = extraPatch?.(semantic, serial);
     this.setState({
-      history,
-      draft: nextDraft,
+      history, draft, semantic,
       editorSplices: edits?.length ? { base: before.draft, edits } : undefined,
-      semantic: nextSemantic,
-      contextTrimmed,
-      phase,
-      translating,
-      error,
-      generation,
-      inFlight,
+      ...(editing ? { contextTrimmed: false } : {}),
+      ...(editing && push ? {
+        phase: 'idle', translating: false, error: null, generation: this.rt.docGeneration, inFlight: false,
+      } as const : {}),
       ...(code !== undefined && code !== null ? { notice: code } : {}),
       ...extra,
     });

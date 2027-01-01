@@ -100,7 +100,7 @@ function rangesOf(edits: readonly Splice[]) {
 
 // Writers supply simultaneous ranges. Native batches run right to left so
 // coordinates for the remaining edits always refer to the original text.
-function replacements(before: Draft, next: Draft, ranges?: DraftEditSplices) {
+export function replacements(before: Draft, next: Draft, ranges?: DraftEditSplices) {
   const edits: Splice[] = [];
   for (const side of ['source', 'target'] as const) {
     const text = next[side];
@@ -267,7 +267,7 @@ export function editText(
     generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
-    ...(options.eol === '\r\n' || rawValue.includes('\r\n')
+    ...(crlf
       ? side === 'source'
         ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }
@@ -635,7 +635,7 @@ function travel(host: WorkbenchHost, redo: boolean) {
     shareProjection(before, draft);
     patch.draft = draft;
   }
-  move({ kind, serial, patch: inverse });
+  move({ kind: step.kind, serial, patch: inverse });
   host.setState({ ...patch, ...fields, phase: 'idle', translating: false, translationStream: null, error: null,
     generation: host.rt.docGeneration, inFlight: false, contextTrimmed: false, tmReceipt: null });
   return true;
