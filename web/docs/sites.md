@@ -11,12 +11,10 @@ and there is no SLA.
 
 ## Evidence boundaries
 
-- **Repository fact:** This repository is a separately built Hosted / Cloudflare Worker
-  BFF. The browser calls only same-origin `/api/pool`, `/api/terms`,
-  `/api/documents/translations`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
-  `/api/structure-checks` and the on-demand `/api/meta`; the server-side proxy holds the device credential and
-  calls the published `/v1` contract. There is no visitor account system in
-  this application code.
+- **Repository fact:** The browser calls [same-origin API routes](../app/api/)
+  for lookup, translation, review, knowledge and service metadata. The
+  server-side proxy holds the device credential and calls the published
+  `/v1` contract. There is no visitor account system in this application.
 - **Hosted platform control:** the hosting platform owns deployment versions,
   resources and any platform-level access control. Those values are not encoded
   by the application tree. Anonymous reachability does not prove a particular
@@ -26,31 +24,33 @@ and there is no SLA.
   VPS API. The Site contains no second translation pipeline. A documentation
   check or public response is not a fresh attestation of a particular VPS
   process, container or commit.
-- **Current production observation (2026-09-06):** cookie-free requests reached
+- **Production observation (2026-09-06):** cookie-free requests reached
   the public pages and same-origin API; exact lookup and one tested sentence in
   each direction succeeded, while another admitted translation first returned a
   busy response and later succeeded after the suggested wait. This establishes
   the tested behavior, not universal model accuracy or future availability.
-- **Current production observation (2026-09-13):** fresh, cookie-free browser
+- **Production observation (2026-09-13):** fresh, cookie-free browser
   sessions showed the review workbench on the public page. Exact lookups,
   Chinese-to-English sentence translations and one review check succeeded; the
   first lookup attempt returned an upstream timeout and later attempts
   succeeded. The same limits apply: this is tested behavior, not an availability
   promise.
+- **Production observation (2027-01-01):** On [Sites version 84](../../docs/release-history.md)
+  (Web 1.1.19), `/api/capabilities` returned 13 of the 14 features recognized
+  by the proxy. Only `semantic-review-v1` was absent.
 
-`/api/capabilities` reports which optional features the service lists
-(`ambiguous-mention-v1`, `semantic-review-v1`, `structure-check-v1`,
-`document-translation-v1`); any other name is dropped. The probe is not charged to
-the shared pool and its result is cached for a few minutes. An old service that
-answers 404 is treated as listing nothing. `/api/semantic-reviews` sends one
-paired segment to the service's model only when the service lists
+`/api/capabilities` returns the features advertised by Core that appear in
+[`KNOWN_CAPABILITIES`](../lib/semantic-review.js). The probe costs no shared
+quota. The proxy caches successes for five minutes and failures for 30 seconds.
+An upstream 404 produces HTTP 502 (`upstream_not_found`).
+
+`/api/semantic-reviews` sends one paired segment to the service's model
+only when the service lists
 `semantic-review-v1`. It is counted as one translation, and a valid result is
 charged the characters of the longer side, so it shares the translation switch and
 daily allowance. Checking the same segment again is charged again. When
 the service does not list it, the Site answers 503 `semantic_review_unavailable`
-without charging anything. The public Site's Core does not list
-`semantic-review-v1` (the feature is experimental and off by default), so on the
-public Site this path is idle.
+without charging anything. The feature is experimental and off by default.
 
 `/api/structure-checks` forwards a Layer 1 deterministic structure check (Core
 `POST /v1/structure-checks`, `structure-check-v1`, Core ADR 0022) only when the

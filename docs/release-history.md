@@ -695,3 +695,11 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - 独立包和自托管安装脚本锁定 Web 1.1.19，原生内核沿用 0.4.28。Web 合约测试以已发布的 [Core 1.0.24](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.24)（`532342b9`）为基准。
 - [#1084](https://github.com/My-Denia/WuwaTerm/pull/1084) 将容器健康探针改为每 60 秒用 Bash `/dev/tcp` 请求一次 `/healthz`，免去每次启动 Python 的开销。`/healthz` 和 `/metrics` 返回 HTTP 200 时，完成日志改记为 `DEBUG`。
 - 每个 API 进程对同一设备的 `last_used_at` 写入间隔至少 60 秒，每次鉴权仍检查吊销状态和 `devices.db` 是否存在。短句原文未变时，判断词典未命中可复用术语锁定扫描结果。
+
+## 2027-01-01 Core 1.0.25、Web 1.1.19 和 Telegram 0.20.11 上线与 Windows 1.1.16 发布
+
+- [Core 1.0.25](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.25)（`8d1a3169`）已在生产 API 上线，沿用已验证的 4.0.0 双库。生产环境静默 31 秒的对比中，CPU 用量下降 75.8%–84.3%，常规日志中 `/healthz` 的 HTTP 200 记录降至 0 条。
+- 公共站于 `2027-01-01T04:28:00Z` 上线 [Web 1.1.19](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.19)（`7e583caf`）。Sites 第 84 版的提交为 `29d97183b926c64ca04a3950f82cda3e5dd2c916`，部署回执为 `appgdep_6b372b499b5c819197d0ce62b3b19deb`。
+- [Telegram 0.20.11](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.11)（`c02dea4d`）已在生产环境上线。长轮询等待时间为 30 秒，静默期间实测写入 0 B。
+- [Windows 1.1.16](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.16)（`1cea3a4f`）内置 Core 1.0.25、本地 Web 1.1.19 和原生编辑内核 0.4.28。从 1.1.13、1.1.14 或 1.1.15 升级可沿用已更新的 4.0.0 双库。新装且没有词库时，仍需在「查词」页下载并准备词库。
+- 已核对四个发布标签指向的提交，并逐一下载核验 [26 个发布资产](../contracts/products.json)的文件名、大小和 SHA-256（Core 10 个、Web 9 个、Windows 3 个、Telegram 4 个）。
