@@ -272,43 +272,22 @@ pub(super) struct ReviewPartition {
     pub(super) unpaired: bool,
 }
 
-pub(super) fn project_review_slice(
+pub(super) fn project_pair(
     rows: &[Row],
-    pairs: &[crate::segmentation::SegmentPair],
+    p: &crate::segmentation::SegmentPair,
     explicit: bool,
-) -> Result<(Option<Vec<Vec<Link>>>, Vec<Option<&'static str>>, Vec<bool>)> {
-    let mut reasons = Vec::with_capacity(pairs.len());
-    let mut cuts = Vec::with_capacity(pairs.len());
-    let mut i = pairs.first().map_or(0, |p| {
-        rows.partition_point(|r| r.source[1] <= p.source.core_start)
-    });
-    for pair in pairs {
-        while i < rows.len() && rows[i].source[1] <= pair.source.core_start {
-            i += 1;
-        }
-        let row = rows.get(i).filter(|r| r.source[0] < pair.source.core_end);
-        reasons.push(row.filter(|r| r.crossed).map(|_| "order_crossed"));
-        cuts.push(pair.hard_cut && row.is_some_and(|r| r.trusted));
-    }
-    let windows = explicit.then(|| {
-        pairs
-            .iter()
-            .map(|p| {
-                links(
-                    rows,
-                    [p.source.core_start, p.source.core_end],
-                    [p.target.core_start, p.target.core_end],
-                )
-            })
-            .collect::<Vec<_>>()
-    });
-    if windows.as_ref().is_some_and(|list| {
-        list.iter()
-            .any(|part| part.len() > crate::formats::MAX_AUTO_ALIGNMENTS)
-    }) {
+) -> Result<(Vec<Link>, Option<&'static str>, bool)> {
+    let s = [p.source.core_start, p.source.core_end];
+    let t = [p.target.core_start, p.target.core_end];
+    let i = rows.partition_point(|r| r.source[1] <= s[0]);
+    let row = rows.get(i).filter(|r| r.source[0] < s[1]);
+    let reason = row.filter(|r| r.crossed).map(|_| "order_crossed");
+    let cut = p.hard_cut && row.is_some_and(|r| r.trusted);
+    let links = if explicit { links(rows, s, t) } else { vec![] };
+    if links.len() > crate::formats::MAX_AUTO_ALIGNMENTS {
         return Err(INVALID.into());
     }
-    Ok((windows, reasons, cuts))
+    Ok((links, reason, cut))
 }
 
 /// Selection lanes are in reading order on each side. The other index is
@@ -693,31 +672,21 @@ impl Document {
             _ => Some(vec![]),
         }
     }
-    pub(super) fn edited(
-        &self,
-        units: impl Iterator<Item = Unit>,
-        source: Option<Span>,
-        target: Option<Span>,
-    ) -> bool {
-        let t = target.unwrap_or_else(|| whole(&self.target));
-        let mut covered = vec![];
-        for u in units {
-            if let Some(span) = u.t.filter(|&r| overlap(r, t)) {
-                if u.human() || source.is_some_and(|s| !overlap(u.s, s)) {
-                    return true;
-                }
-                covered.push(span);
+    pub(super) fn edited(&self, source: Option<Span>, target: Option<Span>) -> bool {
+        let [mut at, end] = target.unwrap_or_else(|| whole(&self.target));
+        let first = self.partition(Target, |r| r[1] <= at);
+        for &i in &self.target_index().order[first..] {
+            let u = self.at(i);
+            let [x, y] = u.t.unwrap();
+            if x >= end {
+                break;
             }
-        }
-        covered.sort();
-        let mut at = t[0];
-        for [x, y] in covered {
-            if ink(&self.target, [at, x]) {
+            if u.human() || source.is_some_and(|s| !overlap(u.s, s)) || ink(&self.target, [at, x]) {
                 return true;
             }
             at = y;
         }
-        ink(&self.target, [at, t[1]])
+        ink(&self.target, [at, end])
     }
 
     /// A review partition is a view, never a source of correspondence.
@@ -800,7 +769,16 @@ impl Document {
         // sends a term request. Neither binding has to rebuild these windows
         // from all the links or send either text back to the kernel.
         let explicit = merge && !(part.unpaired && self.inferred);
-        let (windows, reasons, cuts) = project_review_slice(&part.rows, &part.pairs, explicit)?;
+        let mut windows = explicit.then(Vec::new);
+        let (mut reasons, mut cuts) = (vec![], vec![]);
+        for p in &part.pairs {
+            let (links, reason, cut) = project_pair(&part.rows, p, explicit)?;
+            if let Some(w) = &mut windows {
+                w.push(links)
+            }
+            reasons.push(reason);
+            cuts.push(cut);
+        }
         Ok(Review {
             whole: (explicit && !segmented)
                 .then(|| links(&part.rows, whole(&self.source), whole(&self.target))),
@@ -857,14 +835,6 @@ impl Document {
     /// and automatic reuse. Displaying a stale translation is allowed,
     /// confirming it or replacing it implicitly is not.
     pub(super) fn memory_row(&self, u: &Unit, pending: &mut Option<plan::Plan>) -> MemoryRow {
-        self.row_with_slot(u, |source| {
-            pending
-                .get_or_insert_with(|| self.plan(plan::View::Slots))
-                .allows(source)
-        })
-    }
-
-    pub(super) fn row_with_slot(&self, u: &Unit, allows: impl FnOnce(Span) -> bool) -> MemoryRow {
         let source = core(&self.source, u.s).unwrap();
         let target = u.t.and_then(|t| core(&self.target, t));
         let trusted = u.trust();
@@ -880,7 +850,10 @@ impl Document {
             automatic: !u.human() && receipt.is_some(),
             receipt: u.record.receipt.clone().filter(|_| trusted),
             previous: u.record.correction_from.clone().filter(|_| trusted),
-            fillable: target.is_none() && allows(source),
+            fillable: target.is_none()
+                && pending
+                    .get_or_insert_with(|| self.plan(plan::View::Slots))
+                    .allows(source),
         }
     }
 

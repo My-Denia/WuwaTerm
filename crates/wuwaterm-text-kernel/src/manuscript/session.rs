@@ -1,9 +1,6 @@
 //! One ordered manuscript, with a bounded timeline of user actions.
 use super::*;
-use std::{
-    collections::VecDeque,
-    mem::{replace, swap},
-};
+use std::{collections::VecDeque, mem::swap};
 mod operations;
 mod windows;
 use windows::ReviewTable;
@@ -84,8 +81,8 @@ pub struct ManuscriptSession {
     stats: UnitStats,
     review: Option<ReviewTable>,
     journal: VecDeque<Transaction>,
-    redo: Vec<Transaction>,
-    group: Option<u64>,
+    redo: VecDeque<Transaction>,
+    group: Option<(u64, HashSet<Arc<str>>)>,
     step: u64,
     next: u64,
 }
@@ -107,14 +104,7 @@ impl ManuscriptSession {
         confirmed: Vec<Span>,
     ) -> Result<Self> {
         let mut doc = Document::empty(key.into(), source.into(), target.into())?;
-        let pairs = alignments.map(|a| {
-            a.into_iter()
-                .map(|(s, t)| Pair {
-                    source: s.into(),
-                    target: t.map(Into::into),
-                })
-                .collect()
-        });
+        let pairs = alignments.map(|v| v.into_iter().map(Pair::from).collect());
         doc.reopen(pairs, confirmed)?;
         Ok(Self::from_document(doc))
     }
@@ -131,6 +121,7 @@ impl ManuscriptSession {
     }
 
     pub(super) fn from_document(doc: Document) -> Self {
+        doc.target_index();
         Self {
             stats: doc.unit_stats(),
             doc,
@@ -139,7 +130,7 @@ impl ManuscriptSession {
             overview: OnceLock::new(),
             review: None,
             journal: VecDeque::new(),
-            redo: vec![],
+            redo: VecDeque::new(),
             group: None,
             step: 0,
             next: 1,
@@ -163,11 +154,18 @@ impl ManuscriptSession {
         if self.group.is_some() {
             return Err("group already open".into());
         }
-        self.group = Some(self.step);
+        self.group = Some((self.step, HashSet::new()));
         Ok(())
     }
     pub fn end_group(&mut self) -> Result<()> {
-        self.group.take().ok_or("no open group")?;
+        let (start, ids) = self.group.take().ok_or("no open group")?;
+        if self.step != start {
+            let last = self.journal.back_mut().unwrap();
+            let UndoEntry::Snapshot(before) = &last.entry else {
+                unreachable!()
+            };
+            last.delta = edit::structural_delta(&before.units, &self.doc.units, &ids);
+        }
         Ok(())
     }
 
@@ -228,7 +226,12 @@ impl ManuscriptSession {
 
     // Applying a transaction turns it into its own inverse. Snapshots restore
     // both ropes directly. Only a batch needs intermediate text for splices.
-    fn exchange(&mut self, entry: &mut UndoEntry, splices: &mut [Splice]) {
+    fn exchange(
+        &mut self,
+        entry: &mut UndoEntry,
+        splices: &mut [Splice],
+        restore: Option<UnitStats>,
+    ) {
         let mut scratch =
             (splices.len() > 1).then(|| [self.doc.source.clone(), self.doc.target.clone()]);
         for e in splices.iter_mut().rev() {
@@ -288,7 +291,7 @@ impl ManuscriptSession {
         if let UndoEntry::Snapshot(other) = entry {
             swap(&mut self.doc, other);
             self.summary.take();
-            self.stats = self.doc.unit_stats();
+            self.stats = restore.unwrap_or_else(|| self.doc.unit_stats());
         }
     }
 
@@ -309,7 +312,7 @@ impl ManuscriptSession {
             })
             .collect();
         if let [e] = edits.as_slice()
-            && self.group != Some(self.step)
+            && self.group.as_ref().is_none_or(|g| g.0 != self.step)
             && let Some((entry, delta)) = self.local(e)
         {
             let typing =
@@ -332,16 +335,19 @@ impl ManuscriptSession {
     ) -> Step {
         let stats = self.stats;
         splices.reverse();
-        self.exchange(&mut entry, &mut splices);
+        self.exchange(&mut entry, &mut splices, None);
         let review = self.refresh_review(&delta, &splices);
         let next = typing.map(|(s, p)| (s, p + 1));
-        if self.group.is_some_and(|start| start != self.step) {
-            let last = self.journal.back_mut().unwrap();
-            last.splices.extend(splices);
-            let UndoEntry::Snapshot(before) = &last.entry else {
-                unreachable!()
-            };
-            last.delta = edit::structural_delta(&before.units, &self.doc.units, &HashSet::new());
+        if let Some((_, ids)) = &mut self.group {
+            ids.extend(
+                delta
+                    .changed_units
+                    .iter()
+                    .map(|&i| self.doc.units[i].record.id.clone()),
+            );
+        }
+        if self.group.as_ref().is_some_and(|g| g.0 != self.step) {
+            self.journal.back_mut().unwrap().splices.extend(splices);
         } else if coalesce
             && self.redo.is_empty()
             && typing.is_some()
@@ -393,7 +399,7 @@ impl ManuscriptSession {
         self.undo_to(self.journal.back().ok_or("nothing to undo")?.before)
     }
     pub fn redo(&mut self) -> Result<Step> {
-        self.redo_to(self.redo.last().ok_or("nothing to redo")?.after)
+        self.redo_to(self.redo.back().ok_or("nothing to redo")?.after)
     }
     pub fn undo_to(&mut self, id: u64) -> Result<Step> {
         self.seek(id, false)
@@ -406,28 +412,19 @@ impl ManuscriptSession {
         if self.group.is_some() {
             return Err("group still open".into());
         }
+        let stack = if forward { &self.redo } else { &self.journal };
+        let dest = |r: &Transaction| if forward { r.after } else { r.before };
+        let mut path = stack.iter().rev();
         let mut structural = false;
-        let mut found = id == self.step;
-        for r in self
-            .redo
-            .iter()
-            .rev()
-            .filter(|_| forward)
-            .chain(self.journal.iter().rev().filter(|_| !forward))
-        {
-            if found {
-                break;
-            }
-            structural |= r.delta.structural_change;
-            found = (if forward { r.after } else { r.before }) == id;
-        }
-        if !found {
-            return Err(if forward {
+        let mut at = self.step;
+        while at != id {
+            let r = path.next().ok_or(if forward {
                 "unknown redo step"
             } else {
                 "unknown undo step"
-            }
-            .into());
+            })?;
+            structural |= r.delta.structural_change;
+            at = dest(r);
         }
         let before = structural.then(|| self.doc.units.clone());
         let mut touched = HashSet::new();
@@ -436,29 +433,27 @@ impl ManuscriptSession {
         let mut review = None;
         while self.step != id {
             let mut r = if forward {
-                self.redo.pop().unwrap()
+                self.redo.pop_back().unwrap()
             } else {
                 self.journal.pop_back().unwrap()
             };
-            if structural && !forward {
+            let mut record_touches = |doc: &Document| {
                 touched.extend(
                     r.delta
                         .changed_units
                         .iter()
-                        .map(|&i| self.doc.units[i].record.id.clone()),
+                        .map(|&i| doc.units[i].record.id.clone()),
                 );
+            };
+            if structural && !forward {
+                record_touches(&self.doc)
             }
             splices.extend(r.splices.iter().rev().cloned());
             let stats = self.stats;
-            self.exchange(&mut r.entry, &mut r.splices);
-            self.stats = replace(&mut r.stats, stats);
+            self.exchange(&mut r.entry, &mut r.splices, Some(r.stats));
+            r.stats = stats;
             if structural && forward {
-                touched.extend(
-                    r.delta
-                        .changed_units
-                        .iter()
-                        .map(|&i| self.doc.units[i].record.id.clone()),
-                );
+                record_touches(&self.doc)
             }
             if let Some(mut d) = self.refresh_review(&r.delta, &r.splices) {
                 if let Some(prev) = review.take() {
@@ -472,7 +467,7 @@ impl ManuscriptSession {
                 self.journal.push_back(r)
             } else {
                 self.step = r.before;
-                self.redo.push(r)
+                self.redo.push_back(r)
             }
         }
         let delta = if let Some(before) = before {
@@ -526,6 +521,13 @@ pub struct UnitPosition {
 }
 
 impl ManuscriptSession {
+    fn count_on(&self, side: Side) -> usize {
+        match side {
+            Source => self.stats.total,
+            Target => self.stats.linked,
+        }
+    }
+
     fn rank_at(&self, side: Side, at: usize) -> usize {
         let d = &self.doc;
         let i = d.partition(side, |r| r[0] <= at).saturating_sub(1);
@@ -538,11 +540,7 @@ impl ManuscriptSession {
     }
 
     pub fn step_unit(&self, side: Side, at: usize, delta: isize) -> Option<UnitPosition> {
-        let count = if side == Source {
-            self.stats.total
-        } else {
-            self.stats.linked
-        };
+        let count = self.count_on(side);
         let index = self.rank_at(side, at).checked_add_signed(delta)?;
         if index >= count {
             return None;
@@ -566,11 +564,7 @@ impl ManuscriptSession {
         }
         let d = &self.doc;
         let i = d.partition(side, |r| r[0] <= at);
-        let n = if side == Source {
-            self.stats.total
-        } else {
-            self.stats.linked
-        };
+        let n = self.count_on(side);
         let trusted = |&j: &usize| d.units[d.index(side, j)].trust();
         let u = (0..i)
             .rev()

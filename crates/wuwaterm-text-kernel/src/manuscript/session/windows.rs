@@ -2,7 +2,7 @@
 //! to a source occurrence, so moving an entire suffix changes no windows.
 use super::*;
 use crate::segmentation::{PairStatus, Region, SEGMENT_LIMIT, SEGMENTATION_VERSION, SegmentPair};
-use review::{Link, project_review_slice};
+use review::{Link, project_pair};
 
 #[derive(Clone)]
 struct Window {
@@ -188,11 +188,10 @@ impl ReviewTable {
             || e.end > y
             || e.text.chars().any(space)
             || body.slice(e.start..e.end).chars().any(space)
-            || e.start == e.end && (x == e.start || y == e.start)
         {
             return None;
         }
-        let mut p = w.pair(&d);
+        let mut p = w.pair(d);
         let r = if e.side == Source {
             &mut p.source
         } else {
@@ -231,28 +230,27 @@ impl ReviewTable {
         Some(j)
     }
 
-    fn project(&mut self, s: &ManuscriptSession, p: SegmentPair) -> Result<&Projection> {
+    fn project(&mut self, d: &Document, i: usize) -> Result<&Projection> {
+        let p = self.windows[i].pair(d);
         let w = &mut self.windows[p.index];
         if w.cache.is_none() {
             let a = [p.source.core_start, p.source.core_end];
             let b = [p.target.core_start, p.target.core_end];
 
-            let rows = s.doc.rows_in(s.doc.range(a));
+            let rows = d.rows_in(w.units.clone());
             // Only a wholly inferred document delegates to sentence matching.
-            let explicit = !(self.unpaired && s.doc.inferred);
-            let (links, reasons, cuts) = project_review_slice(&rows, &[p], self.merge && explicit)?;
-            let key = s
-                .doc
-                .review_key(a, b, explicit, |_| review::links(&rows, a, b));
+            let explicit = !(self.unpaired && d.inferred);
+            let (links, reason, cut) = project_pair(&rows, &p, self.merge && explicit)?;
+            let key = d.review_key(a, b, explicit, |_| review::links(&rows, a, b));
             w.cache = Some(Projection {
-                links: links.map(|mut l| l.pop().unwrap()).unwrap_or_default(),
+                links,
                 key,
                 hashes: [
-                    protection::hash(&s.doc.source, a),
-                    protection::hash(&s.doc.target, b),
+                    protection::hash(&d.source, a),
+                    protection::hash(&d.target, b),
                 ],
-                reason: reasons[0],
-                cut: cuts[0],
+                reason,
+                cut,
             });
         }
         Ok(w.cache.as_ref().unwrap())
@@ -260,24 +258,23 @@ impl ReviewTable {
 }
 
 impl ManuscriptSession {
-    fn with_review<T>(
-        &mut self,
-        limit: usize,
-        merge: bool,
-        run: impl FnOnce(&Self, &mut ReviewTable) -> Result<T>,
-    ) -> Result<T> {
+    fn table(&mut self, settings: Option<(usize, bool)>) -> Result<(&Document, &mut ReviewTable)> {
+        let (limit, merge) = settings
+            .or_else(|| self.review.as_ref().map(|t| (t.limit, t.merge)))
+            .unwrap_or((SEGMENT_LIMIT, true));
         if limit == 0 {
             return Err(INVALID.into());
         }
-        let mut table = self
+        if self
             .review
-            .take()
-            .filter(|t| t.limit == limit && t.merge == merge)
-            .unwrap_or_else(|| ReviewTable::new(self, limit, merge));
-        table.prepare(&self.doc);
-        let result = run(self, &mut table);
-        self.review = Some(table);
-        result
+            .as_ref()
+            .is_none_or(|t| t.limit != limit || t.merge != merge)
+        {
+            self.review = Some(ReviewTable::new(self, limit, merge));
+        }
+        let t = self.review.as_mut().unwrap();
+        t.prepare(&self.doc);
+        Ok((&self.doc, t))
     }
 
     pub fn review_slice(&mut self, from: usize, to: usize) -> Result<ReviewSlice> {
@@ -291,75 +288,61 @@ impl ManuscriptSession {
         from: usize,
         to: usize,
     ) -> Result<ReviewSlice> {
-        self.with_review(limit, merge, |s, t| {
-            let total = t.windows.len();
-            let from = from.min(total);
-            let to = to.min(total).max(from);
-            let mut out = ReviewSlice {
-                from,
-                to,
-                total,
-                version: t.version,
-                windows: (merge && !(t.unpaired && s.doc.inferred)).then(Vec::new),
-                pairs: vec![],
-                reasons: vec![],
-                cuts: vec![],
-            };
-            for i in from..to {
-                let p = t.windows[i].pair(&s.doc);
-                let cached = t.project(s, p)?;
-                out.pairs.push(p);
-                if let Some(links) = &mut out.windows {
-                    links.push(cached.links.clone());
-                }
-                out.reasons.push(cached.reason);
-                out.cuts.push(cached.cut);
+        let (d, t) = self.table(Some((limit, merge)))?;
+        let total = t.windows.len();
+        let from = from.min(total);
+        let to = to.min(total).max(from);
+        let mut out = ReviewSlice {
+            from,
+            to,
+            total,
+            version: t.version,
+            windows: (merge && !(t.unpaired && d.inferred)).then(Vec::new),
+            pairs: vec![],
+            reasons: vec![],
+            cuts: vec![],
+        };
+        for i in from..to {
+            let p = t.windows[i].pair(d);
+            let cached = t.project(d, i)?;
+            out.pairs.push(p);
+            if let Some(links) = &mut out.windows {
+                links.push(cached.links.clone());
             }
-            Ok(out)
-        })
+            out.reasons.push(cached.reason);
+            out.cuts.push(cached.cut);
+        }
+        Ok(out)
     }
 
     pub fn review_hashes(&mut self, from: usize, to: usize) -> Result<Vec<[String; 2]>> {
-        let (limit, merge) = self
-            .review
-            .as_ref()
-            .map_or((SEGMENT_LIMIT, true), |t| (t.limit, t.merge));
-        self.with_review(limit, merge, |s, t| {
-            (from..to.min(t.windows.len()))
-                .map(|i| {
-                    let p = t.windows[i].pair(&s.doc);
-                    Ok(t.project(s, p)?.hashes.clone())
-                })
-                .collect()
-        })
+        let (d, t) = self.table(None)?;
+        (from..to.min(t.windows.len()))
+            .map(|i| Ok(t.project(d, i)?.hashes.clone()))
+            .collect()
     }
 
     /// Range lookup is independent of the active review partition. A link
     /// crossed by a unit outside the queried range cannot certify its interior.
     pub fn review_keys_for_ranges(&self, ranges: &[[Span; 2]]) -> Vec<Option<String>> {
-        let explicit = !(self.stats.total == self.stats.pending && self.doc.inferred);
+        let d = &self.doc;
+        let explicit = !(self.stats.total == self.stats.pending && d.inferred);
+        let crossed = &d.target_index().crossed;
         ranges
             .iter()
             .map(|&[s, t]| {
-                self.doc.review_key(s, t, explicit, |units| {
-                    units
+                d.review_key(s, t, explicit, |ranks| {
+                    ranks
                         .filter_map(|i| {
-                            if self
-                                .doc
-                                .target_index()
-                                .crossed
-                                .get(i)
-                                .copied()
-                                .unwrap_or(false)
-                            {
+                            if crossed.get(i) == Some(&true) {
                                 return None;
                             }
-                            let u = self.doc.at(i);
+                            let u = d.at(i);
                             review::link(
                                 s,
                                 t,
-                                core(&self.doc.source, u.s)?,
-                                core(&self.doc.target, u.t?)?,
+                                core(&d.source, u.s)?,
+                                core(&d.target, u.t?)?,
                                 u.trust(),
                             )
                         })
@@ -370,18 +353,10 @@ impl ManuscriptSession {
     }
 
     pub fn review_keys(&mut self) -> Result<Vec<Option<String>>> {
-        let (limit, merge) = self
-            .review
-            .as_ref()
-            .map_or((SEGMENT_LIMIT, true), |t| (t.limit, t.merge));
-        self.with_review(limit, merge, |s, t| {
-            (0..t.windows.len())
-                .map(|i| {
-                    let p = t.windows[i].pair(&s.doc);
-                    Ok(t.project(s, p)?.key.clone())
-                })
-                .collect()
-        })
+        let (d, t) = self.table(None)?;
+        (0..t.windows.len())
+            .map(|i| Ok(t.project(d, i)?.key.clone()))
+            .collect()
     }
 }
 

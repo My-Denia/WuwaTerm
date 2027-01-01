@@ -33,7 +33,26 @@ returned `step_id` with UI metadata. Step 0 is the initial revision. Pass
 An IME commit is one net replacement. Undo and redo return editor splices
 in application order and a unit delta. Python returns each splice as
 `(side, start, end, text)`. The journal retains 50 transactions. A new edit
-after undo discards the redo branch.
+after undo discards the redo branch. Each step includes the current `stats`
+and `info`, so an editor can refresh both from one reply.
+
+Wrap a single user action such as streamed delivery in `begin_group()` and
+`end_group()` (JS `beginGroup()` and `endGroup()`). Close it in a finally
+block. The first write, including a mark, allocates one step ID. All
+subsequent writes reuse it. Empty groups cost no history. A failed request
+leaves earlier successful writes in the group. Close the group before
+undo, redo or an independent edit. Groups cannot nest. Use `undo_to` and
+`redo_to` (JS `undoTo` and `redoTo`) with retained step IDs. `fork()`
+copies the current timeline into an independent session. Free both JS
+handles when done.
+
+For paragraph navigation use `step_unit(side, at, delta)` (JS `stepUnit`).
+The zero-based index and count follow the chosen side's reading order.
+The target side visits only linked units. Delta zero selects the current
+unit, negative values go back and positive values advance. The result
+includes scalar `source_start`, `source_end`, `target_start` and `target_end`.
+Missing translations have null target coordinates. A step outside the
+unit list returns null. Navigation never starts a review partition.
 
 Use `info()` for document identity, progress and any delivery hint.
 `delivery_check()` in Python and `deliveryCheck()` in JS return just the
@@ -65,8 +84,11 @@ and can reopen v1–v7 files through the existing migration paths. When a
 historical alignment no longer fits, JSON open preserves both texts and
 marks the units uncertain. Plans, file
 state, structural transactions and streaming deliveries can inspect the
-whole manuscript. Ordinary typing updates the touching records and the
-offset index on the edited side.
+whole manuscript. Ordinary typing changes one unit and a suffix offset on the
+edited side. Moving the edit point adjusts only intervening spans.
+Structural history shares Rope roots and snapshots the ordered units.
+For an active partition, a structural change computes the exact window
+count immediately and defers window caches until the next read.
 
 A manuscript has a durable ID and ordered source units. Each unit has its
 own ID, source range, optional target range, provenance and any recorded

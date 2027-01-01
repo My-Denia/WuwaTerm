@@ -129,7 +129,7 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
         }
         Action::UnitStats => return observed(doc.unit_stats()),
         Action::Edited { source, target } => {
-            return observed(doc.edited(doc.iter(), source, target));
+            return observed(doc.edited(source, target));
         }
         Action::Protection {
             range,

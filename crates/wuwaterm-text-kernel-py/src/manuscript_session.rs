@@ -17,24 +17,17 @@ fn step(py: Python<'_>, result: Result<Step, String>) -> PyResult<Bound<'_, PyAn
     // the kernel's Serde contract, with no intermediate JSON string.
     let splices = std::mem::take(&mut s.splices);
     let out = pythonize(py, &s)?;
-    out.set_item(
-        "splices",
-        splices
-            .into_iter()
-            .map(|e| {
-                (
-                    if e.side == Side::Source {
-                        "source"
-                    } else {
-                        "target"
-                    },
-                    e.start,
-                    e.end,
-                    e.text,
-                )
-            })
-            .collect::<Vec<_>>(),
-    )?;
+    let tuples: Vec<_> = splices
+        .into_iter()
+        .map(|e| {
+            let side = match e.side {
+                Side::Source => "source",
+                Side::Target => "target",
+            };
+            (side, e.start, e.end, e.text)
+        })
+        .collect();
+    out.set_item("splices", tuples)?;
     Ok(out)
 }
 

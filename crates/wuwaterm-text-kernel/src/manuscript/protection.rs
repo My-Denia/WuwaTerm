@@ -84,13 +84,11 @@ impl Document {
     }
 
     fn targets(&self) -> Vec<(Span, usize)> {
-        let mut items: Vec<_> = self
+        self.target_index()
+            .order
             .iter()
-            .enumerate()
-            .filter_map(|(i, u)| u.t.map(|t| (t, i)))
-            .collect();
-        items.sort_unstable();
-        items
+            .map(|&i| (self.at(i).t.unwrap(), i))
+            .collect()
     }
 
     /// Only v6/v7 and the obsolete tape state need a hash lookup. First

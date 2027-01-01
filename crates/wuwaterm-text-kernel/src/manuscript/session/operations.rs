@@ -21,20 +21,20 @@ impl ManuscriptSession {
 
     pub fn info(&self) -> &ManuscriptInfo {
         self.info.get_or_init(|| {
-            self.doc.info_for(
+            let d = &self.doc;
+            let selected = (self.stats.unlinked == 0).then(|| {
+                self.summary
+                    .get_or_init(|| {
+                        (0..self.stats.total)
+                            .filter(|&i| d.summary_candidate(&d.at(i)))
+                            .collect()
+                    })
+                    .as_slice()
+            });
+            d.info_for(
                 self.stats.segmented,
                 self.stats.linked != 0,
-                self.doc.progress((self.stats.unlinked == 0).then(|| {
-                    self.summary
-                        .get_or_init(|| {
-                            self.doc
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(i, u)| self.doc.summary_candidate(&u).then_some(i))
-                                .collect()
-                        })
-                        .as_slice()
-                })),
+                d.progress(selected),
             )
         })
     }
@@ -53,7 +53,7 @@ impl ManuscriptSession {
 
     pub fn mark(&mut self, ranges: Option<Vec<Span>>, over: Option<Span>) -> Result<()> {
         let tickets = Arc::new(self.doc.dispatch(ranges, over)?);
-        if self.group == Some(self.step) {
+        if self.group.as_ref().is_some_and(|g| g.0 == self.step) {
             let mut doc = self.doc.clone();
             doc.tickets = tickets;
             self.structural(doc, vec![]);
@@ -106,22 +106,10 @@ impl ManuscriptSession {
     }
 
     pub fn split_unit(&mut self, source: Span, target: Span) -> Result<Step> {
-        self.align(
-            vec![Pair {
-                source: source.into(),
-                target: Some(target.into()),
-            }],
-            "order",
-        )
+        self.align(vec![(source, Some(target)).into()], "order")
     }
     pub fn merge_units(&mut self, source: Span, target: Span) -> Result<Step> {
-        self.align(
-            vec![Pair {
-                source: source.into(),
-                target: Some(target.into()),
-            }],
-            "align",
-        )
+        self.align(vec![(source, Some(target)).into()], "align")
     }
     pub fn transfer(
         &mut self,
@@ -145,30 +133,21 @@ impl ManuscriptSession {
     }
 
     pub fn land_json(&mut self, request: &str) -> Result<String> {
-        self.land_action(serde_json::from_str(request).map_err(|_| INVALID)?)
-    }
-
-    fn land_action(&mut self, action: Action) -> Result<String> {
-        let Action::Land {
-            range,
-            sent,
-            text,
-            human,
-            refs,
-        } = action
-        else {
+        let action = serde_json::from_str(request).map_err(|_| INVALID)?;
+        if !matches!(action, Action::Land { .. }) {
             return Err(INVALID.into());
-        };
-        encode(
-            self.deliver(range, &sent, &text, human, refs)?
-                .map(|(step, landing)| json!({"step":step,"landing":landing})),
-        )
+        }
+        self.request(action)
     }
 
     /// JSON boundary for WASM and infrequent nested Python requests.
     /// Save returns raw state JSON, never a JSON-encoded string.
     pub fn request_json(&mut self, input: &str) -> Result<String> {
-        match serde_json::from_str(input).map_err(|_| INVALID)? {
+        self.request(serde_json::from_str(input).map_err(|_| INVALID)?)
+    }
+
+    fn request(&mut self, action: Action) -> Result<String> {
+        match action {
             Action::Undo => encode(self.undo()?),
             Action::Redo => encode(self.redo()?),
             Action::UndoTo { step_id } => encode(self.undo_to(step_id)?),
@@ -194,15 +173,7 @@ impl ManuscriptSession {
             Action::Text { side } => encode(self.doc.body(side).to_string()),
             Action::ReviewMap(mapping) => encode(mapping.resolve()?),
             Action::ReviewPositions { edits, ranges } => encode(review::positions(edits, ranges)?),
-            Action::Edited { source, target } => {
-                let d = &self.doc;
-                let [a, b] = target.unwrap_or_else(|| whole(&self.doc.target));
-                let ranks = d.partition(Target, |r| r[1] <= a)..d.partition(Target, |r| r[0] < b);
-                encode(
-                    self.doc
-                        .edited(ranks.map(|i| d.at(d.index(Target, i))), source, target),
-                )
-            }
+            Action::Edited { source, target } => encode(self.doc.edited(source, target)),
             Action::Edit { edits, coalesce } => encode(self.edit_batch(edits, coalesce)?),
             Action::Focus { side, at } => encode(self.focus(side, at)),
             Action::Reading { side, at } => encode(self.reading(side, at)),
@@ -278,7 +249,16 @@ impl ManuscriptSession {
                     .collect();
                 encode(self.structural(doc, splices))
             }
-            action @ Action::Land { .. } => self.land_action(action),
+            Action::Land {
+                range,
+                sent,
+                text,
+                human,
+                refs,
+            } => encode(
+                self.deliver(range, &sent, &text, human, refs)?
+                    .map(|(step, landing)| json!({"step":step,"landing":landing})),
+            ),
             Action::Open { .. } => Err(INVALID.into()),
             Action::Pairing => encode(self.doc.pairing_for()),
             Action::ReviewLinks => encode(self.doc.links_for()),

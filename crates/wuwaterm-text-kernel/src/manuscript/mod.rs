@@ -180,6 +180,15 @@ struct Pair {
     target: Option<Range>,
 }
 
+impl From<(Span, Option<Span>)> for Pair {
+    fn from((source, target): (Span, Option<Span>)) -> Self {
+        Self {
+            source: source.into(),
+            target: target.map(Into::into),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct Seed {
     start: usize,
@@ -384,29 +393,37 @@ impl Document {
     }
 
     fn partition(&self, side: Side, test: impl Fn(Span) -> bool) -> usize {
-        let (gap, shift) = self.gaps[side as usize];
-        let (mut lo, mut hi) = (
-            0,
-            if side == Source {
-                self.units.len()
-            } else {
-                self.target_index().order.len()
-            },
-        );
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let span = self.units[self.index(side, mid)].range(side).unwrap();
-            if test(if mid < gap {
-                span
-            } else {
-                shifted(span, shift)
-            }) {
-                lo = mid + 1
-            } else {
-                hi = mid
+        fn split<T>(
+            rows: &[T],
+            (gap, shift): (usize, isize),
+            span: impl Fn(&T) -> Span,
+            test: impl Fn(Span) -> bool,
+        ) -> usize {
+            let (left, right) = rows.split_at(gap);
+            let suffix = |u: &T| test(shifted(span(u), shift));
+            if let Some((last, rest)) = left.split_last()
+                && !test(span(last))
+            {
+                if rest.last().is_none_or(|u| test(span(u))) {
+                    return rest.len();
+                }
+                return rest.partition_point(|u| test(span(u)));
             }
+            if right.first().is_none_or(|u| !suffix(u)) {
+                return gap;
+            }
+            gap + right.partition_point(suffix)
         }
-        lo
+        let gap = self.gaps[side as usize];
+        match side {
+            Source => split(&self.units, gap, |u| u.s, test),
+            Target => split(
+                &self.target_index().order,
+                gap,
+                |&i| self.units[i].t.unwrap(),
+                test,
+            ),
+        }
     }
 
     fn range(&self, [a, b]: Span) -> std::ops::Range<usize> {
@@ -459,8 +476,8 @@ impl Document {
         let mut doc = self.clone();
         if self.gaps.iter().any(|&(_, shift)| shift != 0) {
             doc.units = Arc::new(self.iter().collect());
-            doc.gaps = Default::default();
         }
+        doc.gaps = Default::default();
         doc
     }
 
@@ -477,37 +494,25 @@ impl Document {
 
     fn target_index(&self) -> &Arc<TargetIndex> {
         self.target_index.get_or_init(|| {
-            let mut order = Vec::new();
-            let mut monotonic = true;
-            let mut last_end = 0usize;
-            for (i, u) in self.units.iter().enumerate() {
-                if let Some(t) = u.t {
-                    if t[0] < last_end {
-                        monotonic = false;
-                    }
-                    last_end = last_end.max(t[1]);
-                    order.push(i);
-                }
-            }
-            if !monotonic {
-                order.sort_unstable_by_key(|&i| self.units[i].t.unwrap()[0]);
-            }
+            let linked = || {
+                self.units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, u)| u.t.map(|_| i))
+            };
+            let mut order: Vec<_> = linked().collect();
             let mut ranks = vec![];
             let mut crossed = vec![];
-            if !monotonic {
+            let start = |&i: &usize| self.units[i].t.unwrap()[0];
+            if !order.is_sorted_by_key(start) {
+                order.sort_unstable_by_key(start);
                 ranks.resize(self.units.len(), 0);
                 for (rank, &i) in order.iter().enumerate() {
                     ranks[i] = rank;
                 }
                 // A cut is open until both prefixes cover the same links.
                 let (mut high, mut open) = (0, false);
-                for (rank, (i, _)) in self
-                    .units
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, u)| u.t.is_some())
-                    .enumerate()
-                {
+                for (rank, i) in linked().enumerate() {
                     high = high.max(ranks[i]);
                     if open || high > rank {
                         crossed.resize(i + 1, false);

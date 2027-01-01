@@ -56,6 +56,20 @@ for (let i = 0; i < 20; ++i) {
   assert.deepEqual(session.reviewKeysForRanges([]), []);
   const step = session.editText("target", 0, 0, "🌙");
   assert.deepEqual(step.delta.changed_units, [0]);
+  assert.deepEqual(step.stats, session.unitStats());
+  assert.deepEqual(step.info, session.info());
+  assert.deepEqual(session.stepUnit("target", 1, 0), {
+    source_start: 0, source_end: 2, target_start: 0, target_end: 5, index: 0, count: 1,
+  });
+  const branch = session.fork();
+  branch.beginGroup();
+  branch.editText("source", 1, 1, "a");
+  const grouped = branch.editText("target", 1, 1, "b");
+  branch.endGroup();
+  assert.equal(branch.undo().step_id, step.step_id);
+  assert.equal(branch.saveStateJson(), session.saveStateJson());
+  assert.equal(branch.redoTo(grouped.step_id).splices.length, 2);
+  branch.free();
   assert.deepEqual(step.review, { changed_windows: [0], window_count: 1, window_structural_change: false });
   assert.equal(session.unitStats().target_non_ws_chars, 5);
   assert.equal(session.reviewSlice(0, 1).pairs[0].target.end, 5);
