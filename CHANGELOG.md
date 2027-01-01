@@ -7,10 +7,25 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.27 - 2027-01-01
+
 - Sentence and document translation now offer category-labelled glossary
   choices in both directions. The model sees names in context, including
   ambiguous names and ordinary words. Exact lookups still bypass the model,
-  and protected markup still has to survive translation.
+  and protected markup still has to survive translation. Each batch scans
+  the glossary once. Translation no longer runs a separate knowledge search
+  (#1116, #1117, #1119, #1121).
+- Fuzzy dictionary search now uses RapidFuzz. Native wheel 0.4.30 shares
+  Unicode 16.0 and markup handling across text operations (#1099, #1100).
+- JSON imports reject duplicate keys in the same object. Clearing a quoted
+  CSV or TSV translation preserves the empty quotes on export (#1101).
+- Standalone Core bundles Web 1.1.21 (`67e823d0`), also the self-host
+  installer default. Typing and review decisions share one undo history.
+  New paragraphs can fill vacant translation slots when the surrounding
+  text makes the alignment clear (#1104, #1112, #1115, #1120).
+- If you install the Core wheel with `--no-deps`, install the new runtime
+  dependencies `cachetools>=8.0,<9`, `rapidfuzz>=3.10,<4` and
+  `tenacity>=9.0,<10` alongside the matching native wheel.
 
 ## 1.0.26 - 2027-01-01
 
