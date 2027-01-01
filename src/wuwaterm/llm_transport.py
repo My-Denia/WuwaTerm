@@ -23,16 +23,17 @@ import re
 import ssl
 import threading
 import time
-from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Literal, Protocol, TypeVar, get_args
 
 import httpx
+from cachetools import LRUCache
+from tenacity import AsyncRetrying, RetryCallState, stop_after_attempt
 
 from . import request_trace
 from .provider_capabilities import (
@@ -502,7 +503,9 @@ _PARAM_WORD_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 _ENDPOINT_ADAPTATIONS_MAX_ENTRIES = 128
 _ENDPOINT_ADAPTATIONS_LOCK = threading.Lock()
-_ENDPOINT_STATES: OrderedDict[str, dict[tuple[str, str], str]] = OrderedDict()
+_ENDPOINT_STATES: LRUCache[str, dict[tuple[str, str], str]] = LRUCache(
+    maxsize=_ENDPOINT_ADAPTATIONS_MAX_ENTRIES
+)
 
 
 def clear_endpoint_parameter_adaptations() -> None:
@@ -529,10 +532,7 @@ def _param_val_key(param: str, value: Any) -> str:
 def _get_endpoint_state(endpoint_key: str) -> dict[tuple[str, str], str]:
     with _ENDPOINT_ADAPTATIONS_LOCK:
         state = _ENDPOINT_STATES.get(endpoint_key)
-        if state is None:
-            return {}
-        _ENDPOINT_STATES.move_to_end(endpoint_key)
-        return dict(state)
+        return dict(state) if state is not None else {}
 
 
 def _record_endpoint_success(
@@ -545,13 +545,13 @@ def _record_endpoint_success(
     if not remembered and keep_thinking_key is None:
         return
     with _ENDPOINT_ADAPTATIONS_LOCK:
-        state = _ENDPOINT_STATES.setdefault(endpoint_key, {})
+        state = _ENDPOINT_STATES.get(endpoint_key)
+        if state is None:
+            state = {}
+            _ENDPOINT_STATES[endpoint_key] = state
         if keep_thinking_key is not None:
             state.setdefault(("thinking", keep_thinking_key), "keep")
         state.update(remembered)
-        _ENDPOINT_STATES.move_to_end(endpoint_key)
-        while len(_ENDPOINT_STATES) > _ENDPOINT_ADAPTATIONS_MAX_ENTRIES:
-            _ENDPOINT_STATES.popitem(last=False)
 
 
 def _apply_endpoint_adaptations(
@@ -1071,6 +1071,72 @@ def _transient_retry_delay(
     return None
 
 
+_T = TypeVar("_T")
+
+
+async def _await_with_budget_cancel(
+    coro: Coroutine[Any, Any, _T],
+    active_budget: ExecutionBudgetGuard | None,
+) -> _T:
+    """Await ``coro``, cancelling it immediately if ``active_budget`` cancels."""
+    add_cancel_callback = (
+        getattr(active_budget, "add_cancel_callback", None)
+        if active_budget is not None
+        else None
+    )
+    if active_budget is None or not callable(add_cancel_callback):
+        result = await coro
+        if active_budget is not None and active_budget.is_cancelled:
+            request_trace.note_cancelled()
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+            )
+        return result
+
+    loop = asyncio.get_running_loop()
+    task: asyncio.Task[_T] = asyncio.create_task(coro)
+
+    def _cancel_task() -> None:
+        if task.done():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            task.cancel()
+        else:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(task.cancel)
+
+    remove_cancel_cb = add_cancel_callback(_cancel_task)
+    try:
+        if active_budget.is_cancelled:
+            _cancel_task()
+        result = await task
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+        current = asyncio.current_task()
+        outer_cancelling = current is not None and current.cancelling() > 0
+        if not outer_cancelling and active_budget.is_cancelled:
+            request_trace.note_cancelled()
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+            ) from None
+        raise
+    finally:
+        remove_cancel_cb()
+    if active_budget.is_cancelled:
+        request_trace.note_cancelled()
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+        )
+    return result
+
+
 async def _sleep_with_cancel(
     delay: float,
     active_budget: ExecutionBudgetGuard | None,
@@ -1083,65 +1149,11 @@ async def _sleep_with_cancel(
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
             )
         return
-    add_cancel_callback = (
-        getattr(active_budget, "add_cancel_callback", None)
-        if active_budget is not None
-        else None
-    )
-    if active_budget is None or not callable(add_cancel_callback):
-        try:
-            await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            request_trace.note_cancelled()
-            raise
-        if active_budget is not None and active_budget.is_cancelled:
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            )
-        return
-
-    loop = asyncio.get_running_loop()
-    sleep_task = asyncio.create_task(asyncio.sleep(delay))
-
-    def _cancel_sleep() -> None:
-        if sleep_task.done():
-            return
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        if running is loop:
-            sleep_task.cancel()
-        else:
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(sleep_task.cancel)
-
-    remove_cancel_cb = add_cancel_callback(_cancel_sleep)
     try:
-        if active_budget.is_cancelled:
-            _cancel_sleep()
-        await sleep_task
+        await _await_with_budget_cancel(asyncio.sleep(delay), active_budget)
     except asyncio.CancelledError:
-        if not sleep_task.done():
-            sleep_task.cancel()
-            with contextlib.suppress(BaseException):
-                await sleep_task
         request_trace.note_cancelled()
-        current = asyncio.current_task()
-        outer_cancelling = current is not None and current.cancelling() > 0
-        if not outer_cancelling and active_budget.is_cancelled:
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from None
         raise
-    finally:
-        remove_cancel_cb()
-    if active_budget.is_cancelled:
-        request_trace.note_cancelled()
-        raise LLMTranslationError(
-            TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-        )
 
 
 def _client_read_timeout(client: httpx.AsyncClient) -> float | None:
@@ -1306,75 +1318,7 @@ async def _post_chat_completion_once(
                 client, url, on_delta=timed, total_seconds=total_seconds, **options
             )
 
-        add_cancel_callback = (
-            getattr(active_budget, "add_cancel_callback", None)
-            if active_budget is not None
-            else None
-        )
-        if active_budget is not None and callable(add_cancel_callback):
-            loop = asyncio.get_running_loop()
-            post_task = asyncio.create_task(send())
-
-            def _cancel_in_flight() -> None:
-                if post_task.done():
-                    return
-                try:
-                    running = asyncio.get_running_loop()
-                except RuntimeError:
-                    running = None
-                if running is loop:
-                    post_task.cancel()
-                else:
-                    with contextlib.suppress(RuntimeError):
-                        loop.call_soon_threadsafe(post_task.cancel)
-
-            remove_cancel_cb = add_cancel_callback(_cancel_in_flight)
-            try:
-                if active_budget.is_cancelled:
-                    _cancel_in_flight()
-                response = await post_task
-            except asyncio.CancelledError:
-                if not post_task.done():
-                    post_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await post_task
-                current = asyncio.current_task()
-                outer_cancelling = current is not None and current.cancelling() > 0
-                if not outer_cancelling and active_budget.is_cancelled:
-                    outcome = "cancelled"
-                    cancelled = True
-                    request_trace.note_cancelled()
-                    cancel_reason = _safe_cancel_reason(
-                        getattr(active_budget, "cancel_reason", None)
-                    )
-                    raise LLMTranslationError(
-                        TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-                    ) from None
-                raise
-            finally:
-                remove_cancel_cb()
-            if active_budget.is_cancelled:
-                outcome = "cancelled"
-                cancelled = True
-                cancel_reason = _safe_cancel_reason(
-                    getattr(active_budget, "cancel_reason", None)
-                )
-                request_trace.note_cancelled()
-                raise LLMTranslationError(
-                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-                )
-        else:
-            response = await send()
-            if active_budget is not None and active_budget.is_cancelled:
-                outcome = "cancelled"
-                cancelled = True
-                cancel_reason = _safe_cancel_reason(
-                    getattr(active_budget, "cancel_reason", None)
-                )
-                request_trace.note_cancelled()
-                raise LLMTranslationError(
-                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-                )
+        response = await _await_with_budget_cancel(send(), active_budget)
         status_code = response.status_code
         try:
             response.raise_for_status()
@@ -1646,7 +1590,6 @@ async def post_chat_completion(
 
     max_retries = max(0, int(max_transient_retries))
     attempt_timeout_seconds = timeout_seconds
-    transient_retry_count = 0
     applied_adaptations: dict[tuple[str, str], str] = {}
     recorded_success = False
 
@@ -1682,106 +1625,136 @@ async def post_chat_completion(
             on_delta(piece)
         wrapped_on_delta = _on_delta_and_record
 
-    while True:
-        try:
-            content = await _post_chat_completion_once(
-                client,
-                base_url=base_url,
-                api_key=api_key,
-                payload=payload,
-                purpose=purpose,
-                attempt_timeout_seconds=attempt_timeout_seconds,
-                base_timeout=base_timeout,
-                requested_effort=requested_effort,
-                effective_effort=effective_effort,
-                provider_profile=provider_profile,
-                attempt_kind=attempt_kind,
-                direction=direction,
-                active_budget=active_budget,
-                on_delta=wrapped_on_delta,
-            )
-        except LLMTranslationError as exc:
-            cause = exc.__cause__
-            if (
-                isinstance(cause, httpx.HTTPStatusError)
-                and cause.response.status_code in (400, 422)
-                and not (active_budget is not None and active_budget.is_cancelled)
-                and not request_trace.deadline_expired()
-            ):
-                detected = _detect_rejected_optional_parameter(
-                    cause.response,
-                    payload,
-                    endpoint_state=_get_endpoint_state(endpoint_key),
+    async def _send_with_param_adaptation() -> str:
+        nonlocal attempt_timeout_seconds
+        while True:
+            try:
+                return await _post_chat_completion_once(
+                    client,
+                    base_url=base_url,
+                    api_key=api_key,
+                    payload=payload,
+                    purpose=purpose,
+                    attempt_timeout_seconds=attempt_timeout_seconds,
+                    base_timeout=base_timeout,
+                    requested_effort=requested_effort,
+                    effective_effort=effective_effort,
+                    provider_profile=provider_profile,
+                    attempt_kind=attempt_kind,
+                    direction=direction,
+                    active_budget=active_budget,
+                    on_delta=wrapped_on_delta,
                 )
-                if detected is not None:
-                    param_name, val_key, action = detected
-                    pair = (param_name, val_key)
-                    if pair not in applied_adaptations:
-                        remaining = _remaining_budget_seconds(active_budget)
-                        if remaining is None or remaining >= 1.0:
-                            applied_adaptations[pair] = action
-                            _apply_endpoint_adaptations(payload, {pair: action})
-                            LOGGER.warning(
-                                "llm provider rejected optional parameter=%s; "
-                                "retrying with action=%s",
-                                param_name,
-                                action,
-                            )
-                            if remaining is not None:
-                                tightened = max(0.05, remaining - 0.5)
-                                attempt_timeout_seconds = (
-                                    min(base_timeout, tightened)
-                                    if base_timeout is not None
-                                    else tightened
+            except LLMTranslationError as exc:
+                cause = exc.__cause__
+                if (
+                    isinstance(cause, httpx.HTTPStatusError)
+                    and cause.response.status_code in (400, 422)
+                    and not (active_budget is not None and active_budget.is_cancelled)
+                    and not request_trace.deadline_expired()
+                ):
+                    detected = _detect_rejected_optional_parameter(
+                        cause.response,
+                        payload,
+                        endpoint_state=_get_endpoint_state(endpoint_key),
+                    )
+                    if detected is not None:
+                        param_name, val_key, action = detected
+                        pair = (param_name, val_key)
+                        if pair not in applied_adaptations:
+                            remaining = _remaining_budget_seconds(active_budget)
+                            if remaining is None or remaining >= 1.0:
+                                applied_adaptations[pair] = action
+                                _apply_endpoint_adaptations(payload, {pair: action})
+                                LOGGER.warning(
+                                    "llm provider rejected optional parameter=%s; "
+                                    "retrying with action=%s",
+                                    param_name,
+                                    action,
                                 )
-                            continue
-            if applied_adaptations and exc.reason == "invalid_response":
-                _record_payload_accepted()
-            if transient_retry_count > 0:
-                request_trace.note_transient_retry(succeeded=False)
-            if transient_retry_count >= max_retries:
-                _log_unrecovered_parameter_rejection(exc.diagnostic.detail)
+                                if remaining is not None:
+                                    tightened = max(0.05, remaining - 0.5)
+                                    attempt_timeout_seconds = (
+                                        min(base_timeout, tightened)
+                                        if base_timeout is not None
+                                        else tightened
+                                    )
+                                continue
+                if applied_adaptations and exc.reason == "invalid_response":
+                    _record_payload_accepted()
                 raise
-            if active_budget is not None and active_budget.is_cancelled:
-                raise
-            delay = _transient_retry_delay(exc, retry_number=transient_retry_count + 1)
-            if delay is None:
-                _log_unrecovered_parameter_rejection(exc.diagnostic.detail)
-                raise
-            if request_trace.deadline_expired():
-                raise
-            remaining = _remaining_budget_seconds(active_budget)
-            if remaining is not None and (
-                remaining < _MIN_RETRY_REMAINING_SECONDS
-                or delay > remaining - _MIN_RETRY_REMAINING_SECONDS
-            ):
-                raise
-            transient_retry_count += 1
-            await _sleep_with_cancel(delay, active_budget)
-            if active_budget is not None and active_budget.is_cancelled:
-                request_trace.note_cancelled()
-                raise LLMTranslationError(
-                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-                ) from exc
-            if request_trace.deadline_expired():
-                raise
-            remaining = _remaining_budget_seconds(active_budget)
-            if remaining is not None:
-                if remaining < _MIN_RETRY_REMAINING_SECONDS:
+
+    pending_delay = 0.0
+    last_transient_exc: LLMTranslationError | None = None
+
+    def _should_retry_transient(retry_state: RetryCallState) -> bool:
+        nonlocal pending_delay, last_transient_exc
+        if retry_state.attempt_number > max_retries:
+            return False
+        outcome = retry_state.outcome
+        if outcome is None or not outcome.failed:
+            return False
+        exc = outcome.exception()
+        if not isinstance(exc, LLMTranslationError):
+            return False
+        if active_budget is not None and active_budget.is_cancelled:
+            return False
+        if request_trace.deadline_expired():
+            return False
+        delay = _transient_retry_delay(exc, retry_number=retry_state.attempt_number)
+        if delay is None:
+            return False
+        remaining = _remaining_budget_seconds(active_budget)
+        if remaining is not None and (
+            remaining < _MIN_RETRY_REMAINING_SECONDS
+            or delay > remaining - _MIN_RETRY_REMAINING_SECONDS
+        ):
+            return False
+        pending_delay = delay
+        last_transient_exc = exc
+        return True
+
+    async def _sleep_for_retry(delay: float) -> None:
+        nonlocal attempt_timeout_seconds
+        await _sleep_with_cancel(delay, active_budget)
+        if request_trace.deadline_expired():
+            assert last_transient_exc is not None
+            raise last_transient_exc
+        remaining = _remaining_budget_seconds(active_budget)
+        if remaining is not None:
+            if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                assert last_transient_exc is not None
+                raise last_transient_exc
+            tightened = max(0.05, remaining - 1.0)
+            attempt_timeout_seconds = (
+                min(base_timeout, tightened)
+                if base_timeout is not None
+                else tightened
+            )
+
+    retrying = AsyncRetrying(
+        reraise=True,
+        stop=stop_after_attempt(max_retries + 1),
+        retry=_should_retry_transient,
+        wait=lambda _retry_state: pending_delay,
+        sleep=_sleep_for_retry,
+    )
+    content = ""
+    try:
+        async for attempt in retrying:
+            with attempt:
+                is_retry = attempt.retry_state.attempt_number > 1
+                try:
+                    content = await _send_with_param_adaptation()
+                except BaseException:
+                    if is_retry:
+                        request_trace.note_transient_retry(succeeded=False)
                     raise
-                tightened = max(0.05, remaining - 1.0)
-                attempt_timeout_seconds = (
-                    min(base_timeout, tightened)
-                    if base_timeout is not None
-                    else tightened
-                )
-        except BaseException:
-            if transient_retry_count > 0:
-                request_trace.note_transient_retry(succeeded=False)
-            raise
-        else:
-            _record_payload_accepted()
-            if transient_retry_count > 0:
-                request_trace.note_transient_retry(succeeded=True)
-            return content
+                if is_retry:
+                    request_trace.note_transient_retry(succeeded=True)
+    except LLMTranslationError as exc:
+        _log_unrecovered_parameter_rejection(exc.diagnostic.detail)
+        raise
+    _record_payload_accepted()
+    return content
 

@@ -8,7 +8,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::Regex;
 
 use crate::gating::is_cjk;
-use crate::text_spans::is_py_isdigit;
+use crate::text_spans::{count_utf8_scalars, is_py_isdigit};
 
 use super::markup::MarkupToken;
 use super::unicode::{
@@ -117,6 +117,26 @@ macro_rules! static_regex {
 
 static_regex!(cus_template_re, r"\{Cus:[A-Za-z]{1,16},[^{}<>\n]{0,160}\}");
 static_regex!(sap_tag_re, r"</?SapTag(?:[ =/][^<>\n]{0,96})?>");
+
+fn regex_scalar_ranges(text: &str, re: &Regex) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let (mut cursor_byte, mut cursor_scalar) = (0usize, 0usize);
+    for m in re.find_iter(text) {
+        cursor_scalar += count_utf8_scalars(&bytes[cursor_byte..m.start()]);
+        let end_scalar = cursor_scalar + count_utf8_scalars(&bytes[m.start()..m.end()]);
+        out.push((cursor_scalar, end_scalar));
+        cursor_byte = m.end();
+        cursor_scalar = end_scalar;
+    }
+    out
+}
+
+pub(crate) fn template_and_sap_scalar_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = regex_scalar_ranges(text, cus_template_re());
+    ranges.extend(regex_scalar_ranges(text, sap_tag_re()));
+    ranges
+}
 static_regex!(
     cn_numeral_re,
     r"[零〇一壹二贰貳两兩三叁參四肆五伍六陆陸七柒八捌九玖十拾百佰千仟万萬亿億]+(?:点[零〇一壹二贰貳两兩三叁參四肆五伍六陆陸七柒八捌九玖]+)?"

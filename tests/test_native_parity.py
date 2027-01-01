@@ -1,9 +1,8 @@
 """Consolidated PyO3 native-contract and runtime-alignment suite.
 
 Runs whenever the ``_wuwaterm_text_kernel`` extension is installed. Covers:
-- Unicode scalar predicates (``isspace``, ``isdigit``, ``latin_word_ranges``):
-  full 1,112,064-scalar sweep under ``WUWATERM_FULL_UNICODE_SWEEP=1`` (CI's
-  Python 3.12 leg), or boundary/delta ranges on 3.11
+- Unicode scalar predicates (``isspace`` parity + built-in Unicode 16.0 digit
+  and Latin-word-boundary behavior without Python startup codepoint scanning)
 - All 40 ``contracts/segmentation-v1.json`` fixtures + ``pair_segments_with_gaps``
 - Multi-pattern Aho-Corasick ``TermScanner`` against an independent naive
   ``str.find()`` oracle (overlaps, duplicates, astral emojis, >4096 BTreeMap)
@@ -13,14 +12,12 @@ Runs whenever the ``_wuwaterm_text_kernel`` extension is installed. Covers:
 
 from __future__ import annotations
 
-from bisect import bisect_right
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-from typing import Iterable, Sequence
-import unicodedata
+from typing import Sequence
 
 import pytest
 
@@ -31,10 +28,7 @@ from wuwaterm import (
     segmentation,
 )
 from wuwaterm.models import TermEntry
-from wuwaterm.native_kernel import (
-    build_review_scanner,
-    latin_word_ranges,
-)
+from wuwaterm.native_kernel import build_review_scanner
 from wuwaterm.review import _ReviewIndex
 from wuwaterm.term_matching import (
     TermSpanMatcher,
@@ -227,12 +221,12 @@ def _sampled_codepoints() -> list[int]:
     ]
 
 
-def test_unicode_scalar_predicates_match_runtime() -> None:
-    """``isspace()`` / ``isdigit()`` parity against the active Python runtime.
+def test_unicode_scalar_predicates_and_latin_boundaries() -> None:
+    """``isspace()`` parity plus built-in Unicode 16.0 digit and Latin boundaries.
 
-    The full 1,112,064-scalar sweep runs only when ``_full_unicode_sweep()``
-    is on (CI: the 3.12 leg); otherwise the boundary/delta ranges above stand
-    in for it, so the 3.11 leg still exercises every predicate path.
+    The kernel uses `unicode-general-category` (Unicode 16.0) as the single
+    source of truth across Python versions and WASM instead of scanning
+    `range(0x110000)` at Python startup.
     """
     mod = _require_native_module()
     full = _full_unicode_sweep()
@@ -249,43 +243,26 @@ def test_unicode_scalar_predicates_match_runtime() -> None:
         assert len(scalars) == 1_112_064
     for ch, flag in zip(scalars, flags, strict=True):
         assert bool(flag & 1) == ch.isspace(), f"isspace U+{ord(ch):04X}"
-        assert bool(flag & 2) == ch.isdigit(), f"isdigit U+{ord(ch):04X}"
 
+    # Unicode 16.0 decimal digits + non-decimal Digit scalars (superscripts/subscripts)
+    for digit in ("0", "9", "²", "³", "¹", "٠", "３", "\U00011f50", "\U0001e4f9", "\U00010d40"):
+        assert mod.is_py_isdigit(digit) is True, repr(digit)
+    for non_digit in ("A", "a", "½", "¼", "一", " ", "\u3000"):
+        assert mod.is_py_isdigit(non_digit) is False, repr(non_digit)
 
-def test_latin_word_ranges_match_runtime() -> None:
-    """Latin word ranges agree with the runtime's own definition.
-
-    Full-plane sweep only under ``_full_unicode_sweep()`` (CI: 3.12 leg);
-    otherwise every range edge (lo-1/lo/hi/hi+1), the shared boundary
-    ranges, and the ASCII/Latin-1 block stand in for it.
-    """
-    _require_native_module()
-    ranges = latin_word_ranges()
-    starts = [lo for lo, _hi in ranges]
-
-    def covered(cp: int) -> bool:
-        idx = bisect_right(starts, cp) - 1
-        return idx >= 0 and cp <= ranges[idx][1]
-
-    if _full_unicode_sweep():
-        codepoints: Iterable[int] = range(0x110000)
-    else:
-        sampled = set(range(0x0250))
-        for lo, hi in ranges:
-            sampled.update((lo - 1, lo, hi, hi + 1))
-        for lo, hi in _UNICODE_PARITY_RANGES:
-            sampled.update((lo, lo + 1, hi - 1, hi))
-        codepoints = sorted(
-            cp for cp in sampled if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF)
-        )
-    for cp in codepoints:
-        ch = chr(cp)
-        if unicodedata.category(ch) == "Cn":
-            continue
-        expected = (ch.isascii() and ch.isalnum()) or (
-            ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
-        )
-        assert covered(cp) == expected, hex(cp)
+    # Built-in Latin word-boundary gating (applied to non-official surfaces)
+    # blocks matches glued to extended Latin letters (e.g. é, ß, Ł, Ḁ) while
+    # admitting punctuation and non-Latin neighbors.
+    matcher = TermSpanMatcher.build(
+        (("echo", ("声骸", "Echo")),), uninflected=frozenset()
+    )
+    assert matcher.select_spans("echo", "echo", 0) != []
+    assert matcher.select_spans("echo", "echo。", 0) != []
+    assert matcher.select_spans("echo", "αecho", 1) != []
+    assert matcher.select_spans("echo", "éecho", 1) == []
+    assert matcher.select_spans("echo", "echoß", 0) == []
+    assert matcher.select_spans("echo", "Łecho", 1) == []
+    assert matcher.select_spans("echo", "echo\u1e00", 0) == []
 
 
 def test_segmentation_contracts_and_gap_pairing_native() -> None:

@@ -97,21 +97,17 @@ def paragraph_line_counts(text: str) -> list[int]:
 # compares lines by share of the segment: a short line carrying a lock or a
 # structural placeholder would otherwise read as several lines long. Each
 # token counts as one scalar, whatever term or markup it stands for.
-_INTERNAL_PLACEHOLDER_PATTERN = r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__"
-_INTERNAL_PLACEHOLDER_RE = re.compile(_INTERNAL_PLACEHOLDER_PATTERN)
-
-
 def line_scalar_counts(text: str) -> list[int]:
     """Non-whitespace scalars of each non-empty line, in reading order."""
-    return [
-        sum(
-            1
-            for char in _INTERNAL_PLACEHOLDER_RE.sub("\ufffd", line)
-            if char not in WHITESPACE
-        )
-        for line in text.split("\n")
-        if has_text(line)
-    ]
+    counts: list[int] = []
+    for line in text.split("\n"):
+        if not has_text(line):
+            continue
+        non_ws = sum(1 for char in line if char not in WHITESPACE)
+        for start, end, _tok in _native_kernel.extract_internal_placeholders(line):
+            non_ws -= (end - start) - 1
+        counts.append(non_ws)
+    return counts
 
 
 def cumulative_cuts(layout: Sequence[int]) -> frozenset[int]:
@@ -300,16 +296,16 @@ def regroup_lines_into_source_paragraphs(source: str, answer: str) -> str:
 
 def extract_placeholders(text: str) -> tuple[str, ...]:
     """Return opaque WuwaTerm, template and markup placeholders in reading order."""
-    return tuple(match.group() for match in _MARKUP_RE.finditer(text))
+    return tuple(tok for _, _, tok, _ in _native_kernel.extract_markup_tokens(text))
 
 
 def extract_tags(text: str) -> tuple[str, ...]:
-    """Return inline tag tokens in reading order, from the shared markup scanner.
+    """Return inline tag tokens in reading order, from the shared tag scanner.
 
     ``SapTag`` wrappers are client pluralization, not translatable structure,
     so they are never listed here (the same exclusion the scanner applies).
     """
-    return tuple(match.group() for match in _TAG_RE.finditer(text))
+    return tuple(_native_kernel.extract_tags(text))
 
 
 def is_gender_switch(text: str) -> bool:
@@ -317,7 +313,7 @@ def is_gender_switch(text: str) -> bool:
 
     A Chinese answer may separate the values with a fullwidth semicolon.
     """
-    return _GENDER_SWITCH_RE.fullmatch(text.replace("；", ";")) is not None
+    return _native_kernel.is_gender_switch(text)
 
 
 def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
@@ -327,28 +323,12 @@ def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
     A mismatched opener may lack its own closer, but an explicit attribute
     assignment still identifies markup (e.g. <color=Red>text</te>).
     """
+    return _native_kernel.same_tag_repair_body(source, draft, retry)
 
-    def closing_names(text: str) -> set[str]:
-        return {m[2] for m in _TAG_RE.finditer(text) if m[1]}
 
-    source_names = closing_names(source)
-
-    def body(text: str) -> list[str]:
-        names = source_names | closing_names(text)
-
-        def keep_prose(match: re.Match[str]) -> str:
-            token = match[0]
-            if match[2] in names or token.endswith("/>"):
-                return ""
-            rest = token[1 + len(match[2]) : -1]
-            attrs = token[1:-1] if rest.startswith("=") else rest.lstrip()
-            if _ATTR_PAIR_RE.match(attrs):
-                return ""
-            return token
-
-        return _TAG_RE.sub(keep_prose, text).split()
-
-    return body(draft) == body(retry)
+def hidden_markup_ranges(text: str) -> tuple[tuple[int, int], ...]:
+    """Scalar ranges of markup tokens, ``{Cus:...}`` templates and ``<SapTag>``."""
+    return tuple(_native_kernel.hidden_markup_ranges(text))
 
 
 def paired_tag_integrity(source: str, target: str) -> bool | None:
@@ -404,28 +384,6 @@ STRUCTURE_RULES = (
     "number_unexpected",
 )
 
-# Shared with `extract_placeholders` and `attribution_candidates`.
-_GENDER_SWITCH_RE = re.compile(
-    r"\{[A-Za-z_][A-Za-z0-9_]*=[^{};<>\n]{0,64}"
-    r"(?:;[A-Za-z_][A-Za-z0-9_]*=[^{};<>\n]{0,64})+\}"
-)
-_TAG_RE = re.compile(
-    r"<(/?)(?!SapTag(?=[=>/\s]))([A-Za-z][A-Za-z0-9_-]{0,31})(?:[ =/][^<>\n]{0,96})?>"
-)
-_MARKUP_RE = re.compile(
-    rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
-    r"|\{\{[^{}\s]{1,64}\}\}"
-    rf"|{_GENDER_SWITCH_RE.pattern}"
-    r"|\{[^{}\s]{1,64}\}"
-    rf"|{_TAG_RE.pattern}"
-    r"|(?<![A-Za-z0-9])%(?:\d+\$)?[+\-#]*0*(?:[1-9]\d*)?(?:\.\d+)?"
-    r"[diouxXeEfFgGcrs](?![A-Za-z0-9])"
-)
-_ATTR_PAIR_RE = re.compile(
-    r"""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
-)
-CUS_TEMPLATE_RE = re.compile(r"\{Cus:[A-Za-z]{1,16},[^{}<>\n]{0,160}\}")
-SAP_TAG_RE = re.compile(r"</?SapTag(?:[ =/][^<>\n]{0,96})?>")
 BUILD_RE = re.compile(
     r"(?<![A-Za-z0-9])[SsCc](?P<s1>[0-9])(?:[ \t]?[Rr](?P<r1>[0-9]))?(?![A-Za-z0-9])"
     r"|(?<![A-Za-z0-9])[Rr](?P<r2>[0-9])(?![A-Za-z0-9])"
@@ -516,8 +474,7 @@ _STREAM_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
 _STREAM_UL_RE = re.compile(r"^[ \t]*[-*+•][ \t]+\S")
 _STREAM_OL_RE = re.compile(r"^[ \t]*(\d+)[.)、](?!\d)[ \t]+\S")
 _STREAM_TOKEN_RE = re.compile(
-    rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
-    r"|\{[^{}\s]{1,40}\}"
+    r"\{[^{}\s]{1,40}\}"
     r"|(?<![A-Za-z0-9_.])(?:[0-9０-９]+[.．][0-9０-９]+(?:[.．][0-9０-９]+)*"
     r"|[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]{2,}|[0-9０-９]+[%％])(?![A-Za-z0-9_])"
 )
@@ -560,12 +517,21 @@ class LineSignature:
 def line_signature(line: str) -> LineSignature:
     """Extract structural and distinctive-token anchors for one non-empty line."""
     hm, om = _STREAM_HEADING_RE.match(line), _STREAM_OL_RE.match(line)
+    tokens = {
+        _normalize_stream_token(m.group(0)) for m in _STREAM_TOKEN_RE.finditer(line)
+    }
+    if "__WUWA_" in line:
+        tokens.update(
+            "ph:" + tok
+            for _, _, tok, kind in _native_kernel.extract_markup_tokens(line)
+            if kind == 0
+        )
     return LineSignature(
         heading=len(hm.group(1)) if hm else 0,
         table_row=bool(_STREAM_TABLE_ROW_RE.match(line)),
         ul=bool(_STREAM_UL_RE.match(line)),
         ol=om.group(1) if om else None,
-        tokens=frozenset(_normalize_stream_token(m.group(0)) for m in _STREAM_TOKEN_RE.finditer(line)),
+        tokens=frozenset(tokens),
         non_ws_len=sum(1 for ch in line if ch not in WHITESPACE),
     )
 
@@ -640,7 +606,7 @@ def _stream_token_shifted(
 
 def internal_placeholder_counts(text: str, *, term_only: bool = False) -> Counter[str]:
     """Multiset of internal ``__WUWA_(TERM|HTML)_...__`` tokens in ``text``."""
-    tokens = _INTERNAL_PLACEHOLDER_RE.findall(text)
+    tokens = [tok for _, _, tok in _native_kernel.extract_internal_placeholders(text)]
     if term_only:
         tokens = [tok for tok in tokens if tok.startswith("__WUWA_TERM_")]
     return Counter(tokens)

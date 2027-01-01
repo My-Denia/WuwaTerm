@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from .structural_checks import BUILD_RE, CUS_TEMPLATE_RE, SAP_TAG_RE, extract_placeholders
+from .structural_checks import BUILD_RE, hidden_markup_ranges
 from .text_spans import CLAUSE_END_RE
 
 # One number per stat name is the shape being read; a single named slot has no
@@ -88,16 +88,7 @@ _NUMBER_RE = re.compile(
 
 def _hidden_ranges(text: str) -> list[tuple[int, int]]:
     """Ranges of ``text`` that no slot or number may be read from."""
-    spans: list[tuple[int, int]] = []
-    cursor = 0
-    for token in extract_placeholders(text):
-        start = text.find(token, cursor)
-        if start < 0:
-            continue
-        cursor = start + len(token)
-        spans.append((start, cursor))
-    spans += [match.span() for match in CUS_TEMPLATE_RE.finditer(text)]
-    spans += [match.span() for match in SAP_TAG_RE.finditer(text)]
+    spans = list(hidden_markup_ranges(text))
     spans += [match.span() for match in BUILD_RE.finditer(text)]
     return spans
 

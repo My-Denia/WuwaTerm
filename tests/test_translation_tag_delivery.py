@@ -218,6 +218,7 @@ def test_tag_only_retry_distinguishes_extra_pairs_from_bracketed_prose():
     draft = "<b>Meet</b> <Traveler> at the <te href=123>lighthouse."
     retry = "Meet <Traveler> at the <te href=123>lighthouse</te>."
     assert same_tag_repair_body(SOURCE_TAGGED, draft, retry)
+    assert same_tag_repair_body("<b>{x}</b>", "{<b>x}", "<b>{x}</b>")
     assert not same_tag_repair_body(
         SOURCE_TAGGED, draft, retry.replace("<Traveler>", "<Guide>")
     )

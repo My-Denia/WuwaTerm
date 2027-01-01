@@ -761,3 +761,84 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
     assert _run(batched_matcher) == _run(baseline_matcher)
     assert batch_calls == [(expected_ctx, [(expected_ctx, 0), *expected_segs])]
     assert batched_matcher.select_spans_batch(expected_ctx, expected_segs, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings) == expected_seg_spans
+
+
+def test_matcher_cache_lru_preserves_touched_entry_across_superset_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import wuwaterm.term_matching as tm
+
+    class _StubMatcher:
+        def __init__(self, lockable, include_plural: bool) -> None:
+            self.lockable = lockable
+            self.include_plural = include_plural
+
+        def can_serve(
+            self,
+            *,
+            allow_plural_inflection: bool,
+            nfkc_spellings: frozenset[str],
+            uninflected: frozenset[str],
+        ) -> bool:
+            return (not allow_plural_inflection or self.include_plural) and not nfkc_spellings and not uninflected
+
+    built_calls: list[int] = []
+
+    def fake_build(lockable, *, nfkc_spellings, include_plural, uninflected):
+        built_calls.append(id(lockable))
+        return _StubMatcher(lockable, include_plural)
+
+    monkeypatch.setattr(tm.TermSpanMatcher, "build", staticmethod(fake_build))
+    monkeypatch.setattr(tm, "_MATCHER_CACHE", tm.OrderedDict())
+
+    lockables = [((f"Term{i}", (f"词{i}", f"Term{i}")),) for i in range(9)]
+    # Fill all 8 slots with plural-capable matchers.
+    first_eight = [
+        tm._get_or_build_matcher(
+            lockables[i],
+            allow_plural_inflection=True,
+            nfkc_spellings=frozenset(),
+            uninflected=frozenset(),
+        )
+        for i in range(8)
+    ]
+    assert len(built_calls) == 8
+
+    # Superset-hit entry #0 (non-plural query served by entry #0's plural matcher).
+    reused = tm._get_or_build_matcher(
+        lockables[0],
+        allow_plural_inflection=False,
+        nfkc_spellings=frozenset(),
+        uninflected=frozenset(),
+    )
+    assert reused is first_eight[0]
+    assert len(built_calls) == 8
+
+    # Insert entry #8 (9th entry): entry #0 must stay cached, entry #1 must be evicted.
+    tm._get_or_build_matcher(
+        lockables[8],
+        allow_plural_inflection=True,
+        nfkc_spellings=frozenset(),
+        uninflected=frozenset(),
+    )
+    assert len(built_calls) == 9
+
+    assert (
+        tm._get_or_build_matcher(
+            lockables[0],
+            allow_plural_inflection=True,
+            nfkc_spellings=frozenset(),
+            uninflected=frozenset(),
+        )
+        is first_eight[0]
+    )
+    assert len(built_calls) == 9  # entry #0 stayed in cache
+
+    rebuilt_second = tm._get_or_build_matcher(
+        lockables[1],
+        allow_plural_inflection=True,
+        nfkc_spellings=frozenset(),
+        uninflected=frozenset(),
+    )
+    assert rebuilt_second is not first_eight[1]
+    assert len(built_calls) == 10  # entry #1 was evicted as LRU

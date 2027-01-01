@@ -569,10 +569,12 @@ class TermSpanMatcher:
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()
+_MATCHER_CACHE_MAXSIZE = 8
+# Kept as OrderedDict rather than cachetools.LRUCache because superset lookup
+# scans entries in MRU-to-LRU order without mutating LRU recency for non-hits.
 _MATCHER_CACHE: OrderedDict[
     tuple[int, frozenset[str], bool, frozenset[str]], TermSpanMatcher
 ] = OrderedDict()
-_MATCHER_CACHE_MAXSIZE = 8
 
 
 def _get_or_build_matcher(

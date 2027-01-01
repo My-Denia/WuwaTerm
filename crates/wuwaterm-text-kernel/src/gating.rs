@@ -218,20 +218,30 @@ impl Lexicon {
     }
 }
 
+/// Non-ASCII Unicode Latin letter blocks (Unicode 16.0). Paired with
+/// `char::is_alphabetic()`, every assigned Latin letter is covered without
+/// runtime codepoint scanning from Python.
+const LATIN_LETTER_RANGES: &[(u32, u32)] = &[
+    (0x00C0, 0x00D6), (0x00D8, 0x00F6), (0x00F8, 0x02AF),
+    (0x1D00, 0x1D25), (0x1D62, 0x1D65), (0x1D6B, 0x1D77), (0x1D79, 0x1D9A),
+    (0x1E00, 0x1EFF), (0x2090, 0x209C), (0x2184, 0x2184),
+    (0x2C60, 0x2C7C), (0x2C7E, 0x2C7F),
+    (0xA722, 0xA76F), (0xA771, 0xA787), (0xA78B, 0xA7CD),
+    (0xA7D0, 0xA7D1), (0xA7D3, 0xA7D3), (0xA7D5, 0xA7DC),
+    (0xA7F5, 0xA7F7), (0xA7FA, 0xA7FF),
+    (0xAB30, 0xAB5A), (0xAB60, 0xAB64), (0xAB66, 0xAB68),
+    (0xFB00, 0xFB06), (0x1DF00, 0x1DF1E), (0x1DF25, 0x1DF2A),
+];
+
 /// Everything a matcher or a standalone gate helper reads.
 #[derive(Debug)]
 pub struct GateResources {
     pub lexicon: Lexicon,
-    /// Scalar `_is_latin_word_char` ranges of the running Python runtime.
-    pub latin_word_ranges: Vec<(u32, u32)>,
 }
 
 impl GateResources {
-    pub fn new(lexicon: Lexicon, latin_word_ranges: Vec<(u32, u32)>) -> Self {
-        Self {
-            lexicon,
-            latin_word_ranges,
-        }
+    pub fn new(lexicon: Lexicon) -> Self {
+        Self { lexicon }
     }
 }
 
@@ -296,7 +306,7 @@ impl<'a> Gates<'a> {
     #[inline]
     pub fn is_latin_word_char(&self, ch: char) -> bool {
         ch.is_ascii_alphanumeric()
-            || (ch.is_alphabetic() && in_ranges(&self.resources.latin_word_ranges, ch as u32))
+            || (ch.is_alphabetic() && in_ranges(LATIN_LETTER_RANGES, ch as u32))
     }
 
     #[inline]

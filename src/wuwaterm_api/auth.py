@@ -42,13 +42,14 @@ import hmac
 import secrets
 import sqlite3
 import threading
-from collections import OrderedDict
 from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
+
+from cachetools import LRUCache, TTLCache
 
 
 TOKEN_SCHEME = "wtd1"
@@ -101,6 +102,7 @@ SALT_BYTES = 16
 VERIFIER_CACHE_MAX_ENTRIES = 256
 CACHE_PEPPER_BYTES = 32
 USE_STAMP_INTERVAL_SECONDS = 60
+USE_STAMP_CACHE_MAX_ENTRIES = 4096
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -225,13 +227,17 @@ class DeviceStore:
         # with it and never written anywhere: the digests in this mapping are
         # only comparable inside this process, and only against the same
         # instance's store rows.
-        self._verifier_cache: OrderedDict[tuple[str, bytes, bytes, bytes], None] = (
-            OrderedDict()
+        self._verifier_cache: LRUCache[tuple[str, bytes, bytes, bytes], None] = (
+            LRUCache(maxsize=VERIFIER_CACHE_MAX_ENTRIES)
         )
         self._cache_pepper = secrets.token_bytes(CACHE_PEPPER_BYTES)
         self._cache_lock = threading.Lock()
         self._usage_lock = threading.Lock()
-        self._last_stamps: OrderedDict[str, float] = OrderedDict()
+        self._last_stamps: TTLCache[str, bool] = TTLCache(
+            maxsize=USE_STAMP_CACHE_MAX_ENTRIES,
+            ttl=USE_STAMP_INTERVAL_SECONDS,
+            timer=lambda: monotonic(),
+        )
 
     def initialize(self) -> None:
         # Whether or not a store already exists here: an earlier start may
@@ -542,15 +548,12 @@ class DeviceStore:
         with self._cache_lock:
             if key not in self._verifier_cache:
                 return False
-            self._verifier_cache.move_to_end(key)
+            _ = self._verifier_cache[key]
             return True
 
     def _remember_verifier(self, key: tuple[str, bytes, bytes, bytes]) -> None:
         with self._cache_lock:
             self._verifier_cache[key] = None
-            self._verifier_cache.move_to_end(key)
-            while len(self._verifier_cache) > VERIFIER_CACHE_MAX_ENTRIES:
-                self._verifier_cache.popitem(last=False)
 
     @staticmethod
     def _spend_dummy_derivation(secret: str) -> None:
@@ -564,12 +567,8 @@ class DeviceStore:
         Only successful timestamp writes are remembered. Both paths reopen the
         current store so deletion and out-of-process revocation take effect.
         """
-        # Serialize the expiry check through commit across credential workers.
-        # Insertion order is commit order, so only the expired prefix is stale.
         with self._usage_lock:
-            cutoff = monotonic() - USE_STAMP_INTERVAL_SECONDS
-            while self._last_stamps and next(iter(self._last_stamps.values())) <= cutoff:
-                self._last_stamps.popitem(last=False)
+            self._last_stamps.expire()
             if device_id not in self._last_stamps:
                 with closing(self._connect_existing()) as conn, conn:
                     count = conn.execute(
@@ -578,7 +577,7 @@ class DeviceStore:
                         (now or _now(), device_id),
                     ).rowcount
                 if count == 1:
-                    self._last_stamps[device_id] = monotonic()
+                    self._last_stamps[device_id] = True
                 return count
         return int(self.is_active(device_id))
 

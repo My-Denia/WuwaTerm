@@ -3,7 +3,7 @@
 //! Direct port of `wuwaterm.text_spans` (`docs/segmentation-v1.md`). All text
 //! span offsets are Unicode scalar indices.
 
-use std::sync::OnceLock;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Count Unicode scalar values in a valid UTF-8 byte slice without decoding
 /// code points (every scalar starts with a non-continuation byte `>= -64` as `i8`).
@@ -75,70 +75,19 @@ pub fn is_py_isspace(c: char) -> bool {
     is_spec_whitespace(c) || matches!(c, '\u{001C}'..='\u{001F}' | '\u{0085}')
 }
 
-/// Exact frozen Python 3.12 (Unicode 15.0.0) `str.isdigit()` closed inclusive codepoint ranges.
-const PY_DIGIT_RANGES: &[(u32, u32)] = &[
-    (0x0030, 0x0039), (0x00B2, 0x00B3), (0x00B9, 0x00B9), (0x0660, 0x0669),
-    (0x06F0, 0x06F9), (0x07C0, 0x07C9), (0x0966, 0x096F), (0x09E6, 0x09EF),
-    (0x0A66, 0x0A6F), (0x0AE6, 0x0AEF), (0x0B66, 0x0B6F), (0x0BE6, 0x0BEF),
-    (0x0C66, 0x0C6F), (0x0CE6, 0x0CEF), (0x0D66, 0x0D6F), (0x0DE6, 0x0DEF),
-    (0x0E50, 0x0E59), (0x0ED0, 0x0ED9), (0x0F20, 0x0F29), (0x1040, 0x1049),
-    (0x1090, 0x1099), (0x1369, 0x1371), (0x17E0, 0x17E9), (0x1810, 0x1819),
-    (0x1946, 0x194F), (0x19D0, 0x19DA), (0x1A80, 0x1A89), (0x1A90, 0x1A99),
-    (0x1B50, 0x1B59), (0x1BB0, 0x1BB9), (0x1C40, 0x1C49), (0x1C50, 0x1C59),
+/// Unicode `Numeric_Type=Digit` scalars outside General Category `Nd`
+/// (superscripts, subscripts, circled/parenthesized/dingbat digits, Ethiopic,
+/// Kharoshthi, Rumi, Brahmi). Immutable since Unicode 6.0; combined with
+/// `GeneralCategory::DecimalNumber` (`Nd`) from `unicode-general-category`
+/// (Unicode 16.0) this matches `str.isdigit()` without runtime codepoint
+/// scanning or override tables.
+const NON_DECIMAL_DIGIT_RANGES: &[(u32, u32)] = &[
+    (0x00B2, 0x00B3), (0x00B9, 0x00B9), (0x1369, 0x1371), (0x19DA, 0x19DA),
     (0x2070, 0x2070), (0x2074, 0x2079), (0x2080, 0x2089), (0x2460, 0x2468),
     (0x2474, 0x247C), (0x2488, 0x2490), (0x24EA, 0x24EA), (0x24F5, 0x24FD),
     (0x24FF, 0x24FF), (0x2776, 0x277E), (0x2780, 0x2788), (0x278A, 0x2792),
-    (0xA620, 0xA629), (0xA8D0, 0xA8D9), (0xA900, 0xA909), (0xA9D0, 0xA9D9),
-    (0xA9F0, 0xA9F9), (0xAA50, 0xAA59), (0xABF0, 0xABF9), (0xFF10, 0xFF19),
-    (0x104A0, 0x104A9), (0x10A40, 0x10A43), (0x10D30, 0x10D39), (0x10E60, 0x10E68),
-    (0x11052, 0x1105A), (0x11066, 0x1106F), (0x110F0, 0x110F9), (0x11136, 0x1113F),
-    (0x111D0, 0x111D9), (0x112F0, 0x112F9), (0x11450, 0x11459), (0x114D0, 0x114D9),
-    (0x11650, 0x11659), (0x116C0, 0x116C9), (0x11730, 0x11739), (0x118E0, 0x118E9),
-    (0x11950, 0x11959), (0x11C50, 0x11C59), (0x11D50, 0x11D59), (0x11DA0, 0x11DA9),
-    (0x11F50, 0x11F59), (0x16A60, 0x16A69), (0x16AC0, 0x16AC9), (0x16B50, 0x16B59),
-    (0x1D7CE, 0x1D7FF), (0x1E140, 0x1E149), (0x1E2F0, 0x1E2F9), (0x1E4F0, 0x1E4F9),
-    (0x1E950, 0x1E959), (0x1F100, 0x1F10A), (0x1FBF0, 0x1FBF9),
+    (0x10A40, 0x10A43), (0x10E60, 0x10E68), (0x11052, 0x1105A), (0x1F100, 0x1F10A),
 ];
-
-/// The frozen Python 3.12 (Unicode 15.0.0) `str.isdigit()` table above.
-///
-/// Python runtimes with a different Unicode database (Python 3.11 reports
-/// 14.0.0) derive their delta from this table and install it through
-/// [`set_py_digit_overrides`]; the WASM and Rust-only targets keep the frozen
-/// table unchanged.
-pub fn py_digit_ranges() -> &'static [(u32, u32)] {
-    PY_DIGIT_RANGES
-}
-
-#[derive(Debug, Default)]
-struct DigitOverrides {
-    extra: Vec<(u32, u32)>,
-    removed: Vec<(u32, u32)>,
-}
-
-impl DigitOverrides {
-    fn lookup(&self, cp: u32) -> Option<bool> {
-        if in_ranges(&self.removed, cp) {
-            return Some(false);
-        }
-        if in_ranges(&self.extra, cp) {
-            return Some(true);
-        }
-        None
-    }
-}
-
-static PY_DIGIT_OVERRIDES: OnceLock<DigitOverrides> = OnceLock::new();
-
-/// Install the running Python's `str.isdigit()` delta over the frozen table.
-///
-/// Ranges are sorted, inclusive and disjoint. The first call wins, matching the
-/// one Python runtime a process loads; later calls return `false`.
-pub fn set_py_digit_overrides(extra: Vec<(u32, u32)>, removed: Vec<(u32, u32)>) -> bool {
-    PY_DIGIT_OVERRIDES
-        .set(DigitOverrides { extra, removed })
-        .is_ok()
-}
 
 #[inline]
 pub(crate) fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
@@ -155,25 +104,19 @@ pub(crate) fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
         .is_ok()
 }
 
-/// Match the running Python runtime's `str.isdigit()` across all Unicode scalars.
-///
-/// Defaults to frozen Python 3.12 (Unicode 15.0.0) when no runtime override was
-/// installed.
+/// Unicode standard digit check (`Nd` via `unicode-general-category` plus
+/// `Numeric_Type=Digit` non-decimal digits such as superscripts).
 #[inline]
 pub fn is_py_isdigit(c: char) -> bool {
-    let cp = c as u32;
-    if let Some(overrides) = PY_DIGIT_OVERRIDES.get() {
-        if let Some(result) = overrides.lookup(cp) {
-            return result;
-        }
-    }
     if c.is_ascii_digit() {
         return true;
     }
+    let cp = c as u32;
     if cp < 0x00B2 {
         return false;
     }
-    in_ranges(PY_DIGIT_RANGES, cp)
+    matches!(get_general_category(c), GeneralCategory::DecimalNumber)
+        || in_ranges(NON_DECIMAL_DIGIT_RANGES, cp)
 }
 
 #[inline]

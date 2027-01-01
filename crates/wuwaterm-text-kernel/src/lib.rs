@@ -1,9 +1,9 @@
 //! Pure-algorithm shared text kernel for WuwaTerm.
 //!
 //! Pure Rust with zero network, SQLite, or UI dependencies (powered by
-//! `aho-corasick`, `fst`, and `memchr`): deterministic Unicode coordinate
-//! mapping, Python-compatible whitespace/digit predicates (the digit table
-//! follows the running Python runtime when one installs its delta),
+//! `aho-corasick`, `fst`, `memchr`, and `unicode-general-category`):
+//! deterministic Unicode coordinate mapping, Unicode 16.0 whitespace/digit
+//! predicates,
 //! `segmentation-v1` & `segmentation-v1-gaps` (`segment_text`, `pair_segments`,
 //! `pair_segments_with_gaps`, `paragraph_ranges`, `sentence_ranges`,
 //! `sentence_ranges_v2`, `review_sentence_ranges_v2`), UTF-8 Aho–Corasick
@@ -150,13 +150,14 @@ mod tests {
             assert!(is_spec_whitespace(ch));
             assert!(is_py_isspace(ch));
         }
-        // Python 3.12 (Unicode 15.0.0) digit table includes superscripts & Kawi/Nag Mundari, excludes fractions
+        // Unicode 16.0 Nd digits plus superscripts/subscripts; fractions excluded
         assert!(is_py_isdigit('7'));
         assert!(is_py_isdigit('²'));
         assert!(is_py_isdigit('³'));
         assert!(is_py_isdigit('３'));
         assert!(is_py_isdigit('\u{11F50}')); // Kawi digit 0 (Unicode 15.0)
         assert!(is_py_isdigit('\u{1E4F9}')); // Nag Mundari digit 9 (Unicode 15.0)
+        assert!(is_py_isdigit('\u{10D40}')); // Garay digit 0 (Unicode 16.0)
         assert!(!is_py_isdigit('½'));
         assert!(!is_py_isdigit('A'));
     }
@@ -335,13 +336,22 @@ mod tests {
         assert_eq!(lexicon.word_count(), 5);
         assert!(lexicon.contains_word("回声"));
         assert!(!lexicon.contains_word("声骸"));
-        let resources = Arc::new(GateResources::new(lexicon, vec![(0x41, 0x5A), (0x61, 0x7A)]));
+        let resources = Arc::new(GateResources::new(lexicon));
         let gates = crate::gating::Gates::new(&resources);
         assert!(gates.crosses_cjk_word_boundary("回声骸骨", 1, 3));
         assert!(!gates.crosses_cjk_word_boundary("使用声骸", 2, 4));
         assert_eq!(gates.classify_single_character_mention("欢迎椿来到", 2, 3), MENTION_NAME);
         assert_eq!(gates.classify_single_character_mention("香椿", 1, 2), MENTION_ORDINARY);
         assert_eq!(gates.classify_single_character_mention("心很重要", 0, 1), MENTION_AMBIGUOUS);
+        assert!(gates.is_latin_word_char('a'));
+        assert!(gates.is_latin_word_char('7'));
+        assert!(gates.is_latin_word_char('é'));
+        assert!(gates.is_latin_word_char('ß'));
+        assert!(gates.is_latin_word_char('Ł'));
+        assert!(gates.is_latin_word_char('\u{1E00}'));
+        assert!(!gates.is_latin_word_char('α'));
+        assert!(!gates.is_latin_word_char('声'));
+        assert!(!gates.is_latin_word_char('。'));
         // Out-of-bounds scalar spans fail closed without panicking on UTF-8 boundaries.
         assert!(!gates.crosses_cjk_word_boundary("椿", 0, 99));
         assert_eq!(gates.classify_single_character_mention("椿", 5, 6), MENTION_ORDINARY);

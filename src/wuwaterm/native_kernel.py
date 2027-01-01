@@ -13,52 +13,11 @@ import importlib
 import json
 from types import ModuleType
 from typing import Any, cast
-import unicodedata
 
 _NATIVE_MODULE_NAME = "_wuwaterm_text_kernel"
-# The Rust kernel ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table and
-# accepts the running runtime's delta for any other Unicode database.
-RUST_DIGIT_UNICODE_VERSION = "15.0.0"
-
-# `_is_latin_word_char` ranges for Unicode 15.0. A runtime with an older
-# database drops the codepoints it has not assigned yet (Unicode 14 lacks
-# U+1DF25..U+1DF2A); a newer one gets one exact scan.
-_LATIN_WORD_RANGES: tuple[tuple[int, int], ...] = (
-    (0x0030, 0x0039),
-    (0x0041, 0x005A),
-    (0x0061, 0x007A),
-    (0x00C0, 0x00D6),
-    (0x00D8, 0x00F6),
-    (0x00F8, 0x02AF),
-    (0x1D00, 0x1D25),
-    (0x1D62, 0x1D65),
-    (0x1D6B, 0x1D77),
-    (0x1D79, 0x1D9A),
-    (0x1E00, 0x1EFF),
-    (0x2090, 0x209C),
-    (0x2184, 0x2184),
-    (0x2C60, 0x2C7C),
-    (0x2C7E, 0x2C7F),
-    (0xA722, 0xA76F),
-    (0xA771, 0xA787),
-    (0xA78B, 0xA7CA),
-    (0xA7D0, 0xA7D1),
-    (0xA7D3, 0xA7D3),
-    (0xA7D5, 0xA7D9),
-    (0xA7F5, 0xA7F7),
-    (0xA7FA, 0xA7FF),
-    (0xAB30, 0xAB5A),
-    (0xAB60, 0xAB64),
-    (0xAB66, 0xAB68),
-    (0xFB00, 0xFB06),
-    (0x1DF00, 0x1DF1E),
-    (0x1DF25, 0x1DF2A),
-)
-_LATIN_TABLE_UNICODE_VERSION = (15, 0, 0)
 
 _UNSET = object()
 _native_module_cache: ModuleType | None | object = _UNSET
-_latin_word_ranges_cache: list[tuple[int, int]] | None = None
 
 
 def load_native_module() -> ModuleType | None:
@@ -73,7 +32,17 @@ def load_native_module() -> ModuleType | None:
             matcher = getattr(mod, "GatedTermMatcher", None)
             if not callable(getattr(matcher, "select_projected_spans_batch", None)) or any(
                 not callable(getattr(mod, name, None))
-                for name in ("paired_tag_integrity", "attribute_signature", "plan_document")
+                for name in (
+                    "paired_tag_integrity",
+                    "attribute_signature",
+                    "plan_document",
+                    "extract_markup_tokens",
+                    "extract_tags",
+                    "extract_internal_placeholders",
+                    "is_gender_switch",
+                    "same_tag_repair_body",
+                    "hidden_markup_ranges",
+                )
             ):
                 raise RuntimeError(
                     "Incompatible wuwaterm-text-kernel extension. Install the matching "
@@ -82,7 +51,6 @@ def load_native_module() -> ModuleType | None:
                     "or rebuild with `maturin develop --release "
                     "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
                 )
-            configure_native_digit_table(mod)
         _native_module_cache = mod
     assert _native_module_cache is not _UNSET
     return _native_module_cache  # type: ignore[return-value]
@@ -137,9 +105,42 @@ def attribute_signature(name: str, rest: str) -> str:
     return cast(str, cast(Any, mod).attribute_signature(name, rest))
 
 
-def runtime_digit_codepoints() -> frozenset[int]:
-    """Return every scalar the running Python counts as ``str.isdigit()``."""
-    return frozenset(cp for cp in range(0x110000) if chr(cp).isdigit())
+def extract_markup_tokens(text: str) -> list[tuple[int, int, str, int]]:
+    """Extract markup tokens in reading order as ``(start, end, text, kind)``."""
+    mod = require_native_module()
+    return cast(list[tuple[int, int, str, int]], cast(Any, mod).extract_markup_tokens(text))
+
+
+def extract_tags(text: str) -> list[str]:
+    """Extract inline tag tokens in reading order (independent of brace placeholders)."""
+    mod = require_native_module()
+    return cast(list[str], cast(Any, mod).extract_tags(text))
+
+
+def extract_internal_placeholders(text: str) -> list[tuple[int, int, str]]:
+    """Extract ``__WUWA_(TERM|HTML)_...__`` tokens as ``(start, end, text)``."""
+    mod = require_native_module()
+    return cast(
+        list[tuple[int, int, str]], cast(Any, mod).extract_internal_placeholders(text)
+    )
+
+
+def is_gender_switch(text: str) -> bool:
+    """Whether ``text`` is one ``{Male=...;Female=...}`` switch."""
+    mod = require_native_module()
+    return cast(bool, cast(Any, mod).is_gender_switch(text))
+
+
+def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
+    """Compare prose in order, allowing tag edits and whitespace regrouping."""
+    mod = require_native_module()
+    return cast(bool, cast(Any, mod).same_tag_repair_body(source, draft, retry))
+
+
+def hidden_markup_ranges(text: str) -> list[tuple[int, int]]:
+    """Return scalar ranges of markup tokens, ``{Cus:...}`` and ``<SapTag>``."""
+    mod = require_native_module()
+    return cast(list[tuple[int, int]], cast(Any, mod).hidden_markup_ranges(text))
 
 
 def compress_ranges(codepoints: Iterable[int]) -> list[tuple[int, int]]:
@@ -153,30 +154,6 @@ def compress_ranges(codepoints: Iterable[int]) -> list[tuple[int, int]]:
     return [(lo, hi) for lo, hi in ranges]
 
 
-def configure_native_digit_table(mod: ModuleType) -> None:
-    """Install the running Python's ``str.isdigit()`` delta into the Rust kernel.
-
-    The Rust core freezes Python 3.12's Unicode 15.0.0 table. Python 3.11
-    reports Unicode 14.0.0, where Kawi U+11F50..U+11F59 and Nag Mundari
-    U+1E4F0..U+1E4F9 are not digits, so the delta is derived from the runtime
-    itself and installed once.
-    """
-    configure = getattr(mod, "set_digit_overrides", None)
-    frozen = getattr(mod, "digit_ranges", None)
-    if not callable(configure) or not callable(frozen):
-        return
-    if unicodedata.unidata_version == RUST_DIGIT_UNICODE_VERSION:
-        return
-    frozen_codepoints = {
-        cp for lo, hi in frozen() for cp in range(int(lo), int(hi) + 1)
-    }
-    runtime_codepoints = runtime_digit_codepoints()
-    configure(
-        compress_ranges(runtime_codepoints - frozen_codepoints),
-        compress_ranges(frozen_codepoints - runtime_codepoints),
-    )
-
-
 def reset_native_kernel_cache() -> None:
     """Clear the cached native module handle (primarily for tests)."""
     global _native_module_cache
@@ -186,43 +163,6 @@ def reset_native_kernel_cache() -> None:
 def native_kernel_available() -> bool:
     """Return True when the compiled Rust PyO3 extension is loaded."""
     return load_native_module() is not None
-
-
-def _unicode_version() -> tuple[int, ...]:
-    return tuple(int(part) for part in unicodedata.unidata_version.split("."))
-
-
-def latin_word_ranges() -> list[tuple[int, int]]:
-    """Return the runtime's ``_is_latin_word_char`` ranges as sorted intervals.
-
-    The table is pinned to Unicode 15.0. On that database (or an older one)
-    only the pinned ranges need checking, which is cheap. A newer database may
-    have added Latin letters outside them, so it gets one exact scan.
-    """
-    global _latin_word_ranges_cache
-    if _latin_word_ranges_cache is not None:
-        return _latin_word_ranges_cache
-    if _unicode_version() <= _LATIN_TABLE_UNICODE_VERSION:
-        found = set()
-        for lo, hi in _LATIN_WORD_RANGES:
-            for cp in range(lo, hi + 1):
-                ch = chr(cp)
-                if unicodedata.category(ch) == "Cn":
-                    continue
-                if (ch.isascii() and ch.isalnum()) or (
-                    ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
-                ):
-                    found.add(cp)
-    else:
-        found = set()
-        for cp in range(0x110000):
-            ch = chr(cp)
-            if (ch.isascii() and ch.isalnum()) or (
-                ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN ")
-            ):
-                found.add(cp)
-    _latin_word_ranges_cache = compress_ranges(found)
-    return _latin_word_ranges_cache
 
 
 def scalar_to_utf16(text: str, scalar: int) -> int:
@@ -259,7 +199,6 @@ def build_lexicon_gate(
         list(honorifics),
         list(particles),
         list(name_followers),
-        latin_word_ranges(),
     )
 
 

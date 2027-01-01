@@ -13,7 +13,11 @@ mod tag_integrity;
 mod unicode;
 
 pub use tag_integrity::{PairedTagIntegrity, paired_tag_integrity};
-pub use markup::attribute_signature;
+pub use markup::{
+    MARKUP_KIND_INTERNAL_PLACEHOLDER, MARKUP_KIND_OTHER, MARKUP_KIND_TAG,
+    attribute_signature, extract_internal_placeholders, extract_markup_tokens, extract_tags,
+    is_gender_switch, same_tag_repair_body,
+};
 
 use std::borrow::Cow;
 
@@ -237,6 +241,19 @@ pub fn check_segments_batch(segments: &[(&str, &str)]) -> Vec<SegmentStructureRe
         .collect()
 }
 
+/// Scalar `(start, end)` ranges of markup tokens, `{Cus:...}` templates, and
+/// `<SapTag>` wrappers hidden from numeric/slot reading, sorted and deduplicated.
+pub fn hidden_markup_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = markup::markup_tokens(text)
+        .into_iter()
+        .map(|token| (token.span.start, token.span.end))
+        .collect();
+    ranges.extend(numbers::template_and_sap_scalar_ranges(text));
+    ranges.sort_unstable();
+    ranges.dedup();
+    ranges
+}
+
 #[cfg(test)]
 mod tests {
     use super::numbers::{canonical_decimal_shifted, chinese_numeral_value};
@@ -311,6 +328,68 @@ mod tests {
         assert_eq!(
             finding_pairs("%１$s %.２f", "%１$s"),
             vec![("placeholder_missing", Some("%.２f".into()))]
+        );
+    }
+
+    #[test]
+    fn single_source_markup_helpers_cover_tokens_gender_switches_and_repair_bodies() {
+        let ph = "__WUWA_TERM_0123456789abcdef_0000__";
+        let text = format!("{ph} {{player}} <color=Red>hi</color> <SapTag=1>x</SapTag> %1$s");
+        let tokens = extract_markup_tokens(&text);
+        let texts: Vec<&str> = tokens.iter().map(|(_, _, t, _)| t.as_str()).collect();
+        let kinds: Vec<u8> = tokens.iter().map(|(_, _, _, k)| *k).collect();
+        assert_eq!(texts, vec![ph, "{player}", "<color=Red>", "</color>", "%1$s"]);
+        assert_eq!(
+            kinds,
+            vec![
+                MARKUP_KIND_INTERNAL_PLACEHOLDER,
+                MARKUP_KIND_OTHER,
+                MARKUP_KIND_TAG,
+                MARKUP_KIND_TAG,
+                MARKUP_KIND_OTHER,
+            ]
+        );
+        assert_eq!(
+            extract_internal_placeholders(&format!("{{{ph}}} {ph}")).len(),
+            2
+        );
+        assert!(is_gender_switch("{Male=他;Female=她}"));
+        assert!(is_gender_switch("{Male=他；Female=她}"));
+        assert!(!is_gender_switch("{PlayerName}"));
+
+        let src = "在<te href=1>旧灯塔</te>。";
+        let draft = "<b>Meet</b> <Traveler> at the <te href=123>lighthouse.";
+        let retry = "Meet <Traveler> at the <te href=123>lighthouse</te>.";
+        assert!(same_tag_repair_body(src, draft, retry));
+        assert!(same_tag_repair_body(
+            src,
+            "At the <color=Red>old lighthouse</te>.",
+            "At the <te href=1>old lighthouse</te>."
+        ));
+        assert!(!same_tag_repair_body(
+            src,
+            draft,
+            &retry.replace("<Traveler>", "<Guide>")
+        ));
+        assert!(!same_tag_repair_body(
+            src,
+            &draft.replace("<Traveler>", "<the old guide>"),
+            &retry.replace("<Traveler>", "")
+        ));
+
+        assert!(same_tag_repair_body(
+            "<b>{x}</b>",
+            "{<b>x}",
+            "<b>{x}</b>"
+        ));
+        assert_eq!(extract_tags("{<b>x}"), vec!["<b>"]);
+        assert_eq!(
+            hidden_markup_ranges("a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}"),
+            vec![(2, 12), (13, 22), (23, 36), (37, 40)]
+        );
+        assert_eq!(
+            hidden_markup_ranges("x {Cus:Sap,S=stack P=stacks SapTag=0} {0}"),
+            vec![(2, 37), (38, 41)]
         );
     }
 
