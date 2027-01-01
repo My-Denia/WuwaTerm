@@ -141,12 +141,18 @@ def test_exact_index_orders_and_deduplicates_both_languages(tmp_path):
         TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
     ]
     make_terms_db(db_path, records=records)
+    # The snapshot ranks by category, while the database also exposes a stored priority.
+    with closing(connect(db_path)) as conn:
+        priorities = conn.execute("SELECT DISTINCT category, priority FROM terms")
+        assert {tuple(row) for row in priorities} == {
+            ("core_term", 0), ("resonator", 10), ("item", 70), ("speaker", 80),
+        }
     by_id = {row.source_id: row for row in records}
     cases = [
-        (["Shared Hero"], ["1205", "1304", "long1"]),
+        (["Shared Hero", "sharedhero"], ["1205", "1304", "long1"]),
         (["今汐"], ["1304"]), (["长离"], ["1205"]), (["回响声骸测试词"], ["long1"]),
         (["ＡＢＣ核心", " abc核心 ", "ABC Core", "abc core"], ["nfkc1", "nfkc2"]),
-        (["重复候选", "Duplicate Surface"], ["dup1"]),
+        (["重复候选", "Duplicate Surface", "duplicatesurface"], ["dup1"]),
         (["ECHO", "回声"], ["c1", "e1"]),
         (["伊尔萨", "Irsa"], ["s1"]),
         (["不存在的查询词"], []),
