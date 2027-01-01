@@ -39,9 +39,9 @@ export function shareProjection(before: Texts, after: Texts) {
   if (view) summaries.set(after, view);
 }
 
-export function releasePreview(draft: Texts) {
-  summary(draft)?.session.free();
-  summaries.delete(draft);
+export function releaseSession(draft: Texts, session = summary(draft)?.session) {
+  session?.free();
+  if (summary(draft)?.session === session) summaries.delete(draft);
 }
 
 export function legacyProtection(session: ManuscriptSessionHandle) {

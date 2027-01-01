@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { projection, summary, releasePreview, editedByHand, canTranslatePart, translationKeys, translationPart } from './draft-ownership.ts';
+import { projection, summary, releaseSession, editedByHand, canTranslatePart, translationKeys, translationPart } from './draft-ownership.ts';
 import type { ManuscriptSessionHandle, PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './text-offsets.js';
@@ -432,10 +432,10 @@ export class WorkbenchController {
     this.rt.disposed = true;
     this.endTyping();
     this.stopDocumentWork();
-    releasePreview(this.state.draft);
+    releaseSession(this.state.draft, this.active);
     this.active = undefined;
     for (const entry of [...this.state.history, ...this.rt.future]) {
-      if (entry.kind === 'replace') entry.session?.free();
+      if (entry.kind === 'replace' && entry.session) releaseSession(entry.draft, entry.session);
     }
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.restoreUserMemoryPreference);
     this.rt.importAttempt += 1;
@@ -589,7 +589,7 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun?.group.end?.();
-    if (this.rt.translateRun?.staged) releasePreview(this.rt.translateRun.staged.draft);
+    if (this.rt.translateRun?.staged) releaseSession(this.rt.translateRun.staged.draft);
     this.rt.translateRun = null;
   }
 
@@ -649,14 +649,14 @@ export class WorkbenchController {
 
   private append(step: TimelineStep) {
     this.endTyping();
-    for (const item of this.rt.future) if (item.kind === 'replace') item.session?.free();
+    for (const item of this.rt.future) if (item.kind === 'replace' && item.session) releaseSession(item.draft, item.session);
     this.rt.future = [];
     const history = this.state.history.slice();
     if (history.length === MAX_UNDO) {
       const old = history.shift()!;
       if (old.kind === 'replace' && old.session) {
         if (this.state.documentCheckpoint?.entry === old) old.manuscript = saveManuscript(old.draft);
-        releasePreview(old.draft);
+        releaseSession(old.draft, old.session);
         old.session = undefined;
       }
     }
@@ -717,7 +717,7 @@ export class WorkbenchController {
       }
       semantic = mapSemanticEdit(semantic, before.draft, draft, written?.splices ?? splices) as SemanticState;
       // A completed replacement preview is a fork with the same prior journal.
-      if (summary(draft)?.session !== this.session) releasePreview(before.draft);
+      if (summary(draft)?.session !== this.session) releaseSession(before.draft);
     }
     if (update) semantic = update(semantic);
     const extra = extraPatch?.(semantic, serial);

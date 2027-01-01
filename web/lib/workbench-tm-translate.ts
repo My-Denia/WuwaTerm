@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, projection, isTranslated, planOf, releasePreview, summary,
+  canTranslatePart, projection, isTranslated, planOf, releaseSession, summary,
   sameOwnershipForPairing, project, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -69,7 +69,7 @@ export function buildTranslatePlan(
 function installPlan(host: WorkbenchHost, plan: TranslateRunPlan) {
   host.rt.translateRun?.group.end?.();
   const old = host.rt.translateRun?.staged;
-  if (old) releasePreview(old.draft);
+  if (old) releaseSession(old.draft, old.session);
   host.rt.translateRun = plan;
 }
 
@@ -557,7 +557,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   } finally {
     if (host.rt.translateRun?.staged?.draft !== blank) {
       group.end?.();
-      releasePreview(blank);
+      releaseSession(blank);
     }
   }
 }
@@ -913,7 +913,7 @@ async function startIncrementalTmTranslateRun(
     if (host.rt.translateRun?.group !== group || !isRunActive(host.getState().run)) group.end?.();
     const staged = host.rt.translateRun?.staged;
     if (preview && summary(preview)?.session !== summary(host.getState().draft)?.session
-      && (!staged || summary(preview)?.session !== summary(staged.draft)?.session)) releasePreview(preview);
+      && (!staged || summary(preview)?.session !== summary(staged.draft)?.session)) releaseSession(preview);
     if (host.rt.tmPrepareAbort === abort) host.rt.tmPrepareAbort = null;
     if (!host.rt.disposed && host.rt.tmPrepareGeneration === prepGen && host.getState().tmPreparing) {
       host.setState({ tmPreparing: false });

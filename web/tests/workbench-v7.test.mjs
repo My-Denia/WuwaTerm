@@ -282,13 +282,12 @@ test('entity profile edit target relocates by identity across undo/redo and refu
   doc.dispose();
 });
 
-test('profile edits and history preserve the changed unit without relinking it by position', async () => {
-  const { projection } = await import('../lib/draft-ownership.ts');
+test('profile edits and history preserve the changed unit without relinking it by position', () => {
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   doc.replaceWithText('今汐出发。');
   doc.editText('target', 'Jinhsi departs.');
   assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
-  const cell = () => projection(doc.getSnapshot().draft).query({ op: 'layout' })[0][0].kind;
+  const cell = () => doc.session.request({ op: 'layout' })[0][0].kind;
   assert.equal(cell(), 'linked');
   doc.editText('source', '今汐立即出发。');
   assert.equal(cell(), 'changed');

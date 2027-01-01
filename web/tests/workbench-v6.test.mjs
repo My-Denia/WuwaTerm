@@ -1,4 +1,4 @@
-import { diffSplice } from '../lib/semantic-run.js';
+import { replacements } from '../lib/workbench-document-ops.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
@@ -37,12 +37,11 @@ const opened = (target, entries) => {
   return draft;
 };
 const typed = (draft, target) => {
+  if (target === draft.target) return draft;
   const next = { ...draft, target };
   const current = projection(draft);
   const session = current.session.fork();
-  const { start, oldEnd, newEnd } = diffSplice(draft.target, target);
-  const step = session.editBatch([{ side: 'target', start, end: oldEnd, text: Array.from(target).slice(start, newEnd).join(''), inferred: true }]);
-  project(next, session, step, current.restoredProtection);
+  project(next, session, session.editBatch(replacements(draft, next)), current.restoredProtection);
   return next;
 };
 const rowsOf = doc => buildSegmentStatusRows({ draft: doc.getSnapshot().draft });

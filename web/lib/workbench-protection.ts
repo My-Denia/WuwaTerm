@@ -3,7 +3,7 @@
 // one when a file is reopened, and which lines of the translation are protected.
 // Zero React imports.
 import { segmentInputs } from './long-review.ts';
-import { projection, releasePreview, project, legacyProtection } from './draft-ownership.ts';
+import { projection, releaseSession, project, legacyProtection } from './draft-ownership.ts';
 import { validFormatEnvelope } from './manuscript.js';
 import { openSession, query, type ManuscriptStep } from './ownership.ts';
 import { sha256Hex } from './review-report.js';
@@ -130,7 +130,7 @@ export function openProtection(
     const row = segmentInputs(draft).items[i]!.range;
     approved.push([row.target_start, row.target_end]);
   }
-  if (approved.length) releasePreview(draft);
+  if (approved.length) releaseSession(draft);
   const session = approved.length
     ? openSession(draft.source, draft.target, { alignments: draft.alignments, confirmed: approved }) : projection(draft).session;
   if (entries.length || approved.length) {

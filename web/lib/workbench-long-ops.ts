@@ -716,5 +716,5 @@ export function recordConfirmedTargetProtection(
   groupWrites(host.session);
   project(next, host.session, query<ManuscriptStep>(host.session, { op: 'approve', ids, direction }), projection(draft).restoredProtection);
   // The text is identical. Preserve reviews and in-flight writes on other units.
-  host.setState({ draft: next, history: host.pushUndo({ quickReply: host.getState().quickReply }, true).history });
+  host.setState({ draft: next, history: host.pushUndo({ quickReply: host.getState().quickReply, semantic: host.getState().semantic }, true).history });
 }

@@ -3,7 +3,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { readTranslationState, releasePreview } from './draft-ownership.ts';
+import { readTranslationState, releaseSession } from './draft-ownership.ts';
 import { saveManuscript } from './workbench-document-ops.ts';
 import { bisectRight, offsets, query } from './ownership.ts';
 import { decodeState, encodeState } from './ownership-state.ts';
@@ -605,7 +605,7 @@ export async function importFile(
     if (confirm === 'overtaken') return { status: 'ignored' };
     if (confirm) {
       pendingWorkfile.manuscript = saveManuscript(nextDraft);
-      releasePreview(nextDraft);
+      releaseSession(nextDraft);
       preview = undefined;
       return { status: 'needs_confirm_workfile', pendingWorkfile };
     }
@@ -618,7 +618,7 @@ export async function importFile(
     }
     return { status: 'error' };
   } finally {
-    if (preview) releasePreview(preview);
+    if (preview) releaseSession(preview);
   }
 }
 

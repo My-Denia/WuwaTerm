@@ -74,25 +74,23 @@ test('editor transactions keep only proven relationships and undo restores the o
     const { doc } = loaded(draft);
     const original = doc.session.saveStateJson(true);
     const priorUnits = units(draft);
-    let after;
     if (tx.kind === 'fill') {
       const { start, end } = tx.pair_source;
       doc.session.mark();
-      after = land(doc.session, draft.target, draft.source, start, end, tx.insert);
-      assert.ok(after, id);
+      assert.ok(land(doc.session, draft.target, draft.source, start, end, tx.insert), id);
     } else {
       if (tx.kind === 'direction') doc.setDirection(tx.direction);
       else if (tx.kind === 'splice') spliceIn(doc, tx);
       else doc.editText(tx.side, tx.text);
       const result = doc.getSnapshot().draft;
       assert.equal(result.direction, expect.direction, id);
-      after = doc.session.saveStateJson(true);
+      const saved = doc.session.saveStateJson(true);
       doc.undo();
       assert.equal(doc.session.saveStateJson(true), original, id);
       doc.redo();
-      assert.equal(doc.session.saveStateJson(true), after, id);
+      assert.equal(doc.session.saveStateJson(true), saved, id);
     }
-    after = { source: text(doc.session, 'source'), target: text(doc.session, 'target') };
+    const after = { source: text(doc.session, 'source'), target: text(doc.session, 'target') };
     assert.equal(after.source, expect.source, id);
     assert.equal(after.target, expect.target, id);
     const live = doc.session.request({ op: 'memory' }).filter(r => r.trusted);
@@ -436,7 +434,7 @@ test('a repeated insertion moves the existing review suggestion with its aligned
     source: '甲', target: 'aa', direction: 'en',
     alignments: [{ source: { start: 0, end: 1, text: '甲' }, target: { start: 0, end: 1, text: 'a' } }],
   };
-  const { doc } = loaded(draft);
+  const doc = createWorkbenchController();
   const semantic = emptySemantic();
   semantic.placed.push({ live: { source_span: null, target_span: draft.alignments[0].target, suggestion_span: null }, stale: false });
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
@@ -454,7 +452,7 @@ test('a repeated insertion moves the existing review suggestion with its aligned
 test('a single disjoint edit keeps the middle review finished and its suggestion actionable, also after redo', () => {
   for (const [side, picker] of [['source', false], ['target', false], ['target', true]]) {
     const draft = { ...LONG_DRAFT };
-    const { doc } = loaded(draft);
+    const doc = createWorkbenchController();
     const semantic = emptySemantic();
     semantic.long = checkedLong(draft);
     const { source, target } = draft.alignments[1];

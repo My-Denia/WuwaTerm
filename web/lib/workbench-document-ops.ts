@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { openSession, query, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
-  project, projection, summary, releasePreview, shareProjection, legacyProtection, noteReplaced, type TextChange,
+  project, projection, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -79,11 +79,15 @@ function checkedBeforePairing({ draft, semantic }: WorkbenchSnapshot) {
   return currentResults(draft, semantic.results);
 }
 
+function hasReview(s: SemanticState) {
+  return s.results.length || s.placed.length || s.decisions.length || s.texts.length || s.history.length
+    || s.long.records.length || s.long.history.length;
+}
+
 export function priorFields(state: WorkbenchSnapshot, next?: Draft, semantic = false): MetaDelta {
   const { draft, quickReply } = state;
   return {
-    ...(semantic || (next && (state.semantic.results.length || state.semantic.placed.length || state.semantic.long.records.length
-      || state.semantic.long.history.length)) ? { semantic: state.semantic } : {}),
+    ...(semantic || (next && hasReview(state.semantic)) ? { semantic: state.semantic } : {}),
     ...(next && draft.direction !== next.direction ? { direction: draft.direction } : {}),
     ...(next && draft.alignments !== next.alignments ? { alignments: draft.alignments } : {}),
     ...(next ? { quickReply } : {}),
@@ -104,6 +108,7 @@ export function replacements(before: Draft, next: Draft, ranges?: DraftEditSplic
   const edits: Splice[] = [];
   for (const side of ['source', 'target'] as const) {
     const text = next[side];
+    if (text === before[side] && !ranges?.[side]?.length) continue;
     const index = offsets(text);
     const changed = ranges?.[side] ?? [diffSplice(before[side], text)];
     let shift = 0;
@@ -196,9 +201,16 @@ export function editText(
     // Intermediate candidates can unlink a paragraph. Native undo restores
     // its identity before applying the next candidate at the same occurrence.
     const restored = session.undo();
-    from = { ...before, [side]: session.request({ op: 'text', side }) as string };
+    const { direction = before.direction, alignments = before.alignments, quickReply } = top.patch;
+    from = { ...before, direction, alignments, [side]: session.request({ op: 'text', side }) as string };
     project(from, session, restored, projection(before).restoredProtection);
     semantic = top.patch.semantic ?? semantic;
+    if (value === from[side]) {
+      host.endTyping();
+      host.setState({ draft: from, semantic, quickReply, history: state.history.slice(0, -1) });
+      return;
+    }
+    next.direction = direction;
     const inverse = restored.splices[0];
     if (inverse && typed?.base === before[side] && restored.splices.length === 1) {
       const at = offsets(from[side]), start = at.unit(inverse.start), end = start + inverse.text.length;
@@ -209,12 +221,8 @@ export function editText(
   if (options.changes) edits = options.changes.map(({ start, oldEnd, inserted }) => ({ side, start, end: oldEnd, text: inserted })).reverse();
   if (typed?.base === from[side]) edits = typedEdits(side, typed, value);
   edits ??= replacements(from, next);
-  if (!edits.length) {
-    host.endTyping();
-    host.setState({ draft: from, semantic, history: state.history.slice(0, -1) });
-    return;
-  }
-  const [e] = edits as [Splice, ...Splice[]];
+  const e = edits[0];
+  if (!e) return;
   const ranges = rangesOf(edits);
   const splice = ranges.length === 1 ? ranges[0] : undefined;
   if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
@@ -555,7 +563,7 @@ export function replacement(host: WorkbenchHost, serial: number, keepRedo = fals
     if (view.step || keepRedo) entry.session = view.session;
     else {
       entry.manuscript = saveManuscript(draft);
-      releasePreview(draft);
+      releaseSession(draft);
     }
   }
   return entry;
@@ -609,6 +617,9 @@ function travel(host: WorkbenchHost, redo: boolean) {
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   const { direction, alignments, protection, ...fields } = step.patch;
+  // An omitted native review baseline was empty. If checks arrived later,
+  // restore only those still attached to the same untouched occurrences.
+  if (kind === 'session' && !fields.semantic && hasReview(state.semantic)) fields.semantic = emptySemantic() as SemanticState;
   const inverse: MetaDelta = {};
   for (const key of Object.keys(fields) as (keyof typeof fields)[]) Object.assign(inverse, { [key]: state[key] });
   const before = state.draft;
