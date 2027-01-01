@@ -47,8 +47,7 @@ type StructureUnit = {
   hardCut: boolean;
 };
 
-// A revision survives in undo history. Its transient check inputs need only
-// survive consumers in the same render or command.
+// Share transient check inputs between consumers of the same native result.
 const unitCache = new WeakMap<object, WeakRef<readonly StructureUnit[]>>();
 
 /**

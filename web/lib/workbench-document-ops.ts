@@ -543,7 +543,7 @@ function reopen(draft: Draft, saved: SavedManuscript) {
   project(draft, session, undefined, !!saved.protection?.length);
 }
 
-export function replacement(host: WorkbenchHost, serial: number): Replacement {
+export function replacement(host: WorkbenchHost, serial: number, keepRedo = false): Replacement {
   const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat,
     importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply } = host.getState();
   const entry: Replacement = { kind: 'replace', serial, draft, choices, imported, semantic, formatEnvelope, entityProfiles,
@@ -551,7 +551,8 @@ export function replacement(host: WorkbenchHost, serial: number): Replacement {
   const view = summary(draft);
   if (view) {
     groupWrites(view.session);
-    if (view.step) entry.session = view.session;
+    // At step zero the journal can still hold the edits just undone.
+    if (view.step || keepRedo) entry.session = view.session;
     else {
       entry.manuscript = saveManuscript(draft);
       releasePreview(draft);
@@ -592,7 +593,7 @@ function travel(host: WorkbenchHost, redo: boolean) {
     }
   };
   if (step.kind === 'replace') {
-    const inverse = replacement(host, serial);
+    const inverse = replacement(host, serial, !redo && host.rt.future.length > 0);
     const cp = state.documentCheckpoint;
     if (cp?.entry === step) {
       inverse.checkpoint = { kind: cp.kind, createdAt: cp.createdAt };

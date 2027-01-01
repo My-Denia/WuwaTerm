@@ -85,7 +85,10 @@ function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPla
 function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
   if (directionOf(draft) !== plan.direction) return false;
   if (plan.staged) {
-    return draft === plan.staged.base;
+    const base = projection(plan.staged.base);
+    const current = projection(draft);
+    return current.session === base.session && current.step === base.step
+      && draft.source === plan.staged.base.source && draft.target === plan.staged.base.target;
   }
   return !draft.target.trim() || projection(draft).info.resumable;
 }

@@ -56,10 +56,9 @@ export type Plan = {
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
 
-export function openSession(source: string, target = '', fields: { state?: object; units?: readonly SeedUnit[]; alignments?: readonly AlignmentRow[] | null; confirmed?: Span[] } = {}) {
+export function openSession(source: string, target = '', fields: { state?: object; units?: SeedUnit[]; alignments?: AlignmentRow[] | null; confirmed?: Span[] } = {}) {
   const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-  return manuscriptKernel().openManuscriptSession({ source, target, key, ...fields,
-    units: fields.units?.slice(), alignments: fields.alignments?.slice() ?? fields.alignments as null | undefined });
+  return manuscriptKernel().openManuscriptSession({ source, target, key, ...fields });
 }
 
 export function query<T>(session: ManuscriptSessionHandle, command: Parameters<ManuscriptSessionHandle['request']>[0]): T {
