@@ -94,7 +94,7 @@ def test_zh_hant_surfaces_lock_and_reference_official_pairs(tmp_path: Path) -> N
             "Chixia與Verina在Huanglong遭遇Tacet Discord。"
         )
 
-        referenced = translator._lock_terms_with_references(text, to_chinese=False)
+        referenced = translator._prepare_unit(text, to_chinese=False).locked
         assert referenced.locks == ()
         assert {
             (ref.source, ref.zh, ref.en) for ref in referenced.references
@@ -136,10 +136,8 @@ def test_zh_hans_exact_surface_keeps_ownership_over_zh_hant_alias(
         assert [(zh, en) for _, zh, en in translator.lock_terms("星炬學院").locks] == [
             ("星炬學院", "Simplified Owner")
         ]
-        references = translator._lock_terms_with_references(
-            "星炬學院", to_chinese=False
-        ).references
-        assert {ref.as_tuple() for ref in references} == {
+        references = translator._prepare_unit("星炬學院", to_chinese=False).locked.references
+        assert {(ref.source, ref.zh, ref.en, ref.category) for ref in references} == {
             ("星炬學院", "星炬學院", "Simplified Owner", "location"),
             ("星炬學院", "星炬学院", "Startorch Academy", "location"),
         }
@@ -164,9 +162,7 @@ def test_ambiguous_zh_hant_surface_is_a_reference_with_every_meaning(
         locked = translator.lock_terms("神威")
         assert locked.locks == ()
         assert locked.locked_text == "神威"
-        references = translator._lock_terms_with_references(
-            "神威", to_chinese=False
-        ).references
+        references = translator._prepare_unit("神威", to_chinese=False).locked.references
         assert {(ref.zh, ref.en) for ref in references} == {
             ("威严", "Dignity"),
             ("神武", "Awe"),
@@ -195,9 +191,7 @@ def test_single_meaning_zh_hant_surface_keeps_its_own_candidates(
         assert translator._reference_candidates().get("回聲") == (
             ("回声", "Echo", "core_term"),
         )
-        references = translator._lock_terms_with_references(
-            "回聲", to_chinese=False
-        ).references
+        references = translator._prepare_unit("回聲", to_chinese=False).locked.references
         assert {(ref.zh, ref.en) for ref in references} == {("回声", "Echo")}
     finally:
         translator.service.close()
@@ -222,9 +216,7 @@ def test_zh_hant_alias_collision_does_not_leak_into_a_single_meaning_alias(
             ("回声", "Echo"),
             ("代号", "Codename"),
         }
-        references = translator._lock_terms_with_references(
-            "回聲", to_chinese=False
-        ).references
+        references = translator._prepare_unit("回聲", to_chinese=False).locked.references
         assert {(ref.zh, ref.en) for ref in references} == {("回声", "Echo")}
     finally:
         translator.service.close()
@@ -294,10 +286,8 @@ def test_en_to_zh_keeps_the_simplified_target(tmp_path: Path) -> None:
     try:
         # en -> zh guidance always targets the simplified ``entry.zh``; the
         # traditional alias only widens zh -> en span matching.
-        references = translator._lock_terms_with_references(
-            "Huanglong and Chixia", to_chinese=True
-        ).references
-        assert {ref.as_tuple() for ref in references} == {
+        references = translator._prepare_unit("Huanglong and Chixia", to_chinese=True).locked.references
+        assert {(ref.source, ref.zh, ref.en, ref.category) for ref in references} == {
             ("Huanglong", "瑝珑", "Huanglong", "location"),
             ("Chixia", "炽霞", "Chixia", "resonator"),
         }
@@ -436,9 +426,7 @@ def test_ambiguous_zh_hant_surface_next_to_latin_stays_a_reference(
         locked = translator.lock_terms("DOT神威")
         assert locked.locks == ()
         assert locked.locked_text == "DOT神威"
-        references = translator._lock_terms_with_references(
-            "DOT神威", to_chinese=False
-        ).references
+        references = translator._prepare_unit("DOT神威", to_chinese=False).locked.references
         assert {(ref.zh, ref.en) for ref in references} == {
             ("威严", "Dignity"),
             ("神武", "Awe"),

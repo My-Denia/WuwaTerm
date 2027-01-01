@@ -211,9 +211,9 @@ def test_map_mark_registers_a_location_term_and_locks(core_term_db: Path):
 
     translator = SentenceTranslator(core_term_db)
     source = translator.prepare_text(f"前方有{MAPMARK_ZH}，先启动它。")
-    locked = translator._lock_terms_with_references(source, to_chinese=False)
+    locked = translator._prepare_unit(source, to_chinese=False).locked
     assert (MAPMARK_ZH, MAPMARK_ZH, MAPMARK_EN, "location") in {
-        ref.as_tuple() for ref in locked.references
+        (ref.source, ref.zh, ref.en, ref.category) for ref in locked.references
     }
 
 
@@ -225,13 +225,13 @@ def test_chat_charm_is_a_reference_in_both_directions(
     # Every call goes through prepare_text(), the same preparation translate()
     # applies, so the surfaces are matched against real user text.
     zh_source = translator.prepare_text(f"新版本上架了{BRAND_ZH}，可以在外观里查看。")
-    zh_locked = translator._lock_terms_with_references(zh_source, to_chinese=False)
+    zh_locked = translator._prepare_unit(zh_source, to_chinese=False).locked
     assert (BRAND_ZH, BRAND_ZH, BRAND_EN, "core_term") in {
-        ref.as_tuple() for ref in zh_locked.references
+        (ref.source, ref.zh, ref.en, ref.category) for ref in zh_locked.references
     }
 
     en_source = translator.prepare_text(f"Claim the new {BRAND_EN} from the event.")
-    en_locked = translator._lock_terms_with_references(en_source, to_chinese=True)
+    en_locked = translator._prepare_unit(en_source, to_chinese=True).locked
     # G4: an official en->zh term is soft guidance, so the source stays in
     # place and no placeholder is minted.
     assert en_locked.locks == ()
@@ -299,11 +299,8 @@ def test_wavesline_and_announcement_ui_core_terms_register_and_reference(
         assert not service.lookup_exact(retired).exact
 
     translator = SentenceTranslator(core_term_db)
-    bare = translator._lock_terms_with_references(
-        translator.prepare_text("打开飞讯查看飞讯外观、月影溯环与布是偶。"),
-        to_chinese=False,
-    )
-    bare_tuples = {ref.as_tuple() for ref in bare.references}
+    bare = translator._prepare_unit(translator.prepare_text("打开飞讯查看飞讯外观、月影溯环与布是偶。"), to_chinese=False).locked
+    bare_tuples = {(ref.source, ref.zh, ref.en, ref.category) for ref in bare.references}
     assert ("飞讯", "飞讯", "WavesLine", "core_term") in bare_tuples
     assert ("飞讯外观", "飞讯外观", "WavesLine Looks", "core_term") in bare_tuples
     assert ("月影溯环", "月影溯环", "Moonlit Ring", "item") in bare_tuples
@@ -350,23 +347,17 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
     # path passes). Bare 心照红尘 stays out of the dictionary and out of refs.
     zh_source = translator.prepare_text(f"全新3.7版本「{VERSION_ZH}」即将开启！")
     assert "，" not in zh_source and "," in zh_source
-    zh_locked = translator._lock_terms_with_references(
-        zh_source, to_chinese=False, allow_nfkc_spelling=True
-    )
+    zh_locked = translator._prepare_unit(zh_source, to_chinese=False).locked
     assert (VERSION_ZH, VERSION_ZH, VERSION_EN, "core_term") in {
-        ref.as_tuple() for ref in zh_locked.references
+        (ref.source, ref.zh, ref.en, ref.category) for ref in zh_locked.references
     }
-    bare = translator._lock_terms_with_references(
-        translator.prepare_text(f"「{BARE_VERSION_ZH}」即将开启！"),
-        to_chinese=False,
-        allow_nfkc_spelling=True,
-    )
+    bare = translator._prepare_unit(translator.prepare_text(f"「{BARE_VERSION_ZH}」即将开启！"), to_chinese=False).locked
     assert bare.references == ()
 
     # en→zh keeps the pair as one span; the comma inside the title does not
     # split it. G4 delivers it as one soft reference instead of a lock.
     en_source = translator.prepare_text(f"Version 3.7 {VERSION_EN} is coming.")
-    en_locked = translator._lock_terms_with_references(en_source, to_chinese=True)
+    en_locked = translator._prepare_unit(en_source, to_chinese=True).locked
     assert en_locked.locks == () and en_locked.locked_text == en_source
     reference, = en_locked.references
     assert (reference.zh, reference.en) == (VERSION_ZH, VERSION_EN)
@@ -378,20 +369,16 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
         ("", f"全新3.7版本「{VERSION_ZH}」即将开启！", ""),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
-    raw_locked = translator._lock_protected_terms_with_references(
-        raw_protected, to_chinese=False
-    )
+    raw_locked = translator._prepare_unit(raw_protected, to_chinese=False).locked
     assert (VERSION_ZH, VERSION_ZH, VERSION_EN, "core_term") in {
-        ref.as_tuple() for ref in raw_locked.references
+        (ref.source, ref.zh, ref.en, ref.category) for ref in raw_locked.references
     }
 
     ascii_protected = ProtectedText(
         ("", "全新3.7版本「镜锁妄世,心照红尘」即将开启！", ""),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
     )
-    ascii_locked = translator._lock_protected_terms_with_references(
-        ascii_protected, to_chinese=False
-    )
+    ascii_locked = translator._prepare_unit(ascii_protected, to_chinese=False).locked
     assert [ref.source for ref in ascii_locked.references] == [
         "镜锁妄世，心照红尘"
     ]

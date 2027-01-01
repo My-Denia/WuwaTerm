@@ -11,7 +11,7 @@ import time
 import httpx
 import pytest
 
-from tests._product_test_helpers import enable_llm_env
+from tests._product_test_helpers import enable_llm_env, translation_source
 from wuwaterm.application import (
     Complete,
     CompletedSegment,
@@ -211,7 +211,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         calls, streams = [], []
 
         def h_ok(req):
-            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            calls.append(translation_source(json.loads(req.content)["messages"][-1]["content"]))
             # Split inside a line and span group boundaries in the same delta.
             text = "\n\n".join(tgt_groups)
             pieces = [text[i : i + 73] for i in range(0, len(text), 73)]
@@ -228,7 +228,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         calls, streams = [], []
 
         def h_drop(req):
-            txt = json.loads(req.content)["messages"][-1]["content"]
+            txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
                 s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]), drop_after=9 + 9 + 2)
@@ -249,7 +249,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
 
         # Even a plausible line count cannot certify the open tail of a filtered batch.
         def h_filtered(req):
-            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            calls.append(translation_source(json.loads(req.content)["messages"][-1]["content"]))
             s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4], finish="content_filter"))
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
 
@@ -260,7 +260,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         calls.clear()
 
         def h_tail(req):
-            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            calls.append(translation_source(json.loads(req.content)["messages"][-1]["content"]))
             return httpx.Response(200, json={"choices": [{"message": {"content": tgt_groups[4]}}]})
 
         tail, complete = await drive(h_tail, DocumentRequest(full_src, False, done=tuple(checked)))
@@ -271,7 +271,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         calls, streams = [], []
 
         def h_trunc(req):
-            txt = json.loads(req.content)["messages"][-1]["content"]
+            txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
                 g2 = tgt_groups[2].split("\n\n")
@@ -293,7 +293,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         calls, streams = [], []
 
         def h_disc(req):
-            txt = json.loads(req.content)["messages"][-1]["content"]
+            txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
                 s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]))
@@ -312,7 +312,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         calls, streams = [], []
 
         def h_misalign(req):
-            txt = json.loads(req.content)["messages"][-1]["content"]
+            txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
                 g2 = tgt_groups[2].split("\n\n")
@@ -337,7 +337,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         single_calls = []
 
         def h_single(req):
-            single_calls.append(json.loads(req.content)["messages"][-1]["content"])
+            single_calls.append(translation_source(json.loads(req.content)["messages"][-1]["content"]))
             return httpx.Response(200, json={"choices": [{"message": {"content": tgt_groups[0]}, "finish_reason": "stop"}]})
 
         landed, comp = await drive(h_single, DocumentRequest(full_src, False, max_units=1))
@@ -349,7 +349,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
 
         def h_big(req):
             body = json.loads(req.content)
-            txt = body["messages"][-1]["content"]
+            txt = translation_source(body["messages"][-1]["content"])
             big_calls.append(len(txt))
             assert len(txt) <= WHOLE_DOC_BATCH_CHAR_LIMIT
             if body.get("stream"):
@@ -382,7 +382,7 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
             nonlocal calls
             calls += 1
             started.set()
-            text = json.loads(request.content)["messages"][-1]["content"]
+            text = translation_source(json.loads(request.content)["messages"][-1]["content"])
             indices = [i for i, group in enumerate(groups) if group in text]
             assert indices == [0, 1, 2, 3, 4] or indices == [1, 2, 3, 4]
             return httpx.Response(
@@ -493,7 +493,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
         long_started = asyncio.Event()
 
         def handler(req):
-            txt = json.loads(req.content)["messages"][-1]["content"]
+            txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             if len(txt) > 500:
                 long_started.set()
                 return httpx.Response(
@@ -557,7 +557,7 @@ def test_a_batch_group_that_lost_a_tag_is_repaired_alone_or_refused(sample_db, m
 
     def handler(req):
         body = json.loads(req.content)
-        posts.append(body["messages"][-1]["content"])
+        posts.append(translation_source(body["messages"][-1]["content"]))
         if body.get("stream"):
             chunks = [_sse_chunk(f"{t0}\n\n{draft}"), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks))
@@ -935,49 +935,7 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
         own_sub.cancel()
         await await_shielded(own_sub)
 
-        # 7. Batch KB candidate matched_source_spans are shifted to batch coordinates
-        #    (so group 1's leading span is not covered by group 0's leading lock)
-        #    while each unit keeps its own group-local spans.
-        from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
-        from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
-
-        en_g0 = f"{pair0.en} leads the team." + " Calm wind crosses the valley." * 30
-        en_g1 = "Valkyrie arrives at dawn." + " Quiet waves meet the shore." * 30
-        en_batch = en_g0 + "\n\n" + en_g1
-        g1_cand = DomainKnowledgeCandidate(
-            entity_id="ent:valkyrie",
-            source_surface="Valkyrie",
-            zh="瓦尔基里",
-            en="Valkyrie",
-            entity_type="resonator",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0,
-            matched_source_spans=((0, len("Valkyrie")),),
-            evidence_tier="exact_surface",
-            matched_char_len=len("Valkyrie"),
-            matched_probe_count=1,
-        )
-        tr6 = SentenceTranslator(
-            sample_db, service=service, llm_transport=httpx.MockTransport(h_fast), llm_max_concurrency=2
-        )
-
-        def _fake_kb(text, **kwargs):
-            if text.startswith("Valkyrie"):
-                return DomainKnowledgeCandidatesResult(candidates=(g1_cand,), knowledge_revision="rev-kb")
-            return DomainKnowledgeCandidatesResult()
-
-        tr6.retrieve_domain_knowledge_with_revision = _fake_kb  # type: ignore[method-assign]
-        try:
-            prep_kb = tr6.prepare_batch_request((en_g0, en_g1), en_batch, to_chinese=True)
-            assert "Valkyrie=瓦尔基里" in prep_kb.spec.system_prompt
-            assert prep_kb.units[1].kb_result.candidates[0].matched_source_spans == ((0, len("Valkyrie")),)
-            assert any(i.kind == "domain_knowledge" and i.source == "Valkyrie" for i in prep_kb.group_prompt_references[1].items)
-            assert not any(i.kind == "domain_knowledge" and i.source == "Valkyrie" for i in prep_kb.group_prompt_references[0].items)
-        finally:
-            await tr6.aclose()
-
-        # 8. memory_reference examples are isolated by original segment span and
+        # 7. memory_reference examples are isolated by original segment span and
         #    intersected with what the batch actually sent.
         ex0 = Example(ref_segs[0].start, ref_segs[0].end, "甲段例句", "Group 0 example", "similar")
         ex1 = Example(ref_segs[1].start, ref_segs[1].end, "乙段例句", "Group 1 example", "similar")

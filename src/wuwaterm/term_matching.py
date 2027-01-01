@@ -12,15 +12,17 @@ import threading
 import unicodedata
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .cjk_span import (
+    fold_hant,
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
     native_lexicon_gate,
 )
 from .constants import CATEGORY_ORDER
+from .domain_knowledge import TrustTier
 from .english_plural import (
     admits_number_inflection,
     plural_forms,
@@ -28,7 +30,7 @@ from .english_plural import (
 )
 from .models import TermEntry
 from .name_boundary import NameBoundary
-from .native_kernel import build_gated_matcher
+from .native_kernel import TermScanner, build_gated_matcher
 from .normalize import is_cjk_character
 from .term_classification import is_derived_name_entry
 
@@ -983,3 +985,178 @@ def exact_lockable_sources(
         for source, official in exact_lockable_source_records(entries).items()
         if is_eligible_lockable(source, official)
     )
+
+
+# Priority is stable across DB row orders. More specific labels win duplicate pairs.
+_LABELS = (
+    "共鸣者", "武器", "合鸣效果", "鸣潮任务分类", "技能类型", "属性", "游戏专词",
+    "鸣潮地点", "声骸", "技能", "加载提示标题", "相机", "游戏道具", "角色/说话人",
+    "游戏文献/设定", "探索工具", "外观", "称号", "属性词条", "角色标签", "势力",
+    "生物", "界面/活动短语", "玩家常用词",
+)
+_CATEGORY_LABELS = {
+    "resonator": "共鸣者", "weapon": "武器", "sonata_effect": "合鸣效果",
+    "sonata_fetter": "合鸣效果", "element": "属性", "echo": "声骸", "monster": "声骸",
+    "lore_tip": "加载提示标题", "camera": "相机", "item": "游戏道具", "lore_item": "游戏道具",
+    "speaker": "角色/说话人", "mentioned_npc": "角色/说话人", "exploration_tool": "探索工具",
+    "outfit": "外观", "player_title": "称号", "property": "属性词条", "role_tag": "角色标签",
+    "influence": "势力", "animal": "生物", "official_phrase": "界面/活动短语",
+    "community_expression": "玩家常用词",
+    **dict.fromkeys(("location", "area", "geography", "country"), "鸣潮地点"),
+    **dict.fromkeys(("lore_doc", "lore_story", "lore_term"), "游戏文献/设定"),
+    **dict.fromkeys(("skill", "combat_skill", "resonance_ability", "resonant_chain", "weapon_passive"), "技能"),
+}
+_GRAMMAR = frozenset(("it", "everyone", "nearby", "talk", "旁边", "交谈", "众人"))
+
+
+def _term_label(row: TermEntry) -> str:
+    if row.category == "core_term":
+        path = row.source_file.lower()
+        if row.text_key.startswith("QuestType_") or "/questtype/" in path:
+            return "鸣潮任务分类"
+        if "skilltype.json" in path:
+            return "技能类型"
+        if "elementinfo.json" in path:
+            return "属性"
+    return _CATEGORY_LABELS.get(row.category, "游戏专词")
+
+
+@dataclass(frozen=True, slots=True)
+class GlossarySense:
+    source: str
+    target: str
+    category: str
+    label: str = ""
+    entity_id: str | None = None
+    trust_tier: TrustTier | None = None
+    uppercase: bool = False
+    canonical: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class GlossaryReference:
+    source: str
+    zh: str
+    en: str
+    category: str
+    label: str
+    entity_id: str | None = None
+    trust_tier: TrustTier | None = None
+
+
+def _apostrophes(text: str) -> str:
+    return text.replace("’", "'").replace("‘", "'")
+
+
+class UnifiedLexiconScanner:
+    """Two directional automata built once per validated dictionary/KB pair."""
+
+    def __init__(
+        self,
+        entries: Sequence[TermEntry],
+        traditional: Sequence[tuple[int, str, str]],
+        exclusions: frozenset[str],
+        knowledge: Iterable[tuple[bool, GlossarySense]] = (),
+    ) -> None:
+        excluded_en = {s.casefold() for s in exclusions}
+        tables: tuple[dict[str, dict[str, GlossarySense]], ...] = ({}, {})
+
+        def add(english: bool, sense: GlossarySense, *, single: bool = False) -> None:
+            surface = _apostrophes(unicodedata.normalize("NFKC", sense.source)).strip()
+            target = sense.target.strip()
+            if target.startswith("【") and target.endswith("】") and len(target) > 2:
+                target = target[1:-1]
+            if not target or any(c in surface or c in target for c in "\r\n"):
+                return
+            if len(surface) < 2 and not (single and surface and is_cjk_character(surface)):
+                return
+            if english and not any(c.isalpha() for c in surface):
+                return
+            key = surface.casefold() if english else fold_hant(surface)
+            if key in _GRAMMAR:
+                return
+            if sense.category in ("speaker", "item", "lore_item", "official_phrase"):
+                if (key in excluded_en if english else surface in exclusions or key in exclusions):
+                    return
+            table = tables[english]
+            if sense.category == "camera" and key not in table:
+                return
+            bucket = table.setdefault(key, {})
+            if sense.category == "official_phrase" and bucket:
+                if next(iter(bucket.values())).category != "official_phrase":
+                    return
+            label = sense.label or _CATEGORY_LABELS.get(sense.category, "游戏专词")
+            target_key = target.casefold() if target.isascii() else fold_hant(target)
+            old = bucket.get(target_key)
+            if old is None or _LABELS.index(label) < _LABELS.index(old.label):
+                bucket[target_key] = replace(
+                    sense, source=surface, target=target, label=label,
+                    uppercase=sense.uppercase and (old is None or old.uppercase),
+                )
+
+        categories: dict[str, set[str]] = {}
+        by_id = {row.id: row for row in entries}
+        for row in entries:
+            label = _term_label(row)
+            add(False, GlossarySense(row.zh, row.en, row.category, label, canonical=row.zh), single=row.category == "resonator")
+            add(True, GlossarySense(row.en, row.zh, row.category, label, canonical=row.en))
+            categories.setdefault(row.en, set()).add(row.category)
+        for term_id, hant, _ in traditional:
+            row = by_id[term_id]
+            add(False, GlossarySense(hant, row.en, row.category, _term_label(row), canonical=row.zh), single=row.category == "resonator")
+        for name, cats in categories.items():
+            if not admits_number_inflection(cats):
+                continue
+            key = _apostrophes(unicodedata.normalize("NFKC", name)).strip().casefold()
+            if key in tables[1]:
+                for plural in plural_forms(name):
+                    if plural.casefold() != key:
+                        for base in tuple(tables[1][key].values()):
+                            add(True, replace(base, source=plural))
+        # The reader emits entities and aliases before camera senses and gap fillers.
+        for english, sense in knowledge:
+            add(english, sense, single=not english and sense.category == "resonator")
+
+        self._scanners = tuple(TermScanner(list(table)) for table in tables)
+        self._senses = tuple(
+            tuple(
+                tuple(sorted(bucket.values(), key=lambda s: (_LABELS.index(s.label), s.target)))
+                for bucket in table.values()
+            )
+            for table in tables
+        )
+
+    def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
+        raw = _apostrophes(text)
+        normalized = raw.casefold() if to_chinese else fold_hant(raw)
+        # E.g. ß expands to two scalars. Test capitalization in the original spelling.
+        offsets = None
+        if len(normalized) != len(raw):
+            offsets = [i for i, ch in enumerate(raw) for _ in ch.casefold()] + [len(raw)]
+        seen: set[int] = set()
+        result: list[GlossaryReference] = []
+        for start, end, idx in self._scanners[to_chinese].scan_and_select(normalized):
+            if idx in seen:
+                continue
+            if to_chinese:
+                neighbors = normalized[max(0, start - 1):start] + normalized[end:end + 1]
+                if any(ch.isascii() and ch.isalnum() for ch in neighbors):
+                    continue
+            source = raw[start:end] if offsets is None else raw[offsets[start]:offsets[end]]
+            if not source:
+                continue
+            choices = [
+                s for s in self._senses[to_chinese][idx]
+                if (not s.uppercase or source.isupper())
+                and (not to_chinese or s.category != "official_phrase" or source[0].isupper())
+            ]
+            if choices:
+                seen.add(idx)
+                display = choices[0].source if to_chinese else source
+                for sense in choices[:3]:
+                    canonical = sense.canonical or display
+                    zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
+                    result.append(GlossaryReference(
+                        display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier,
+                    ))
+        return tuple(result)

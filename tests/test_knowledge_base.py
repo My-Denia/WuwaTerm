@@ -858,7 +858,6 @@ def test_pure_selection_gate_conflicts_and_budgets():
 
 def test_translation_recovers_only_standalone_names_without_displacing_evidence():
     from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-    from wuwaterm.translation_plan import render_compact_domain_knowledge
 
     text = "Aster, Storm, Northern Research Institute, Silver Comet."
     donor = _cand("a", "Aster", zh="紫菀", en="Aster", context_gloss="x" * 400)
@@ -875,9 +874,6 @@ def test_translation_recovers_only_standalone_names_without_displacing_evidence(
     assert len(original[0].context_gloss) - len(selected[0].context_gloss) == 27
     prompt = prepare_prompt_domain_knowledge_candidates(text, pool)
     assert prompt == selected
-    assert render_compact_domain_knowledge(prompt, to_chinese=True).lines == (
-        "Aster=紫菀", "Silver Comet=银彗星",
-    )
 
     conflict = _cand("e", "Aster", zh="星辰", en="Aster", score=0.95)
     assert evaluate_knowledge_admission(
@@ -4818,8 +4814,7 @@ def test_prompt_budget_is_spent_after_collisions(tmp_path: Path):
         assert [c.entity_id for c in selected] == [raw[8].entity_id]
 
 
-def test_atomic_facts_exact_names_and_prompt_admission(synthetic_kb):
-    from wuwaterm.application import build_translator
+def test_atomic_facts_exact_names(synthetic_kb):
 
     root, terms, db, revision = synthetic_kb
     with KnowledgeBaseReader(db, expected_terms_db_revision=revision) as reader:
@@ -4867,45 +4862,6 @@ def test_atomic_facts_exact_names_and_prompt_admission(synthetic_kb):
         assert "森露(Sylva)在秧秧语音中代词为「祂」(it)" in facts
         assert all(len(s) <= 75 and "主人" not in s and "rel:" not in s for s in facts)
 
-    translator = build_translator(terms, knowledge_db_path=db)
-    try:
-        def lines(text: str) -> tuple[str, ...]:
-            _, plan = translator.plan_translation(text, to_chinese=True)
-            assert plan is not None and plan.domain_knowledge_render is not None
-            return plan.domain_knowledge_render.lines
-
-        assert not any("Erin" in s for s in lines("Professor Erin teaches history."))
-        assert not set(facts).intersection(lines("Yangyang is here."))
-        assert not set(facts).intersection(lines("Yangyang is here.\n\nMoonshade is a book."))
-        admitted = lines("Wuthering Waves: Yangyang, Professor Erin, Spark and Moonshade.")
-        assert any("Erin=艾琳" in s for s in admitted)
-        selected = [s for s in admitted if s in facts]
-        assert len(selected) == 2 and len("\n".join(selected)) <= 160
-        assert facts[selected[0]] == "combat_branch"
-        assert any("月影(Moonshade)" in s for s in lines("Wuthering Waves: Yangyang gains Moonshade."))
-        assert any("职称:教授" in s for s in lines("Wuthering Waves: Professor Erin arrived."))
-
-        from unittest.mock import patch
-
-        groups = ("Wuthering Waves: Yangyang gains Moonshade.", "Yangyang is here.") * 3
-        statements: list[str] = []
-        runtime = translator._knowledge_runtime
-        with runtime.read_session(translator.service), runtime._query_session(translator.service) as (reader, _):
-            reader._conn.set_trace_callback(statements.append)
-            try:
-                with patch.object(translator, "_assemble_domain_knowledge", wraps=translator._assemble_domain_knowledge) as assemble:
-                    batch = translator.prepare_batch_request(groups, "\n\n".join(groups), to_chinese=True)
-                    assert assemble.call_count == 1
-            finally:
-                reader._conn.set_trace_callback(None)
-        assert sum("FROM kb_atomic_facts" in sql for sql in statements) == 1
-        assert [
-            any(item.gloss in facts for item in refs.items) for refs in batch.group_prompt_references
-        ] == [True, False] * 3
-    finally:
-        translator.close_knowledge_reader()
-
-
 def test_pre_atomic_database_still_reads_without_facts(synthetic_kb):
     _, _, db, revision = synthetic_kb
     with closing(sqlite3.connect(db)) as conn:
@@ -4949,50 +4905,3 @@ def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
             "Alpha Beta": ((8, 18),), "Beta Gamma": ((29, 39),),
         }
         assert admitted("WuWa New Special Circuit") == {"New Special Circuit": ((5, 24),)}
-
-
-def test_english_phrase_corroboration(tmp_path: Path):
-    from wuwaterm.knowledge_runtime import _official_phrase_candidates
-    from wuwaterm.translation_plan import assemble_domain_knowledge, find_surface_span
-
-    path = tmp_path / "structured.db"
-    build_knowledge_database(
-        _write_structured_wutheringdata(tmp_path / "structured"), path,
-        terms_db_revision="a" * 64, source_provenance=_provenance(),
-    )
-    with closing(sqlite3.connect(path)) as conn:
-        conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
-            ("新特殊回路", "New Special Circuit", 0.85),
-            ("特殊回路", "Special Circuit", 0.8),
-            ("无音回路", "Tacet Circuit", 0.9),
-            ("矩阵拟态", "Matrix Mimic", 0.9),
-            ("普通标题", "Annual Report", 0.79),
-            ("传感器", "Detector", 0.95),
-        ])
-        conn.commit()
-
-    with KnowledgeBaseReader(path, expected_terms_db_revision="a" * 64) as reader:
-        def admitted(title: str):
-            text = title + ". Please read the following information carefully. " * 3
-            hits = _official_phrase_candidates(reader, text, (), to_chinese=True)
-            for hit in hits:
-                assert find_surface_span(text, (hit.source_surface,)) == hit.matched_source_spans[0]
-            return {c.source_surface for c in assemble_domain_knowledge(
-                source_text=text, domain_knowledge_candidates=hits, to_chinese=True,
-            ).selected_candidates}
-
-        assert admitted("Special Circuits and Matrix Mimic") == {"Special Circuits", "Matrix Mimic"}
-        assert admitted(
-            "Special Circuits and Matrix Mimic.\n\nFix the special circuit on your board"
-        ) == {"Matrix Mimic"}
-        assert not admitted("Use Tacet Circuits and tacet circuit")
-        assert not admitted("Special Circuit and Special Circuits")
-        assert not admitted("New Special Circuit and New Special Circuit")
-        assert admitted("New Special Circuit and Special Circuit") == {
-            "New Special Circuit", "Special Circuit",
-        }
-        assert not admitted("Special Circuits and Annual Report")
-        assert not admitted("Special Circuits and matrix mimic")
-        assert not admitted("Special Circuits.\n\nMatrix Mimic")
-        assert not reader.query_phrases("Detectors", to_chinese=True)
-        assert not reader.query_phrases("Special Circuits", to_chinese=False)

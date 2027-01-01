@@ -431,9 +431,7 @@ def test_probe_database_rate_limiter_translator_budgets_and_error_codes(tmp_path
 def test_build_translator_uses_the_g4_translation_policy(sample_db):
     translator = build_translator(sample_db)
     try:
-        locked = translator._lock_terms_with_references(
-            "Echo joins the team.", to_chinese=True
-        )
+        locked = translator._prepare_unit("Echo joins the team.", to_chinese=True).locked
     finally:
         translator.close_knowledge_reader()
     # All-soft guidance: an official en->zh term is a reference, not a lock.
@@ -453,9 +451,7 @@ def test_build_translator_with_explicit_llm_config_keeps_soft_en_zh(sample_db):
         ),
     )
     try:
-        assert translator._lock_terms_with_references(
-            "Echo joins the team.", to_chinese=True
-        ).locks == ()
+        assert translator._prepare_unit("Echo joins the team.", to_chinese=True).locked.locks == ()
     finally:
         translator.close_knowledge_reader()
 

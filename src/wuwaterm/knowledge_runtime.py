@@ -53,7 +53,8 @@ from .knowledge_db import (
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     kb_builder_identity_mismatches,
 )
-from .lookup import TermService
+from .lookup import DictionarySnapshot, TermService, free_text_exclusions
+from .term_matching import UnifiedLexiconScanner
 from .normalize import is_cjk_character, normalize_text
 from .term_preparation import without_cut_names
 from .text_spans import is_span_covered
@@ -651,6 +652,10 @@ class KnowledgeRuntime:
         self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
         self._thread_session = threading.local()
+        self._lexicon_lock = threading.Lock()
+        self._lexicons: dict[
+            bool, tuple[DictionarySnapshot, KnowledgeBaseReader | None, UnifiedLexiconScanner]
+        ] = {}
 
     @property
     def path(self) -> Path | None:
@@ -984,6 +989,54 @@ class KnowledgeRuntime:
             yield reader, revision
         finally:
             session.__exit__(None, None, None)
+
+    def _lexicon(
+        self, snapshot: DictionarySnapshot, reader: KnowledgeBaseReader | None
+    ) -> UnifiedLexiconScanner:
+        # Keep the dictionary-only index separate so off/auto do not evict each other.
+        # Never hold the reader lifecycle lock during a build or scan.
+        with self._lexicon_lock:
+            cached = self._lexicons.get(reader is not None)
+            if cached and cached[0] is snapshot and cached[1] is reader:
+                return cached[2]
+            scanner = UnifiedLexiconScanner(
+                snapshot.entries, snapshot.zh_hant_surfaces,
+                free_text_exclusions(snapshot.metadata),
+                reader.translation_lexicon() if reader else (),
+            )
+            self._lexicons[reader is not None] = snapshot, reader, scanner
+            return scanner
+
+    def translation_scanner(
+        self, service: TermService, *, use_knowledge: bool,
+    ) -> tuple[UnifiedLexiconScanner, str | None]:
+        """Pin both immutable inputs for the whole request, including batch retries."""
+        if not use_knowledge or self._path is None:
+            return self._lexicon(service.snapshot(), None), None
+        scope = _read_scope.get()
+        try:
+            with self._query_session(service) as (reader, revision):
+                snapshot = service.snapshot()
+                if reader.metadata["terms_db_revision"] != snapshot.dictionary_identity.revision:
+                    raise KnowledgeUnavailableError("dictionary changed during lexicon selection")
+                if scope is not None and scope.cache_revision != revision:
+                    scope.cacheable = False
+                try:
+                    scanner = self._lexicon(snapshot, reader)
+                except (KnowledgeBaseError, sqlite3.Error):
+                    with self._lock:
+                        if self._mark_query_failed_locked(reader):
+                            self._logger.warning("knowledge lexicon unavailable; using dictionary only")
+                    if scope is not None:
+                        scope.cacheable = False
+                else:
+                    with self._lock:
+                        self._note_query_ok_locked(reader)
+                    return scanner, revision
+        except KnowledgeUnavailableError:
+            if scope is not None and scope.cache_revision is not None:
+                scope.cacheable = False
+        return self._lexicon(service.snapshot(), None), None
 
     def _prefetch_facts(
         self, reader: KnowledgeBaseReader, surfaces: Collection[str],

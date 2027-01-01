@@ -153,6 +153,12 @@ def llm_json_response(
     return httpx.Response(200, json=payload)
 
 
+def translation_source(message: str) -> str:
+    """Read a translation request as a mock provider, preserving source whitespace."""
+    assert message.startswith("<source>\n") and message.endswith("\n</source>")
+    return message.removeprefix("<source>\n").removesuffix("\n</source>")
+
+
 class ScriptedLlm:
     """Mock chat-completions handler that records requests and serves queued answers."""
 

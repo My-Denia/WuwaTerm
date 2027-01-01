@@ -18,7 +18,7 @@ import re
 import threading
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,20 +34,11 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
-from .domain_knowledge import (
-    DEFAULT_MAX_CANDIDATES,
-    DEFAULT_MAX_SCALARS,
-    DomainKnowledgeCandidate,
-    AtomicFact,
-    StructuredEntityFact,
-    is_rejected_lowercase_single_latin_candidate,
-)
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions as parse_free_text_zh_lock_exclusions,
 )
 from .knowledge_runtime import (
-    DomainKnowledgeCandidatesResult,
     KnowledgeBaseStatus,
     KnowledgeRuntime,
 )
@@ -68,7 +59,7 @@ from .lookup import (
     preferred_exact_entry,
 )
 from .models import TermEntry
-from .normalize import is_cjk_character, layout_text, normalize_prose_text, normalize_text
+from .normalize import is_cjk_character, layout_text, normalize_prose_text
 from .protected_text import (
     ProtectedText,
     ProtectedTextIntegrityError,
@@ -85,6 +76,8 @@ from .structural_checks import (
 from .term_matching import (
     CASE_VARIANT_CATEGORIES as CASE_VARIANT_CATEGORIES,
     ReferenceCandidates,
+    GlossaryReference,
+    UnifiedLexiconScanner,
     exact_lockable_sources as exact_lockable_sources,
     select_term_spans as select_term_spans,
 )
@@ -95,7 +88,6 @@ from .term_preparation import (
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
-    with_official_casing,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
 from .text_spans import missing_paragraph_count, paragraph_ranges, segment_core
@@ -121,13 +113,9 @@ from .translation_plan import (
     TranslationContextProtocol,
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
-    CompactDomainKnowledgeRender,
-    find_surface_span,
-    assemble_domain_knowledge,
+    glossary_record,
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
-    coerce_term_reference as _coerce_term_reference,
-    official_source_surfaces,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     sha256_bytes,
@@ -184,8 +172,7 @@ class _PreparedUnit:
 
     source: str
     locked: LockedSentence
-    kb_result: DomainKnowledgeCandidatesResult
-    knowledge: CompactDomainKnowledgeRender | None = None
+    knowledge_revision: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,12 +240,7 @@ _CJK_NEIGHBOR_CLASS = rf"[\u3400-\u9fff{_CJK_PUNCTUATION}]"
 class LockedSentence:
     locked_text: str
     locks: tuple[tuple[str, str, str], ...]
-    # Model-facing dictionary references: structured TermReference items.
-    # A reference stays visible source text, never a placeholder, so the model
-    # can judge the word by its own context and inflect it naturally. The
-    # default keeps every existing LockedSentence call site and every
-    # deterministic restore bit-identical.
-    references: tuple[TermReference, ...] = ()
+    references: tuple[GlossaryReference, ...] = ()
     has_dictionary_locks: bool | None = None
 
     def restore(self, translated: str, *, to_en: bool = True) -> str:
@@ -526,18 +508,6 @@ def _structure_defects(source: str, target: str) -> list[_AnswerDefect]:
     return defects
 
 
-def _protected_segment_offsets(protected: ProtectedText) -> tuple[int, ...]:
-    """Start of each visible segment in ``_protected_visible_query_text``."""
-    offsets: list[int] = []
-    position = 0
-    for index, segment in enumerate(protected.visible_segments):
-        offsets.append(position)
-        position += len(segment)
-        if index < len(protected.structures):
-            position += len(protected.structures[index].visible_context)
-    return tuple(offsets)
-
-
 class SentenceTranslator:
     def __init__(
         self,
@@ -596,7 +566,7 @@ class SentenceTranslator:
         self._long_stream_slots_loop: asyncio.AbstractEventLoop | None = None
         self._llm_client: httpx.AsyncClient | None = None
         self._llm_client_loop: asyncio.AbstractEventLoop | None = None
-        self._prompt_terms: tuple[object, tuple[tuple[str, str], ...], frozenset[str]] | None = None
+
 
     @property
     def knowledge_db_path(self) -> Path | None:
@@ -668,45 +638,6 @@ class SentenceTranslator:
                 return mode
         return "auto"
 
-    def retrieve_domain_knowledge_with_revision(
-        self,
-        prepared_text: str,
-        *,
-        locked: LockedSentence,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None = None,
-        retrieval_mode: str | None = None,
-        batch_surfaces: set[str] | None = None,
-    ) -> DomainKnowledgeCandidatesResult:
-        """Retrieve soft read-only KB candidates paired with the lock-consistent revision.
-
-        Strictly returns empty candidates and ``knowledge_revision=None`` when
-        disabled, explicitly turned off (``retrieval_mode == "off"``), or
-        degraded; never raises to block normal translation and never mutates
-        ``locked.locks``.
-        """
-        if self._knowledge_db_path is None or not prepared_text:
-            return DomainKnowledgeCandidatesResult()
-        if self._effective_retrieval_mode(context, retrieval_mode) == "off":
-            return DomainKnowledgeCandidatesResult()
-        lock_source_index = 2 if to_chinese else 1
-        locked_surfaces = tuple(
-            lock[lock_source_index]
-            for lock in locked.locks
-            if len(lock) > lock_source_index and lock[lock_source_index]
-        )
-        reference_surfaces = official_source_surfaces(
-            locked.locks, locked.references, to_chinese=to_chinese
-        )
-        return self._knowledge_runtime.query_candidates_with_revision(
-            self.service,
-            prepared_text,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            source_to_chinese=to_chinese,
-            batch_surfaces=batch_surfaces,
-        )
-
     def request_policy(
         self,
         *,
@@ -760,118 +691,25 @@ class SentenceTranslator:
             base_url, _api_key, model = llm_transport.resolve_llm_config()
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
-    def _dictionary_evidence(
-        self, entries: tuple[TermEntry, ...],
-    ) -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
-        cached = self._prompt_terms
-        if cached is None or cached[0] is not entries:
-            names = tuple(dict.fromkeys(
-                (row.en, row.zh)
-                for row in entries
-                # RoleInfo also holds non-playable combat actors (echoes,
-                # puppets and test variants) outside the player ID range.
-                if row.category == "resonator" and row.en and row.zh
-                and row.source_id.isdecimal() and 1000 <= int(row.source_id) < 2000
-                and ":" not in row.en
-            ))
-            # The same quest category can have different English inflections
-            # in the dictionary and the mined phrase table.
-            quests = frozenset(
-                row.zh for row in entries if row.category == "core_term"
-                and (row.text_key.startswith("QuestType_") or "/questtype/" in row.source_file)
-            )
-            cached = self._prompt_terms = (entries, names, quests)
-        return cached[1], cached[2]
-
-    def _assemble_domain_knowledge(
-        self,
-        *,
-        source_text: str,
-        locked: LockedSentence,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None,
-        kb_candidates: Sequence[DomainKnowledgeCandidate],
-        atomic_facts: Sequence[AtomicFact] = (),
-        structured_facts: Sequence[StructuredEntityFact] = (),
-        segment_offsets: Sequence[int] = (0,),
-        single_newline_paragraphs: bool = False,
-        max_candidates: int = DEFAULT_MAX_CANDIDATES,
-        max_scalars: int = DEFAULT_MAX_SCALARS,
-    ) -> CompactDomainKnowledgeRender:
-        """Admit and render this request's knowledge candidates once."""
-        context_kb = (
-            tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
-            if context is not None
-            else ()
-        )
-        names, quests = self._dictionary_evidence(self.service.snapshot().entries)
-        return assemble_domain_knowledge(
-            source_text=source_text,
-            locked_text=locked.locked_text,
-            locks=locked.locks,
-            references=locked.references,
-            to_chinese=to_chinese,
-            domain_knowledge_candidates=kb_candidates,
-            context_domain_knowledge_candidates=context_kb,
-            context=context,
-            official_names=names,
-            quest_types=quests,
-            atomic_facts=atomic_facts,
-            structured_facts=structured_facts,
-            segment_offsets=segment_offsets,
-            single_newline_paragraphs=single_newline_paragraphs,
-            max_candidates=max_candidates,
-            max_scalars=max_scalars,
-        )
-
     def _prepare_unit(
         self,
-        text: str,
+        source: str | ProtectedText,
         *,
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
-        single_newline_paragraphs: bool | None = None,
-        placeholder_prefix: str | None = None,
-        placeholder_offset: int = 0,
-        batch_surfaces: set[str] | None = None,
+        lexicon: tuple[UnifiedLexiconScanner, str | None] | None = None,
     ) -> _PreparedUnit:
-        """Prepare one unit's locks, references and rendered knowledge."""
-        single_nl = (
-            (context is None)
-            if single_newline_paragraphs is None
-            else single_newline_paragraphs
+        text = _protected_visible_query_text(source) if isinstance(source, ProtectedText) else source
+        scanner, revision = lexicon or self._knowledge_runtime.translation_scanner(
+            self.service, use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
         )
-        locked = self._lock_terms_with_references(
-            text,
-            to_chinese=to_chinese,
-            allow_plural_inflection=to_chinese,
-            allow_nfkc_spelling=True,
-            placeholder_prefix=placeholder_prefix,
-            placeholder_offset=placeholder_offset,
-            single_newline_paragraphs=single_nl,
+        references = scanner.scan(text, to_chinese=to_chinese)
+        locked = LockedSentence(
+            source.for_model() if isinstance(source, ProtectedText) else text, (), references,
+            any(ref.entity_id is None for ref in references),
         )
-        kb_result = self.retrieve_domain_knowledge_with_revision(
-            text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            retrieval_mode=retrieval_mode,
-            batch_surfaces=batch_surfaces,
-        )
-        if batch_surfaces is not None:
-            return _PreparedUnit(text, locked, kb_result)
-        knowledge = self._assemble_domain_knowledge(
-            source_text=text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            kb_candidates=kb_result.candidates,
-            structured_facts=kb_result.structured_facts,
-            atomic_facts=kb_result.atomic_facts,
-            single_newline_paragraphs=single_nl,
-        )
-        return _PreparedUnit(text, locked, kb_result, knowledge)
+        return _PreparedUnit(text, locked, revision)
 
     def plan_translation(
         self,
@@ -902,9 +740,7 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             html_mode=False,
             context=context,
-            domain_knowledge_candidates=unit.kb_result.candidates,
-            domain_knowledge_render=unit.knowledge,
-            knowledge_revision=unit.kb_result.knowledge_revision,
+            knowledge_revision=unit.knowledge_revision,
         )
         return None, plan
 
@@ -977,64 +813,6 @@ class SentenceTranslator:
         placeholder_prefix: str | None = None,
         placeholder_offset: int = 0,
     ) -> LockedSentence:
-        return self._lock_terms_selected(
-            text,
-            to_chinese=None,
-            lockable=lockable,
-            single_character_context=single_character_context,
-            allow_plural_inflection=allow_plural_inflection,
-            allow_nfkc_spelling=allow_nfkc_spelling,
-            placeholder_prefix=placeholder_prefix,
-            placeholder_offset=placeholder_offset,
-        )
-
-    def _lock_terms_with_references(
-        self,
-        text: str,
-        *,
-        to_chinese: bool,
-        lockable: tuple[tuple[str, tuple[str, str]], ...] | None = None,
-        single_character_context: tuple[str, int] | None = None,
-        allow_plural_inflection: bool = False,
-        allow_nfkc_spelling: bool = False,
-        placeholder_prefix: str | None = None,
-        placeholder_offset: int = 0,
-        single_newline_paragraphs: bool = False,
-    ) -> LockedSentence:
-        """Lock the same spans, but hand contextual ones to the model as text.
-
-        ``_lock_terms`` keeps its deterministic placeholder behavior for the
-        no-model path and the public ``lock_terms`` API. The builder's corpus
-        measurement uses the shared matcher directly with its exact default.
-        Only model-facing translation paths call this, so a term whose meaning
-        depends on the sentence, or whose English form has to inflect, stays
-        visible instead of being replaced.
-        """
-        return self._lock_terms_selected(
-            text,
-            to_chinese=to_chinese,
-            lockable=lockable,
-            single_character_context=single_character_context,
-            allow_plural_inflection=allow_plural_inflection,
-            allow_nfkc_spelling=allow_nfkc_spelling,
-            placeholder_prefix=placeholder_prefix,
-            placeholder_offset=placeholder_offset,
-            single_newline_paragraphs=single_newline_paragraphs,
-        )
-
-    def _lock_terms_selected(
-        self,
-        text: str,
-        *,
-        to_chinese: bool | None,
-        lockable: tuple[tuple[str, tuple[str, str]], ...] | None,
-        single_character_context: tuple[str, int] | None,
-        allow_plural_inflection: bool,
-        allow_nfkc_spelling: bool,
-        placeholder_prefix: str | None,
-        placeholder_offset: int,
-        single_newline_paragraphs: bool = False,
-    ) -> LockedSentence:
         context_text, context_offset = single_character_context or (text, 0)
         bundle = self._lockable_bundle()
         uses_bundle_lockable = lockable is None
@@ -1048,42 +826,19 @@ class SentenceTranslator:
             lockable=active_lockable,
             context_text=context_text,
             context_offset=context_offset,
-            categories=bundle.source_categories if to_chinese is not None else {},
+            categories={},
             reference_only=bundle.reference_only_sources,
-            to_chinese=to_chinese,
+            to_chinese=None,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
-            reference_candidates=(
-                bundle.reference_candidates if to_chinese is not None else None
-            ),
-            soft_sources=(
-                bundle.soft_sources
-                if (to_chinese is not None and uses_bundle_lockable)
-                else None
-            ),
-            context_gated_reference_only=(
-                bundle.context_gated_reference_only_sources
-                if to_chinese is not None
-                else frozenset()
-            ),
-            single_newline_paragraphs=single_newline_paragraphs,
-            skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher if uses_bundle_lockable else None,
             extended_matcher_factory=(
                 bundle.extended_matcher if uses_bundle_lockable else None
             ),
-            soft_casing_index=(
-                bundle.soft_casing_index if to_chinese else None
-            ),
         )
-        references = prepared.references
-        if to_chinese is False:
-            references = with_official_casing(references, bundle.lowercase_english)
-        return LockedSentence(
-            prepared.locked_text, prepared.locks, references, prepared.has_dictionary_locks
-        )
+        return LockedSentence(prepared.locked_text, prepared.locks)
 
     def _lock_protected_terms(
         self,
@@ -1092,57 +847,20 @@ class SentenceTranslator:
         allow_plural_inflection: bool = False,
     ) -> LockedSentence:
         """Select terms per visible segment with the complete visible context."""
-        return self._lock_protected_selected(
-            protected, to_chinese=None, allow_plural_inflection=allow_plural_inflection
-        )
-
-    def _lock_protected_terms_with_references(
-        self,
-        protected: ProtectedText,
-        *,
-        to_chinese: bool,
-        allow_plural_inflection: bool = False,
-    ) -> LockedSentence:
-        """Protected-text variant of ``_lock_terms_with_references``."""
-        return self._lock_protected_selected(
-            protected, to_chinese=to_chinese, allow_plural_inflection=allow_plural_inflection
-        )
-
-    def _lock_protected_selected(
-        self,
-        protected: ProtectedText,
-        *,
-        to_chinese: bool | None,
-        allow_plural_inflection: bool,
-    ) -> LockedSentence:
         bundle = self._lockable_bundle()
         prepared = prepare_protected_terms(
             protected,
             lockable=bundle.eligible_lockable,
-            categories=bundle.source_categories if to_chinese is not None else {},
+            categories={},
             reference_only=bundle.reference_only_sources,
-            to_chinese=to_chinese,
+            to_chinese=None,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
-            reference_candidates=(
-                bundle.reference_candidates if to_chinese is not None else None
-            ),
-            soft_sources=bundle.soft_sources if to_chinese is not None else None,
-            context_gated_reference_only=(
-                bundle.context_gated_reference_only_sources
-                if to_chinese is not None
-                else frozenset()
-            ),
-            skill_refs=bundle.skill_references if to_chinese is False else (),
             matcher=bundle.matcher,
             nfkc_spellings=bundle.nfkc_spellings,
             extended_matcher_factory=bundle.extended_matcher,
-            soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        references = prepared.references
-        if to_chinese is False:
-            references = with_official_casing(references, bundle.lowercase_english)
-        return LockedSentence(prepared.locked_text, prepared.locks, references)
+        return LockedSentence(prepared.locked_text, prepared.locks)
 
     @staticmethod
     def _collapse_blank_lines(answer: str) -> str:
@@ -1367,19 +1085,7 @@ class SentenceTranslator:
         html_mode: bool = False,
     ) -> _SegmentRequest:
         """Bind everything one segment's model request sends."""
-        knowledge = unit.knowledge
-
         async def send(**kwargs: Any) -> str:
-            nonlocal knowledge
-            if knowledge is None:
-                # A successful streamed group never needs its own prompt.
-                knowledge = self._assemble_domain_knowledge(
-                    source_text=unit.source, locked=unit.locked,
-                    to_chinese=to_chinese, context=context,
-                    kb_candidates=unit.kb_result.candidates,
-                    structured_facts=unit.kb_result.structured_facts,
-                    atomic_facts=unit.kb_result.atomic_facts,
-                )
             return await self._call_llm_async_limited(
                 unit.locked.locked_text,
                 unit.locked.locks,
@@ -1390,10 +1096,7 @@ class SentenceTranslator:
                 context=context,
                 execution_budget=execution_budget,
                 policy=policy,
-                domain_knowledge_candidates=unit.kb_result.candidates,
-                kb_source_text=unit.source,
-                knowledge_revision=unit.kb_result.knowledge_revision,
-                domain_knowledge_render=knowledge,
+                knowledge_revision=unit.knowledge_revision,
                 llm_config=llm_config,
                 **kwargs,
             )
@@ -1855,42 +1558,15 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None = None,
     ) -> ProtectedText:
         """Async protected translation, with the guard inside the shared slot."""
-        effective_config = self._resolve_llm_config(llm_config)
         request_cfg_kwargs: dict[str, Any] = (
             {"llm_config": llm_config} if llm_config is not None else {}
         )
         effective_timeout = self.effective_timeout_seconds(llm_config)
-        is_configured = (
-            effective_config.is_configured()
-            if effective_config is not None
-            else llm_configured()
-        )
         op_budget = _resolve_operation_budget(execution_budget)
-        locked = self._lock_protected_terms_with_references(
-            protected, to_chinese=to_chinese, allow_plural_inflection=to_chinese
+        unit = self._prepare_unit(
+            protected, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
         )
-        visible_text = _protected_visible_query_text(protected)
-        kb_result = (
-            self.retrieve_domain_knowledge_with_revision(
-                visible_text,
-                locked=locked,
-                to_chinese=to_chinese,
-                context=context,
-                retrieval_mode=retrieval_mode,
-            )
-            if is_configured
-            else DomainKnowledgeCandidatesResult()
-        )
-        knowledge = self._assemble_domain_knowledge(
-            source_text=visible_text,
-            locked=locked,
-            to_chinese=to_chinese,
-            context=context,
-            kb_candidates=kb_result.candidates,
-            structured_facts=kb_result.structured_facts,
-            atomic_facts=kb_result.atomic_facts,
-            segment_offsets=_protected_segment_offsets(protected),
-        )
+        visible_text = unit.source
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         budget = (
             op_budget.segment_budget(
@@ -1902,7 +1578,7 @@ class SentenceTranslator:
             )
         )
         request = self._segment_request(
-            _PreparedUnit(visible_text, locked, kb_result, knowledge),
+            unit,
             to_chinese=to_chinese,
             context=context,
             before_llm_call=before_llm_call,
@@ -1954,7 +1630,7 @@ class SentenceTranslator:
         locks: tuple[tuple[str, str, str], ...],
         html_mode: bool = False,
         to_chinese: bool = False,
-        references: Sequence[TermReference] = (),
+        references: Sequence[GlossaryReference] = (),
         before_llm_call: LlmCallGuard | None = None,
         context: TranslationContextProtocol | None = None,
         prompt_suffix: str = "",
@@ -1962,10 +1638,7 @@ class SentenceTranslator:
         attempt_kind: AttemptKind = "initial",
         execution_budget: OperationExecutionBudget | None = None,
         policy: RequestPolicy | None = None,
-        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         llm_config: LlmRuntimeConfig | None = None,
         on_delta: Callable[[str], None] | None = None,
     ) -> str:
@@ -2040,24 +1713,16 @@ class SentenceTranslator:
                         effort_resolution.provider_profile
                     ),
                 )
-            extra_kb_kwargs: dict[str, Any] = {}
-            if domain_knowledge_candidates:
-                extra_kb_kwargs["domain_knowledge_candidates"] = tuple(
-                    domain_knowledge_candidates
-                )
-            if kb_source_text is not None:
-                extra_kb_kwargs["kb_source_text"] = kb_source_text
+            call_options: dict[str, Any] = {}
             if knowledge_revision is not None:
-                extra_kb_kwargs["knowledge_revision"] = knowledge_revision
-            if domain_knowledge_render is not None:
-                extra_kb_kwargs["domain_knowledge_render"] = domain_knowledge_render
+                call_options["knowledge_revision"] = knowledge_revision
             if on_delta is not None:
-                extra_kb_kwargs["on_delta"] = on_delta
+                call_options["on_delta"] = on_delta
             if self.llm_max_transient_retries > 0 and window is None:
-                extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
+                call_options["max_transient_retries"] = self.llm_max_transient_retries
             effective_config = self._resolve_llm_config(llm_config)
             if effective_config is not None:
-                extra_kb_kwargs["llm_config"] = effective_config
+                call_options["llm_config"] = effective_config
             if op_budget is None:
                 return await _call_llm_async(
                     locked_text,
@@ -2072,7 +1737,7 @@ class SentenceTranslator:
                     prompt_suffix=prompt_suffix,
                     provider_profile=self._provider_profile,
                     attempt_kind=attempt_kind,
-                    **extra_kb_kwargs,
+                    **call_options,
                 )
             with _maybe_activate_budget(op_budget), op_budget.call_attempt():
                 return await _call_llm_async(
@@ -2088,7 +1753,7 @@ class SentenceTranslator:
                     prompt_suffix=prompt_suffix,
                     provider_profile=self._provider_profile,
                     attempt_kind=attempt_kind,
-                    **extra_kb_kwargs,
+                    **call_options,
                 )
 
     async def complete_chat_async(
@@ -2205,145 +1870,36 @@ class SentenceTranslator:
         """Prepare each unit once, then merge into one streaming batch request."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
         op_budget = _resolve_operation_budget(execution_budget)
-        prefix = new_placeholder_prefix(source_text)
         units: list[_PreparedUnit] = []
-        lock_offset = 0
-        batch_surfaces: set[str] = set()
-        with self._knowledge_runtime.read_session(self.service):
-            for g_src in group_texts:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
-                if op_budget is not None:
-                    op_budget.check_can_continue()
-                unit = self._prepare_unit(
-                    g_src,
-                    to_chinese=to_chinese,
-                    context=context,
-                    retrieval_mode=retrieval_mode,
-                    single_newline_paragraphs=False,
-                    placeholder_prefix=prefix,
-                    placeholder_offset=lock_offset,
-                    batch_surfaces=batch_surfaces,
-                )
-                lock_offset += len(unit.locked.locks)
-                units.append(unit)
-            revs = {u.kb_result.knowledge_revision for u in units if u.kb_result.knowledge_revision is not None}
-            kb_revision = next(iter(revs)) if len(revs) == 1 else None
-            atomic_facts = self._knowledge_runtime.batch_facts(self.service, kb_revision, batch_surfaces)
-            if atomic_facts:
-                units = [
-                    replace(u, kb_result=replace(u.kb_result, atomic_facts=atomic_facts))
-                    if u.kb_result.knowledge_revision == kb_revision else u
-                    for u in units
-                ]
-
-        parts: list[str] = []
-        all_locks: list[tuple[str, str, str]] = []
-        ref_map: dict[tuple[tuple[str, str, str, str], str, str], TermReference] = {}
-        unit_ref_keys: list[set[tuple[str, str, str, str]]] = []
-        kb_map: dict[tuple[str, str], DomainKnowledgeCandidate] = {}
-        fact_map: dict[tuple[str, str, str], StructuredEntityFact] = {}
-        group_starts: list[int] = []
-        src_pos = model_pos = 0
-        for unit in units:
-            g_start = source_text.index(unit.source, src_pos)
-            group_starts.append(g_start)
-            sep = source_text[src_pos:g_start]
-            if sep:
-                parts.append(sep)
-                model_pos += len(sep)
-            parts.append(unit.locked.locked_text)
-            all_locks.extend(unit.locked.locks)
-            u_rkeys: set[tuple[str, str, str, str]] = set()
-            for ref in unit.locked.references:
-                occs = tuple(
-                    replace(
-                        occ,
-                        start=occ.start + g_start,
-                        end=occ.end + g_start,
-                        model_start=(occ.model_start + model_pos if occ.model_start is not None else None),
-                        model_end=(occ.model_end + model_pos if occ.model_end is not None else None),
-                    )
-                    for occ in ref.occurrences
-                )
-                rkey = (ref.dedupe_key(), ref.origin, ref.reason)
-                prev = ref_map.get(rkey)
-                ref_map[rkey] = replace(
-                    ref, occurrences=(prev.occurrences if prev else ()) + occs
-                )
-                u_rkeys.add(ref.dedupe_key())
-            unit_ref_keys.append(u_rkeys)
-            for cand in unit.kb_result.candidates:
-                shifted_spans = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
-                kkey = (cand.entity_id, normalize_text(cand.source_surface))
-                prev_kb = kb_map.get(kkey)
-                if prev_kb is None:
-                    kb_map[kkey] = replace(cand, matched_source_spans=shifted_spans)
-                else:
-                    base_kb = cand if cand.score > prev_kb.score else prev_kb
-                    merged_spans = tuple(dict.fromkeys((*prev_kb.matched_source_spans, *shifted_spans)))
-                    kb_map[kkey] = replace(base_kb, matched_source_spans=merged_spans)
-            for fact in unit.kb_result.structured_facts:
-                fact_map.setdefault((fact.entity_id, fact.surface, fact.hint), fact)
-            model_pos += len(unit.locked.locked_text)
-            src_pos = g_start + len(unit.source)
-        if src_pos < len(source_text):
-            parts.append(source_text[src_pos:])
-
-        merged_locked = LockedSentence("".join(parts), tuple(all_locks), tuple(ref_map.values()))
-        merged_kb = tuple(kb_map.values())
-        merged_facts = tuple(fact_map.values())
-        m = max(1, len(units))
-        knowledge = self._assemble_domain_knowledge(
-            source_text=source_text, locked=merged_locked,
-            to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
-            atomic_facts=atomic_facts,
-            structured_facts=merged_facts, single_newline_paragraphs=False,
-            max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
-            max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
+        lexicon = self._knowledge_runtime.translation_scanner(
+            self.service, use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
         )
+        for source in group_texts:
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
+            if op_budget is not None:
+                op_budget.check_can_continue()
+            units.append(self._prepare_unit(source, to_chinese=to_chinese, lexicon=lexicon))
+
+        # No text rewriting or offset projection. Group ownership follows the
+        # exact same references as the combined request and each group's retry.
         policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         plan = TranslationPlan(
-            source_text=source_text, prepared_text=source_text, locked_text=merged_locked.locked_text,
-            locks=merged_locked.locks, references=merged_locked.references, to_chinese=to_chinese,
-            html_mode=False, context=context,
-            domain_knowledge_candidates=merged_kb, domain_knowledge_render=knowledge,
-            knowledge_revision=kb_revision,
+            source_text=source_text, prepared_text=source_text, locked_text=source_text,
+            locks=(), references=tuple(dict.fromkeys(
+                ref for unit in units for ref in unit.locked.references
+            )),
+            to_chinese=to_chinese, context=context, knowledge_revision=lexicon[1],
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
             max_tokens=min(32768, max(4096, len(source_text) * (1 if to_chinese else 2))),
             **cfg_kwargs,
         )
-        lock_idx = 2 if to_chinese else 1
         sent = spec.rendered_prompt_references
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
         for g_idx, unit in enumerate(units):
-            lock_keys = {(lk[lock_idx], lk[1], lk[2]) for lk in unit.locked.locks}
-            ref_keys = unit_ref_keys[g_idx]
-            start = group_starts[g_idx]
-            end = start + len(unit.source)
-            kb_keys = {
-                (f.entity_id, normalize_text(f.surface)) for f in knowledge.background_facts
-                if any(start <= pos < end for pos in f.subject_offsets)
-                or any(
-                    local.anchored and local.entity_id == f.entity_id and local.surface == f.surface
-                    for local in unit.kb_result.structured_facts
-                )
-            }
-            for candidate in knowledge.selected_candidates:
-                spans = tuple(
-                    (a, b) for a, b in candidate.matched_source_spans if start <= a < b <= end
-                )
-                if not candidate.matched_source_spans:
-                    # Explicit context candidates can lack retrieval offsets.
-                    span = find_surface_span(unit.source, (candidate.source_surface,))
-                    if span:
-                        spans = ((start + span[0], start + span[1]),)
-                if spans and not is_rejected_lowercase_single_latin_candidate(
-                    source_text, candidate, uncovered_spans=spans
-                ):
-                    kb_keys.add((candidate.entity_id, normalize_text(candidate.source_surface)))
+            local = {glossary_record(ref) for ref in unit.locked.references}
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
                 if group_memory_references is not None
@@ -2352,9 +1908,7 @@ class SentenceTranslator:
             u_cf = unit.source.casefold()
             items = tuple(
                 item for item in sent.items
-                if (item.kind == "locked_term" and (item.source, item.zh, item.en) in lock_keys)
-                or (item.kind == "dictionary_reference" and (item.source, item.zh, item.en, item.category) in ref_keys)
-                or (item.kind == "domain_knowledge" and (item.entity_id, normalize_text(item.source)) in kb_keys)
+                if item in local
                 or (item.kind == "user_glossary" and bool(item.source) and (item.source.casefold() in u_cf if item.source.isascii() else item.source in unit.source))
                 or (
                     item.kind == "memory_reference"
@@ -2623,16 +2177,13 @@ async def _call_llm_async(
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
-    references: Sequence[TermReference] = (),
+    references: Sequence[GlossaryReference] = (),
     context: TranslationContextProtocol | None = None,
     policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     attempt_kind: AttemptKind = "initial",
-    domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-    kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
-    domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
     on_delta: Callable[[str], None] | None = None,
@@ -2669,10 +2220,7 @@ async def _call_llm_async(
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,
             attempt_kind=attempt_kind,
-            domain_knowledge_candidates=domain_knowledge_candidates,
-            kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             on_delta=on_delta,
             **cfg_kwargs,
@@ -2700,10 +2248,7 @@ async def _call_llm_async(
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,
             attempt_kind=attempt_kind,
-            domain_knowledge_candidates=domain_knowledge_candidates,
-            kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             on_delta=on_delta,
             **cfg_kwargs,
@@ -2716,17 +2261,14 @@ async def _call_llm_async_with_client(
     locks: tuple[tuple[str, str, str], ...],
     html_mode: bool = False,
     to_chinese: bool = False,
-    references: Sequence[TermReference | tuple[str, str, str, str]] = (),
+    references: Sequence[GlossaryReference] = (),
     context: TranslationContextProtocol | None = None,
     timeout_seconds: float | None = None,
     policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     attempt_kind: AttemptKind = "initial",
-    domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-    kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
-    domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
     on_delta: Callable[[str], None] | None = None,
@@ -2737,34 +2279,10 @@ async def _call_llm_async_with_client(
     thinking mode the caller already resolved (without it the environment
     decides), and ``prompt_suffix`` is one instruction appended after the prompt.
     """
-    coerced_refs = tuple(_coerce_term_reference(item) for item in references)
-    kb_tuple = tuple(domain_knowledge_candidates)
-    # The plan's source text must carry the real surfaces, never lock
-    # placeholders: prompt register detection and KB gating both read it.
-    # A caller-supplied source text (prepared or visible text) wins as-is;
-    # otherwise restore locked surfaces into the locked text.
-    if kb_source_text is not None:
-        prepared_for_plan = kb_source_text
-    else:
-        prepared_for_plan = locked_text
-        if locks:
-            source_idx = 2 if to_chinese else 1
-            for placeholder, zh, en in locks:
-                prepared_for_plan = prepared_for_plan.replace(
-                    placeholder, en if source_idx == 2 else zh
-                )
     plan = TranslationPlan(
-        source_text=prepared_for_plan,
-        prepared_text=prepared_for_plan,
-        locked_text=locked_text,
-        locks=locks,
-        references=coerced_refs,
-        to_chinese=to_chinese,
-        html_mode=html_mode,
-        context=context,
-        domain_knowledge_candidates=kb_tuple,
-        domain_knowledge_render=domain_knowledge_render,
-        knowledge_revision=knowledge_revision,
+        source_text=locked_text, prepared_text=locked_text, locked_text=locked_text,
+        locks=locks, references=tuple(references), to_chinese=to_chinese,
+        html_mode=html_mode, context=context, knowledge_revision=knowledge_revision,
     )
     client_read_timeout = getattr(getattr(client, "timeout", None), "read", None)
     effective_timeout = (
@@ -2840,4 +2358,11 @@ async def _call_llm_async_with_client(
         raise
     if call_handle is not None:
         call_handle.mark_response_received()
+    # Some providers echo the request envelope. Strip only a complete pair
+    # added around the translation, preserving literal source markup.
+    opening, closing = "<source>\n", "\n</source>"
+    if content.startswith(opening) and content.endswith(closing):
+        inner = content[len(opening):-len(closing)]
+        if not locked_text.startswith(opening) or inner.startswith(opening):
+            return _require_nonblank_llm_output(inner)
     return content

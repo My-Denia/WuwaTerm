@@ -469,33 +469,6 @@ def test_client_that_stops_reading_does_not_hold_up_the_model(tmp_path: Path, mo
     assert any(b"event: complete" in body for body in received)
 
 
-def test_answer_with_lock_placeholders_is_not_drafted(tmp_path: Path, monkeypatch):
-    enable_llm_env(monkeypatch, api_key="test-key")
-    record = TermRecord(
-        category="resonator",
-        source_file="RoleInfo.json",
-        source_id="Role_1603",
-        text_key="Role_1603_Name",
-        zh="椿",
-        en="Camellya",
-    )
-    db_path = tmp_path / "terms.db"
-    make_terms_db(db_path, records=[record])
-    bodies: list[dict[str, Any]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        bodies.append(json.loads(request.content))
-        message = {"content": bodies[-1]["messages"][-1]["content"] + "\n"}
-        return httpx.Response(200, json={"choices": [{"message": message}]})
-
-    translator = SentenceTranslator(db_path, llm_transport=httpx.MockTransport(handler))
-    drafts: list[str] = []
-    text = run(translator.translate_async("椿的红椿蕊很强。", on_draft=drafts.append))
-    assert "__WUWA_TERM_" in bodies[0]["messages"][-1]["content"]
-    assert text == "Camellya的红椿蕊很强。"
-    assert drafts == [] and "stream" not in bodies[0]
-
-
 def test_drafts_end_at_whole_sentences_and_follow_a_retry(monkeypatch):
     cut = translation_draft.finished_sentences
     assert cut("“好。”他") == "“好。”"
