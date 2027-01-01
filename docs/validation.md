@@ -280,11 +280,10 @@ machine (see [Deployment](deployment.md)).
 
 ## Server-Side Request Records
 
-At `INFO`, the default, the HTTP adapter writes one **completion record** per
-HTTP request — a line containing `request complete` — to standard error when it
-is started by `wuwaterm-api serve`. That is the stream the standard library's
-default handler uses. Raising the
-level drops those records, and correlation with them.
+`wuwaterm-api serve` writes one **completion record** per HTTP request to
+standard error. The line contains `request complete`. HTTP 200 responses from
+`/healthz` and `/metrics` use `DEBUG`. All other completions use `INFO`,
+the default. Raising the level above `INFO` drops all completion records.
 
 HTTP is the whole of what this service speaks: it declares no WebSocket route.
 CI checks that its runtime image has neither `websockets` nor `wsproto` installed.

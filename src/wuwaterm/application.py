@@ -489,30 +489,22 @@ def fuzzy_dictionary_answer(
     return best.entry.zh if to_chinese else best.entry.en
 
 
-def _has_locked_terms(
-    translator: SentenceTranslator, text: str, *, to_chinese: bool = False
-) -> bool:
-    # Direction-aware by necessity: the en->zh path also locks plural
-    # inflections of exact English surfaces, so the dictionary-miss signal
-    # must ask the same question the translation path asked. Every other
-    # direction keeps exact-surface matching.
-    return bool(
-        translator.lock_terms(text, allow_plural_inflection=to_chinese).locks
-    )
-
-
 def _should_append_dict_miss(
     prepared: str,
     translator: SentenceTranslator,
     translated: str,
     *,
-    to_chinese: bool = False,
+    to_chinese: bool,
+    has_dictionary_locks: bool | None = None,
 ) -> bool:
-    return (
-        translated not in LLM_FAILURE_NOTICES
-        and _is_short_query(prepared)
-        and not _has_locked_terms(translator, prepared, to_chinese=to_chinese)
-    )
+    if translated in LLM_FAILURE_NOTICES or not _is_short_query(prepared):
+        return False
+    if has_dictionary_locks is None:
+        # Protected, batched or rewritten input can have different boundaries.
+        has_dictionary_locks = bool(
+            translator.lock_terms(prepared, allow_plural_inflection=to_chinese).locks
+        )
+    return not has_dictionary_locks
 
 
 # --------------------------------------------------------------------------
@@ -1147,25 +1139,18 @@ async def _translate_plain_async(
     offload: Offload | None = None,
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
-    extra_kwargs: dict[str, Any] = {}
-    if on_draft is not None:
-        extra_kwargs["on_draft"] = on_draft
-    if offload is not None:
-        extra_kwargs["offload"] = offload
-    if effective_mode != "auto":
-        extra_kwargs["retrieval_mode"] = effective_mode
-    if llm_config is not None:
-        extra_kwargs["llm_config"] = llm_config
-    if context is not None:
-        extra_kwargs["context"] = context
     try:
-        translated = await translator.translate_async(
+        translated, has_dictionary_locks = await translator.translate_prepared_async(
             source_text,
+            prepared=prepared,
             to_chinese=to_chinese,
-            propagate_errors=True,
             before_llm_call=before_llm_call,
             execution_budget=execution_budget,
-            **extra_kwargs,
+            context=context,
+            retrieval_mode=None if effective_mode == "auto" else effective_mode,
+            llm_config=llm_config,
+            on_draft=on_draft,
+            offload=offload,
         )
     except LLMTranslationError as exc:
         return _llm_failure_outcome(exc, to_chinese)
@@ -1174,7 +1159,8 @@ async def _translate_plain_async(
         text=translated,
         to_chinese=to_chinese,
         dictionary_miss=_should_append_dict_miss(
-            prepared, translator, translated, to_chinese=to_chinese
+            prepared, translator, translated, to_chinese=to_chinese,
+            has_dictionary_locks=has_dictionary_locks,
         ),
     )
 

@@ -455,14 +455,14 @@ async def authenticated_device(
             RATE_LIMIT_CAUSE_DEVICE_WINDOW,
             request.app.state.rate_limiter.retry_after(device.device_id),
         )
-    updated, _ = await run_credential_store_call(
+    active, _ = await run_credential_store_call(
         request,
         store.record_use,
         device.device_id,
         error_log="credential store error on admission",
         error_message="credential store is temporarily unavailable",
     )
-    if updated != 1:
+    if active != 1:
         LOGGER.info(
             "auth rejected: device revoked in flight route=%s request_id=%s",
             route_label(request),

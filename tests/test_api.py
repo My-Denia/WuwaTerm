@@ -2389,8 +2389,42 @@ def test_auth_admission_sheds_load_when_the_verifier_is_full(tmp_path, sample_db
     assert admitted.status_code == 200
 
 
+def test_use_stamps_are_throttled_but_revocation_is_live(tmp_path, sample_db, monkeypatch):
+    app, store = build_client_app(tmp_path, sample_db)
+    device, token = issue_device(store, "desktop")
+    clock = 0.0
+    monkeypatch.setattr("wuwaterm_api.auth.monotonic", lambda: clock)
+    statements: list[str] = []
+    connect = store._connect_existing
+
+    def traced_connection():
+        conn = connect()
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    def writes():
+        return sum(sql.startswith("UPDATE") for sql in statements)
+
+    monkeypatch.setattr(store, "_connect_existing", traced_connection)
+    for clock in (0.0, 1.0, 59.9):
+        assert get(app, "/v1/meta", token=token).status_code == 200
+    assert writes() == 1
+    clock = 60.0
+    assert get(app, "/v1/meta", token=token).status_code == 200
+    assert writes() == 2
+
+    subprocess.run(
+        [sys.executable, "-m", "wuwaterm_api.cli", "device", "revoke", "--device-id", device.device_id],
+        env={**os.environ, "WUWATERM_API_DEVICE_DB_PATH": str(store.path)},
+        check=True, capture_output=True, timeout=10,
+    )
+    assert store.record_use(device.device_id) == 0
+    assert get(app, "/v1/meta", token=token).status_code == 401
+    assert writes() == 2
+
+
 def test_record_use_reports_whether_a_live_row_was_stamped(tmp_path):
-    """record_use returns affected rows and is_active reflects revocation."""
+    """Both admission and is_active reflect local revocation."""
     store = DeviceStore(tmp_path / "devices.db")
     device, _ = issue_device(store, "owner desktop")
 

@@ -48,6 +48,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 
 
 TOKEN_SCHEME = "wtd1"
@@ -99,6 +100,7 @@ SALT_BYTES = 16
 # ever not.
 VERIFIER_CACHE_MAX_ENTRIES = 256
 CACHE_PEPPER_BYTES = 32
+USE_STAMP_INTERVAL_SECONDS = 60
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -228,6 +230,8 @@ class DeviceStore:
         )
         self._cache_pepper = secrets.token_bytes(CACHE_PEPPER_BYTES)
         self._cache_lock = threading.Lock()
+        self._usage_lock = threading.Lock()
+        self._last_stamps: OrderedDict[str, float] = OrderedDict()
 
     def initialize(self) -> None:
         # Whether or not a store already exists here: an earlier start may
@@ -334,7 +338,7 @@ class DeviceStore:
         DATABASE FILE. Reading a WAL database still uses the ``-shm`` WAL index
         and can create the ``-shm``/``-wal`` sidecars if the last writer removed
         them, so the directory must remain writable — which it must be anyway,
-        since :meth:`record_use` writes to it on every admitted request. This is
+        since :meth:`record_use` periodically updates usage timestamps. This is
         inherent to WAL, and WAL is what lets this read proceed while a
         concurrent ``revoke()`` writes; the sidecars carry no schema and their
         loss or recreation cannot resurrect a deleted store, because the main
@@ -408,6 +412,8 @@ class DeviceStore:
                     created_at,
                 ),
             )
+        with self._usage_lock:
+            self._last_stamps.pop(device_id, None)
         return Device(
             device_id=device_id,
             device_name=name,
@@ -442,6 +448,8 @@ class DeviceStore:
                 row = conn.execute(
                     "SELECT * FROM devices WHERE device_id = ?", (device_id,)
                 ).fetchone()
+        with self._usage_lock:
+            self._last_stamps.pop(device_id, None)
         return _row_to_device(row)
 
     # -- request path ------------------------------------------------------
@@ -551,26 +559,28 @@ class DeviceStore:
         )
 
     def record_use(self, device_id: str, *, now: str | None = None) -> int:
-        """Stamp last_used_at for an ADMITTED request; return affected rows.
+        """Return 1 for a live device at admission, 0 for a revoked or missing row.
 
-        The UPDATE only touches a row that is still active, so the returned
-        count is 1 for a live device and 0 for one revoked (or removed) between
-        verification and this write. The caller treats a count other than 1 as
-        a revocation that committed in-flight and rejects the request, closing
-        the window where a snapshot taken at verify time would otherwise be
-        served after the device was withdrawn.
-
-        The connection writes but does not CREATE: this is the one write on the
-        request path, and it must not be able to resurrect a store an operator
-        deleted either. A missing store raises into the 503 path.
+        Only successful timestamp writes are remembered. Both paths reopen the
+        current store so deletion and out-of-process revocation take effect.
         """
-        with closing(self._connect_existing()) as conn, conn:
-            cursor = conn.execute(
-                "UPDATE devices SET last_used_at = ? WHERE device_id = ?"
-                " AND revoked_at IS NULL",
-                (now or _now(), device_id),
-            )
-            return cursor.rowcount
+        # Serialize the expiry check through commit across credential workers.
+        # Insertion order is commit order, so only the expired prefix is stale.
+        with self._usage_lock:
+            cutoff = monotonic() - USE_STAMP_INTERVAL_SECONDS
+            while self._last_stamps and next(iter(self._last_stamps.values())) <= cutoff:
+                self._last_stamps.popitem(last=False)
+            if device_id not in self._last_stamps:
+                with closing(self._connect_existing()) as conn, conn:
+                    count = conn.execute(
+                        "UPDATE devices SET last_used_at = ? WHERE device_id = ?"
+                        " AND revoked_at IS NULL",
+                        (now or _now(), device_id),
+                    ).rowcount
+                if count == 1:
+                    self._last_stamps[device_id] = monotonic()
+                return count
+        return int(self.is_active(device_id))
 
     def is_active(self, device_id: str) -> bool:
         """Whether ``device_id`` is registered and not revoked, right now.

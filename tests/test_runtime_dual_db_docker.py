@@ -414,6 +414,13 @@ def _setup_dual_db_fixture(tmp_path: Path) -> dict[str, object]:
             env=compose_env,
         )
         _wait_readyz(port)
+        # Exercise the actual Compose command and container environment on
+        # the assigned port without waiting for the daemon's next interval.
+        probe = json.loads(_checked([
+            "docker", "inspect", "--format", "{{json .Config.Healthcheck.Test}}", "wuwaterm-api",
+        ]))
+        assert probe[0] == "CMD"
+        _checked(["docker", "exec", "wuwaterm-api", *probe[1:]])
     except BaseException:
         _cleanup_docker_artifacts(run_id, old_commit, "")
         raise

@@ -1613,7 +1613,8 @@ with the source.
 | The desktop client says the endpoint is unreachable | The base address, the certificate, or the proxy route | The client verifies certificates and that cannot be turned off. Check the base address resolves to a real route under the prefix, not to the site root. |
 
 Server-side, every HTTP request leaves exactly one completion record carrying
-the same `request_id` the caller was given, written to standard error at `INFO`.
+the same `request_id` the caller was given. HTTP 200 responses from `/healthz`
+and `/metrics` use `DEBUG`. All other completions use `INFO`.
 Correlating a client report with that record is the fastest way to tell a
 request that never arrived from one that arrived and failed. See
 [Validation](validation.md) for what those records may and may not contain.
