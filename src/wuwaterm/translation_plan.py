@@ -195,31 +195,33 @@ ZH_EN_ARTICLE_HINT = (
     "Write an official English term with the number and article the sentence "
     "needs: Resonators, the Echo.\n"
 )
-# Appended only when references need scope: an admitted one-character name
-# mention, one surface carrying competing official pairs, a soft-cased derived
-# spelling, or a bounded local skill stem.
-SCOPED_REFERENCE_INSTRUCTION = (
+_REFERENCE_CHOICES = (
     "Several official pairs for one surface are alternatives: pick the sense "
     "this occurrence supports and never enforce all. Casing is only a hint. "
-    "Apply a scoped reference only in its 'ONLY at:' contexts (everywhere when "
-    "marked '(all occurrences in this text)'), never in 'NOT at:' contexts or "
-    "to other words. For a term with a (speaker) sense and an (item) or "
+)
+_SPEAKER_SENSE = (
+    "For a term with a (speaker) sense and an (item) or "
     "(core_term) sense, use (speaker) only for a dialogue speaker label or a "
     "speaking person, never for an item or gameplay object.\n"
+)
+SCOPED_REFERENCE_INSTRUCTION = (
+    _REFERENCE_CHOICES
+    + "Apply a scoped reference only in its 'ONLY at:' contexts (everywhere when "
+    "marked '(all occurrences in this text)'), never in 'NOT at:' contexts or "
+    "to other words. "
+    + _SPEAKER_SENSE
 )
 # Used instead of SCOPED_REFERENCE_INSTRUCTION only when a rendered reference
 # carries a POSSIBLY at context: the base sentence says "only in ONLY at",
 # which would contradict the POSSIBLY marker.
 SCOPED_REFERENCE_INSTRUCTION_WITH_POSSIBLY = (
-    "Several official pairs for one surface are alternatives: pick the sense "
-    "this occurrence supports and never enforce all. Casing is only a hint. "
-    "Apply a scoped reference in its 'ONLY at:' contexts (everywhere when "
+    _REFERENCE_CHOICES
+    + "Apply a scoped reference in its 'ONLY at:' contexts (everywhere when "
     "marked '(all occurrences in this text)'). At a 'POSSIBLY at:' context, "
     "use it only when that occurrence clearly names the same thing; otherwise "
     "translate its own meaning. Never apply it in 'NOT at:' contexts or to "
-    "other words. For a term with a (speaker) sense and an (item) or "
-    "(core_term) sense, use (speaker) only for a dialogue speaker label or a "
-    "speaking person, never for an item or gameplay object.\n"
+    "other words. "
+    + _SPEAKER_SENSE
 )
 SCOPED_REFERENCE_HEADER = "Scoped term references:\n"
 
@@ -1413,18 +1415,15 @@ class _PromptReferenceSelections:
     locks: tuple[tuple[str, str, str], ...]
     to_chinese: bool
     coerced_refs: tuple[TermReference, ...]
-    global_refs: tuple[TermReference, ...]
-    scoped_refs: tuple[TermReference, ...]
     renderable_refs: tuple[TermReference, ...]
     scoped_lines: tuple[str, ...]
     rendered_scoped_refs: tuple[TermReference, ...]
-    renderable_global_refs: tuple[TermReference, ...]
     rendered_global_refs: tuple[TermReference, ...]
     rendered_demoted_refs: tuple[TermReference, ...]
-    demoted_surfaces: frozenset[str]
     demoted_lines: str
     reference_lines: str
     needs_scope: bool
+    choice_instruction: str
     has_uncertain: bool
 
 
@@ -1490,20 +1489,14 @@ def _prompt_reference_selections(
     demoted_lines = "\n".join(demoted_line_parts)
     rendered_demoted_refs = (*rendered_demoted_global_refs, *demoted_scoped_refs)
 
-    all_rendered_scoped_refs = (*strong_scoped_refs, *demoted_scoped_refs)
-    all_rendered_scoped_lines = (*strong_scoped_lines, *demoted_scoped_lines)
-    all_rendered_refs = (
-        *rendered_global_refs,
-        *strong_scoped_refs,
-        *rendered_demoted_refs,
-    )
-    needs_scope = (
-        references_need_scope_instruction(all_rendered_refs)
-        or bool(all_rendered_scoped_lines)
-    )
+    choice_instruction = ""
+    if not rendered_scoped_pairs and references_need_scope_instruction(renderable_global_refs):
+        choice_instruction = _REFERENCE_CHOICES.rstrip() + "\n"
+        if any(ref.category == "speaker" for ref in renderable_global_refs):
+            choice_instruction = _REFERENCE_CHOICES + _SPEAKER_SENSE
     has_uncertain = any(
         occ.uncertain
-        for reference in all_rendered_scoped_refs
+        for reference, _line in rendered_scoped_pairs
         for occ in reference.occurrences
     )
     return _PromptReferenceSelections(
@@ -1511,18 +1504,15 @@ def _prompt_reference_selections(
         locks=tuple(locks),
         to_chinese=to_chinese,
         coerced_refs=coerced_refs,
-        global_refs=global_refs,
-        scoped_refs=scoped_refs,
         renderable_refs=renderable_refs,
         scoped_lines=strong_scoped_lines,
         rendered_scoped_refs=strong_scoped_refs,
-        renderable_global_refs=renderable_global_refs,
         rendered_global_refs=rendered_global_refs,
         rendered_demoted_refs=rendered_demoted_refs,
-        demoted_surfaces=demoted_surfaces,
         demoted_lines=demoted_lines,
         reference_lines=reference_lines,
-        needs_scope=needs_scope,
+        needs_scope=bool(rendered_scoped_pairs),
+        choice_instruction=choice_instruction,
         has_uncertain=has_uncertain,
     )
 
@@ -1612,6 +1602,23 @@ class _DocumentScope:
     text: str
     confirmed: tuple[str, ...]
 
+    def has_anchor(
+        self,
+        surfaces: Iterable[str],
+        candidates: Sequence[DomainKnowledgeCandidate],
+        names: Sequence[tuple[str, str]],
+    ) -> bool:
+        folded = self.text.casefold()
+        return bool(document_wuwa_anchors(
+            self.text,
+            official_surfaces=(
+                *surfaces,
+                *(en for en, _ in names if en.casefold() in folded),
+                *archive_anchor_surfaces(candidates),
+            ),
+            confirmed_terms=self.confirmed,
+        ))
+
 
 def _document_scope(source: str, context: TranslationContextProtocol | None) -> _DocumentScope:
     anchor = getattr(context, "document_anchor", None)
@@ -1637,7 +1644,7 @@ _DICTIONARY_ORIGINS = frozenset(
 def _unanchored_prose(
     document: _DocumentScope,
     refs: Sequence[TermReference],
-    candidates: Sequence[object],
+    candidates: Sequence[DomainKnowledgeCandidate],
     names: Sequence[tuple[str, str]],
 ) -> bool:
     """Require positive evidence of prose outside the game before withholding hints."""
@@ -1655,20 +1662,42 @@ def _unanchored_prose(
     }
     if len(core) >= 2:
         return False
-    folded = text.casefold()
     # Dialogue labels alone do not identify the work. Only independently
     # authorizing KB hits may establish context for other references.
-    return not document_wuwa_anchors(
-        text,
-        official_surfaces=(
-            *(r.source for r in dictionary if r.category != "speaker"),
-            *(en for en, _ in names if en.casefold() in folded),
-            *archive_anchor_surfaces(tuple(
-                c for c in candidates if isinstance(c, DomainKnowledgeCandidate)
-            )),
-        ),
-        confirmed_terms=document.confirmed,
+    return not document.has_anchor(
+        (r.source for r in dictionary if r.category != "speaker"), candidates, names,
     )
+
+
+def _ground_common_title(
+    text: str, candidate: DomainKnowledgeCandidate,
+) -> DomainKnowledgeCandidate | None:
+    """A mined title made entirely of common words needs its title spelling.
+
+    Dice measures alignment in the archive, not the sense in this sentence.
+    One global hint would also cover any lowercase occurrence in the request.
+    """
+    if candidate.entity_type != "official_phrase":
+        return candidate
+    words = candidate.en.split()
+    if len(words) < 2 or any(classify_surface(w) is SurfaceScope.DISTINCTIVE for w in words):
+        return candidate
+    # A context candidate can carry a previous segment's spelling and offsets.
+    # Only whole occurrences in the current source establish its casing.
+    spans = tuple(sorted(
+        match.span()
+        for pattern in _phrase_patterns(candidate.en)
+        for match in pattern.finditer(text)
+    ))
+    if not spans or any(
+        is_lowercase_english_for_capitalized_official(text[a:b], candidate.en)
+        for a, b in spans
+    ):
+        return None
+    start, end = spans[0]
+    if spans == candidate.matched_source_spans and text[start:end] == candidate.source_surface:
+        return candidate
+    return replace(candidate, source_surface=text[start:end], matched_source_spans=spans)
 
 
 def assemble_domain_knowledge(
@@ -1688,6 +1717,7 @@ def assemble_domain_knowledge(
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
+    quest_types: frozenset[str] = frozenset(),
     atomic_facts: Sequence[AtomicFact] = (),
 ) -> CompactDomainKnowledgeRender:
     """Admit one request's knowledge candidates and render them, once.
@@ -1699,23 +1729,45 @@ def assemble_domain_knowledge(
     """
     locked_source = source_text if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
-    merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
+    merged_kb = tuple(
+        hit for c in (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
+        if isinstance(c, DomainKnowledgeCandidate)
+        and (hit := _ground_common_title(source_text, c) if to_chinese else c) is not None
+    )
+    document = _document_scope(source_text, context) if to_chinese and (refs or merged_kb) else None
+    # A generic English quest label cannot identify its own game, even in a short
+    # request or next to another quest category. Check both retrieval paths
+    # before the labels can corroborate other hints.
+    if document is not None and quest_types and (
+        any(r.category == "core_term" and r.zh in quest_types for r in refs)
+        or any(c.entity_type == "official_phrase" and c.zh in quest_types for c in merged_kb)
+    ):
+        independent = tuple(
+            r for r in refs if not (r.category == "core_term" and r.zh in quest_types)
+        )
+        if not document.has_anchor(
+            (r.source for r in independent if _reference_can_establish_domain_context(r)),
+            merged_kb, official_names,
+        ):
+            refs = independent
+            merged_kb = tuple(
+                c for c in merged_kb if not (c.entity_type == "official_phrase" and c.zh in quest_types)
+            )
     evidence = (
         PromptEvidence(source_text, single_newline_paragraphs, merged_kb)
         if merged_kb or atomic_facts else None
     )
     # Hard locks are already confirmed, even when the model input only has
     # placeholders. Personal glossary references never enter this filter.
-    if to_chinese and not locks and (refs or merged_kb) and _unanchored_prose(
-        _document_scope(source_text, context), refs, merged_kb, official_names
+    if document is not None and not locks and (refs or merged_kb) and _unanchored_prose(
+        document, refs, merged_kb, official_names
     ) and not (evidence and evidence.corroborated):
         refs = tuple(r for r in refs if r.origin not in _DICTIONARY_ORIGINS)
         # Keep independently reliable complete names eligible for ordinary
         # prompt admission. An isolated alias cannot authorize its parent.
         merged_kb = tuple(
             c for c in merged_kb
-            if isinstance(c, DomainKnowledgeCandidate)
-            and is_reliable_complete_official_candidate(c)
+            if is_reliable_complete_official_candidate(c)
             and c.entity_type != "speaker"
             and classify_surface(c.source_surface) is SurfaceScope.DISTINCTIVE
             and c.source_surface.casefold() == c.en.casefold()
@@ -2322,7 +2374,6 @@ def build_translation_prompt(
     renderable_refs = selections.renderable_refs
     scoped_lines = selections.scoped_lines
     rendered_scoped_refs = selections.rendered_scoped_refs
-    needs_scope = selections.needs_scope
     official_index = 1 if plan.to_chinese else 2
     lock_lines = "\n".join(
         f"{lock[0]} = {lock[official_index]}" for lock in plan.locks
@@ -2340,11 +2391,6 @@ def build_translation_prompt(
     extra_lines: list[str] = list(kb_render.lines)
     if demoted_lines:
         extra_lines.extend(demoted_lines.splitlines())
-    extra_scope_instruction = (
-        scoped_instruction
-        if needs_scope and demoted_lines and not (reference_lines or scoped_lines)
-        else ""
-    )
     extra_data_block = (
         templates.domain_knowledge_header + "\n".join(extra_lines) + "\n"
         if extra_lines
@@ -2438,10 +2484,10 @@ def build_translation_prompt(
         instruction_parts.append(placeholder_instruction)
     if extra_lines:
         instruction_parts.append(templates.domain_knowledge)
-    if (reference_lines or scoped_lines) and needs_scope:
+    if selections.needs_scope:
         instruction_parts.append(scoped_instruction)
-    elif extra_scope_instruction:
-        instruction_parts.append(extra_scope_instruction)
+    elif selections.choice_instruction:
+        instruction_parts.append(selections.choice_instruction)
     instruction_parts.extend(context_conditional_rules)
     if placeholder_instruction and not has_zh_en_lock_instruction:
         instruction_parts.append(placeholder_instruction)

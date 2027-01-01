@@ -596,7 +596,7 @@ class SentenceTranslator:
         self._long_stream_slots_loop: asyncio.AbstractEventLoop | None = None
         self._llm_client: httpx.AsyncClient | None = None
         self._llm_client_loop: asyncio.AbstractEventLoop | None = None
-        self._roster: tuple[object, tuple[tuple[str, str], ...]] | None = None
+        self._prompt_terms: tuple[object, tuple[tuple[str, str], ...], frozenset[str]] | None = None
 
     @property
     def knowledge_db_path(self) -> Path | None:
@@ -760,10 +760,10 @@ class SentenceTranslator:
             base_url, _api_key, model = llm_transport.resolve_llm_config()
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
-    def _official_names(
+    def _dictionary_evidence(
         self, entries: tuple[TermEntry, ...],
-    ) -> tuple[tuple[str, str], ...]:
-        cached = self._roster
+    ) -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
+        cached = self._prompt_terms
         if cached is None or cached[0] is not entries:
             names = tuple(dict.fromkeys(
                 (row.en, row.zh)
@@ -774,10 +774,14 @@ class SentenceTranslator:
                 and row.source_id.isdecimal() and 1000 <= int(row.source_id) < 2000
                 and ":" not in row.en
             ))
-            self._roster = (entries, names)
-        else:
-            names = cached[1]
-        return names
+            # The same quest category can have different English inflections
+            # in the dictionary and the mined phrase table.
+            quests = frozenset(
+                row.zh for row in entries if row.category == "core_term"
+                and (row.text_key.startswith("QuestType_") or "/questtype/" in row.source_file)
+            )
+            cached = self._prompt_terms = (entries, names, quests)
+        return cached[1], cached[2]
 
     def _assemble_domain_knowledge(
         self,
@@ -800,7 +804,7 @@ class SentenceTranslator:
             if context is not None
             else ()
         )
-        snapshot = self.service.snapshot()
+        names, quests = self._dictionary_evidence(self.service.snapshot().entries)
         return assemble_domain_knowledge(
             source_text=source_text,
             locked_text=locked.locked_text,
@@ -810,7 +814,8 @@ class SentenceTranslator:
             domain_knowledge_candidates=kb_candidates,
             context_domain_knowledge_candidates=context_kb,
             context=context,
-            official_names=self._official_names(snapshot.entries),
+            official_names=names,
+            quest_types=quests,
             atomic_facts=atomic_facts,
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
@@ -1438,9 +1443,8 @@ class SentenceTranslator:
         """Put the locked names back, asking once more when a token was lost."""
         try:
             return request.locked.restore(translated, to_en=not request.to_chinese)
-        except LLMTranslationError as exc:
+        except LLMTranslationError:
             repaired = await self._retried_placeholder_translation(
-                exc,
                 request,
                 translated=translated,
                 policy=policy,
@@ -1785,7 +1789,6 @@ class SentenceTranslator:
 
     async def _retried_placeholder_translation(
         self,
-        failure: LLMTranslationError,
         request: _SegmentRequest,
         *,
         translated: str,
@@ -1805,7 +1808,7 @@ class SentenceTranslator:
 
         Returns the restored translation when the retry answers with every
         placeholder intact, and ``None`` in every other case, which leaves the
-        original failure in place: a different failure detail, no corrective
+        original failure in place: no offending lock token, no corrective
         budget left, too little time, a guard that refuses the call, or a retry
         that fails or restores badly itself. Only cancellation is re-raised.
         """
@@ -1813,12 +1816,7 @@ class SentenceTranslator:
         if op_budget is not None and op_budget.is_cancelled:
             request_trace.note_cancelled()
             op_budget.check_can_continue()
-        detail = getattr(getattr(failure, "diagnostic", None), "detail", None)
-        if failure.reason != "invalid_response" or detail not in (
-            "missing_placeholder",
-            "duplicate_placeholder",
-        ):
-            return None
+        # A stray invented token can fail restore without losing a real lock.
         offending = _offending_lock_placeholders(request.locked, translated)
         if not offending:
             return None
