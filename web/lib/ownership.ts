@@ -1,6 +1,6 @@
 // The native session owns text, units and their journal.
 import { manuscriptKernel } from './editor-kernel.js';
-import type { ManuscriptSessionHandle, ManuscriptStep } from './wasm/index.mjs';
+import type { ManuscriptFormatEnvelope, ManuscriptSessionHandle, ManuscriptStep } from './wasm/index.mjs';
 import { offsets } from './text-offsets.js';
 export type { ManuscriptSessionHandle, ManuscriptStep };
 export { offsets };
@@ -56,7 +56,10 @@ export type Plan = {
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
 
-export function openSession(source: string, target = '', fields: { state?: object; units?: SeedUnit[]; alignments?: AlignmentRow[] | null; confirmed?: Span[] } = {}) {
+export function openSession(source: string, target = '', fields: {
+  state?: object; units?: SeedUnit[]; alignments?: AlignmentRow[] | null; confirmed?: Span[];
+  format_envelope?: ManuscriptFormatEnvelope | null;
+} = {}) {
   const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   return manuscriptKernel().openManuscriptSession({ source, target, key, ...fields });
 }

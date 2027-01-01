@@ -2,6 +2,7 @@
 // shared reader migrates one. Each file written now uses occurrence ids.
 import { STATE_VERSION } from './editor-kernel.js';
 import { openSession, type ManuscriptSessionHandle, type Ref } from './ownership.ts';
+import type { ManuscriptFormatEnvelope } from './wasm/index.mjs';
 
 export { STATE_VERSION };
 type Span = [number, number];
@@ -25,10 +26,10 @@ export function encodeState(session: ManuscriptSessionHandle, draft = true) {
   return JSON.parse(session.saveStateJson(draft)) as TranslationState;
 }
 
-export function decodeState(value: unknown, source: string, target: string) {
+export function decodeState(value: unknown, source: string, target: string, formatEnvelope?: ManuscriptFormatEnvelope | null) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   try {
-    const session = openSession(source, target, { state: value });
+    const session = openSession(source, target, { state: value, format_envelope: formatEnvelope });
     // Legacy workfile migration restores protection before normalizing line endings.
     return Object.assign(session, {
       change(command: Parameters<ManuscriptSessionHandle['request']>[0]) {

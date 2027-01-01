@@ -656,9 +656,6 @@ export async function importFile(
     const { value, sourceEol, targetEol } = normalizeWorkfileToLf(parsedWorkfile);
     const nextDraft: Draft = { source: value.source, target: value.target, direction: value.direction, alignments: value.alignments };
     preview = nextDraft;
-    // v8 says who translated what; a state that does not fit the texts leaves the draft to be read from them.
-    const stateNotice = value.format === WORKFILE_FORMAT_V8 && !readTranslationState(nextDraft, value.translation_state)
-      ? 'manuscriptStateUnreadable' : null;
     const nextChoices = value.choices;
     const nextReports: Snapshot[] = value.history.map((s: Draft & { direction: 'en' | 'zh'; report: Report; resolutions?: Resolution[] }) => ({
       ...s, resolutions: s.resolutions ?? null, trusted: false,
@@ -668,10 +665,6 @@ export async function importFile(
       || value.format === WORKFILE_FORMAT_V8;
     await breath();
     if (overtaken()) return { status: 'ignored' };
-    const nextSemantic: SemanticState = {
-      ...(withSemantic ? await semanticFromWorkfile(value, nextDraft) : emptySemantic() as SemanticState),
-      long: longFromWorkfile(value, nextDraft),
-    };
     const hasV7Fields = value.format === WORKFILE_FORMAT_V7 || value.format === WORKFILE_FORMAT_V8;
     const hasV6Fields = value.format === WORKFILE_FORMAT_V6 || hasV7Fields;
     // v6 and later: restore the skeleton only when it reproduces exactly; a damaged one costs the skeleton, never the translation.
@@ -680,6 +673,7 @@ export async function importFile(
     let v6Notice: string | null = null;
     if (hasV6Fields) {
       const restored = await restoreFormatEnvelope(value.format_envelope ?? null);
+      if (overtaken()) return { status: 'ignored' };
       if (restored.status === 'restored') {
         structuredFormat = restored.structured;
         formatEnvelope = restored.envelope;
@@ -693,9 +687,17 @@ export async function importFile(
         v6Notice = 'manuscriptSkeletonRejected';
       }
     }
+    // Review and legacy protection both consult the session. A retained but
+    // unavailable skeleton is for saving only until it can be verified.
+    const verifiedEnvelope = structuredFormat ? formatEnvelope : null;
+    const stateRead = readTranslationState(nextDraft, value.translation_state, verifiedEnvelope);
+    const stateNotice = value.format === WORKFILE_FORMAT_V8 && !stateRead ? 'manuscriptStateUnreadable' : null;
+    const nextSemantic: SemanticState = {
+      ...(withSemantic ? await semanticFromWorkfile(value, nextDraft) : emptySemantic() as SemanticState),
+      long: longFromWorkfile(value, nextDraft),
+    };
     openProtection(nextDraft, hasV6Fields ? value.paragraph_protection ?? [] : [],
-      value.format === WORKFILE_FORMAT_V8 && !stateNotice ? (value.translation_state as { version: number }).version : null,
-      nextSemantic.long);
+      stateRead ? (value.translation_state as { version: number }).version : null, nextSemantic.long, verifiedEnvelope);
     // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
     const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({

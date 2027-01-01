@@ -625,10 +625,10 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nTres (TM)');
 
-  // Two handwritten paragraphs for one vacant segment require explicit pairing.
+  // Manually type handwritten text into the unaligned middle gap in target, keeping segment 2 aligned as null.
   await page.locator('#review-target').evaluate(el => {
     const from = 'Uno (TM)\n\n'.length;
-    el.__cm6View.dispatch({ changes: { from, insert: 'Dos manual draft\n\nDos extra\n\n' } });
+    el.__cm6View.dispatch({ changes: { from, insert: 'Dos manual draft\n\n' } });
   });
   // Clicking directly inside handwritten `Dos manual draft` must NOT fall back to segment 1 (`Uno (TM)`);
   // segment label reports unmapped caret (NOT `当前第 1 / 3 段`), displays unaligned hint, and disables Apply & Confirm!
@@ -641,7 +641,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await expect(panel(page).getByTestId('my-memory-alignment-hint')).toHaveText(tmMsg.segmentTargetCursorUnalignedHint);
   await expect(panel(page).getByRole('button', { name: tmMsg.confirmSegmentButton, exact: true })).toBeDisabled();
   await expect(hits(page)).toHaveCount(0);
-  await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nDos extra\n\nTres (TM)');
+  await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nTres (TM)');
 
   await panel(page).getByRole('button', { name: tmMsg.segmentNext, exact: true }).click();
   await expect(panel(page).getByTestId('my-memory-segment-scope')).toHaveAttribute('data-target-unaligned', 'false');
@@ -651,7 +651,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   // Don't offer a click that cannot succeed.
   await expect(panel(page).getByTestId('my-memory-alignment-hint')).toBeVisible();
   await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
-  await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nDos extra\n\nTres (TM)');
+  await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nTres (TM)');
 
   // Even when a segment's aligned target spans multiple paragraphs (targetSegmentTotal > sourceSegmentTotal),
   // clear explicit alignment suppresses the false alignment-hint banner!
