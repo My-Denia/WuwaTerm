@@ -368,8 +368,9 @@ test('v3 long CRLF/CR segments rehash only verified raw segments so valid done r
         source_end: s1End,
         target_start: t1Start,
         target_end: t1End,
-        source_hash: 'f'.repeat(64), // intentionally wrong/stale hash: must NEVER be re-trusted!
-        target_hash: sha256Hex(seg1Tgt),
+        // Intentionally set to the post-LF hash (invalid for raw `\r` text!): must NEVER be falsely promoted to done!
+        source_hash: sha256Hex(seg1Src.replace(/\r/g, '\n')),
+        target_hash: sha256Hex(seg1Tgt.replace(/\r/g, '\n')),
         status: 'done',
         direction: 'en',
         alignment_input: 'automatic',
@@ -394,8 +395,127 @@ test('v3 long CRLF/CR segments rehash only verified raw segments so valid done r
   assert.equal(long.records[0].choices[0].confirmed, true);
   assert.deepEqual(long.records[0].choices[0].source_span, { start: 1301, end: 1303, text: '今汐' });
   assert.deepEqual(long.progress.completed, [0]);
-  // Segment 1 had a bad original hash: it must NOT be promoted to done.
+  // Segment 1's raw hash was invalid (coincidentally matching LF hash): must stay pending and save cleanly.
   assert.equal(long.records[1].status, 'pending');
+  assert.notEqual(doc.save(), null);
+  doc.dispose();
+});
+
+test('corrupted v8 CRLF translation_state failing original decode is discarded instead of re-decoded on LF text', async () => {
+  const rawSource = '甲一。\r\n甲二。';
+  const rawTarget = 'One.\r\nTwo.';
+  const lfSource = '甲一。\n甲二。';
+  const lfTarget = 'One.\nTwo.';
+  // Build a v3 translation_state valid ONLY for the LF texts (with confirmed: 'zh-en'), then plant it in a CRLF v8 file.
+  const lfFile = JSON.parse(serializeWorkfile({
+    source: lfSource,
+    target: lfTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+  }));
+  lfFile.translation_state.units[0].record.confirmed = 'zh-en';
+  const craftedCrlfV8 = JSON.stringify({
+    ...lfFile,
+    source: rawSource,
+    target: rawTarget,
+    paragraph_protection: [],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'corrupted-v8-crlf.json',
+    size: Buffer.byteLength(craftedCrlfV8),
+    arrayBuffer: async () => Buffer.from(craftedCrlfV8),
+  });
+  assert.equal(outcome.status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.notice, 'manuscriptStateUnreadable');
+  assert.equal(protectedParagraphs(snap.draft), 0);
+  const saved = JSON.parse(doc.save().content);
+  assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
+  doc.dispose();
+});
+
+test('v2 CRLF+LF dual semantic_decisions differing only by line endings do not collide on save() and retain both decisions', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'One.\r\n\r\nTwo.';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'One.\n\nTwo.';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fingerprint = 'c'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
+  const lfSpanT = { start: 6, end: 10, text: 'Two.' };
+  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
+  const crlfSpanT = { start: 8, end: 12, text: 'Two.' };
+  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
+  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
+  const v2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [
+      {
+        issue_id: lfIssueId,
+        fingerprint,
+        category: 'meaning_shift',
+        segment_index: 0,
+        source_revision: lfSrcRev,
+        target_revision: lfTgtRev,
+        source_span: lfSpanS,
+        target_span: lfSpanT,
+        decision: 'accepted',
+        applied_text: 'Second.',
+        basis,
+      },
+      {
+        issue_id: crlfIssueId,
+        fingerprint,
+        category: 'meaning_shift',
+        segment_index: 0,
+        source_revision: rawSrcRev,
+        target_revision: rawTgtRev,
+        source_span: crlfSpanS,
+        target_span: crlfSpanT,
+        decision: 'ignored',
+        applied_text: null,
+        basis,
+      },
+    ],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'v2-dual-eol-decisions.json',
+    size: Buffer.byteLength(v2),
+    arrayBuffer: async () => Buffer.from(v2),
+  });
+  assert.equal(outcome.status, 'imported');
+  const savedArtifact = doc.save();
+  assert.notEqual(savedArtifact, null, 'save() must not fail with workfile_duplicate_choices');
+  assert.equal(doc.getSnapshot().error, null);
+  const saved = JSON.parse(savedArtifact.content);
+  assert.equal(saved.semantic_decisions.length, 2);
+  assert.deepEqual(saved.semantic_decisions.map(d => d.decision).sort(), ['accepted', 'ignored']);
+  // Original raw CRLF texts remain backed in semantic_texts for the non-merged ignored decision.
+  assert.ok(saved.semantic_texts.some(t => t.revision === rawSrcRev && t.text === rawSource));
+  assert.ok(saved.semantic_texts.some(t => t.revision === rawTgtRev && t.text === rawTarget));
   doc.dispose();
 });
 
