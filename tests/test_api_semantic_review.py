@@ -10,9 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests._product_test_helpers import ScriptedLlm, clear_llm_env, enable_llm_env, llm_json_response
+from tests._product_test_helpers import ScriptedLlm, clear_llm_env, enable_llm_env, llm_json_response, translation_source
 from tests.test_api import _client_app, assert_error, bearer, build_client_app, call, issue_device, run
-from wuwaterm.semantic_review_contract import PRECEDENT_WORDING
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE
 from wuwaterm_api.schemas import SemanticReviewResponseBody
@@ -391,13 +390,14 @@ def test_translation_context_body_prompt_validation_and_response_shape(tmp_path,
     assert plain.status_code == explicit_null.status_code == 200
     assert model.requests[0].content == model.requests[1].content
     sent_plain = model.body(0)
-    assert set(sent_plain) == {"model", "messages", "temperature"} and "Context rules" not in sent_plain["messages"][0]["content"] and sent_plain["messages"][1]["content"] == TRANSLATE_TEXT
+    assert set(sent_plain) == {"model", "messages", "temperature"}
+    assert translation_source(sent_plain["messages"][1]["content"]) == TRANSLATE_TEXT
 
     assert translate(app, token, context={}).status_code == 200
     with_ctx = model.body(-1)
     base, sys_ctx = sent_plain["messages"][0]["content"], with_ctx["messages"][0]["content"]
-    assert sys_ctx.startswith(base) and sys_ctx[len(base) :].lstrip("\n").startswith("Context rules")
-    assert "Previous segment" not in sys_ctx and "Human precedents" not in sys_ctx
+    assert sys_ctx == base
+    assert "<previous_segment>" not in sys_ctx and "<document_context>" not in sys_ctx
     assert with_ctx["messages"][1] == sent_plain["messages"][1]
     assert {k: v for k, v in with_ctx.items() if k != "messages"} == {k: v for k, v in sent_plain.items() if k != "messages"}
 
@@ -407,9 +407,9 @@ def test_translation_context_body_prompt_validation_and_response_shape(tmp_path,
     assert set(plain.json()) == set(with_prev.json()) == TRANSLATION_KEYS
     sys_prev = model.system()
     assert json.dumps({"source": PREVIOUS["source"], "translation": PREVIOUS["target"]}, ensure_ascii=False) in sys_prev
-    assert PRECEDENT_WORDING in sys_prev
+    assert "<previous_segment>" in sys_prev and "<document_context>" in sys_prev
     assert json.dumps([{k: item[k] for k in ("surface", "choice", "rendering", "snippet")}], ensure_ascii=False) in sys_prev
-    assert model.user() == TRANSLATE_TEXT
+    assert translation_source(model.user()) == TRANSLATE_TEXT
 
     calls_before = model.calls
     assert_error(translate(app, token, context={"unknown": 1}), 400, "invalid_request")
@@ -536,4 +536,5 @@ def test_semantic_review_feature_switch_and_capabilities(tmp_path, sample_db, mo
     else:
         assert_error(review(app, token), 503, "llm_unavailable")
         assert model.calls == 0
-        assert translate(app, token, context={}).status_code == 200 and model.calls == 1 and "Context rules" in model.system()
+        assert translate(app, token, context={}).status_code == 200 and model.calls == 1
+        assert translation_source(model.user()) == TRANSLATE_TEXT

@@ -7,6 +7,7 @@ import json
 import re
 import threading
 
+from tests._product_test_helpers import translation_source
 import pytest
 
 from wuwaterm.application import (
@@ -18,7 +19,6 @@ from wuwaterm.application import (
     build_translator,
     translate_protected_request_async,
 )
-from wuwaterm.english_plural import plural_forms
 
 
 @pytest.fixture
@@ -27,6 +27,7 @@ def model_server(monkeypatch):
     class State:
         requests = []
         mode = "identity"
+        accept_names = False
         hold_first = False
         first_started = threading.Event()
         release_first = threading.Event()
@@ -43,37 +44,18 @@ def model_server(monkeypatch):
             if state.hold_first and len(state.requests) == 1:
                 state.first_started.set()
                 state.release_first.wait(10)
-            content = payload["messages"][1]["content"]
+            content = translation_source(payload["messages"][1]["content"])
             # This fixture stands in for the model: apply the dictionary
             # references the request supplied, then corrupt the structure or
             # the placeholders as a real model may.
             system = payload["messages"][0]["content"]
-            for header in ("Dictionary term references:\n", "Scoped term references:\n"):
-                if header not in system:
-                    continue
-                block = system.split(header, 1)[1]
-                for line in block.splitlines():
-                    if line in ("Dictionary term references:", "Scoped term references:"):
-                        break
-                    head, _, _ = line.partition(" — ")
-                    source, sep, rest = head.partition(" = ")
-                    if not sep or not rest:
-                        continue
-                    # A single official target renders without a category.
-                    official, _, category = rest.rpartition(" (")
-                    if (
-                        not official
-                        or not category.endswith(")")
-                        or not category[:-1].replace("_", "").islower()
-                    ):
-                        official = rest
-                    # Translate the complete inflected word in the visible segment.
-                    for form in (*plural_forms(source), source):
-                        if form in content:
-                            content = content.replace(form, official, 1)
-                            break
+            block = system.partition("<wuwa_glossary>\n")[2].partition("</wuwa_glossary>")[0]
+            for line in block.splitlines():
+                source, _, rest = line.partition(" -> ")
+                official = rest.partition(" [")[0]
+                if len(source) > 1 or state.accept_names:
+                    content = re.sub(re.escape(source), lambda _: official, content, flags=re.IGNORECASE)
             tokens = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", content)
-            terms = re.findall(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", content)
             if state.mode == "missing":
                 content = content.replace(tokens[0], "", 1)
             elif state.mode == "duplicate":
@@ -92,7 +74,7 @@ def model_server(monkeypatch):
             elif state.mode == "structure only":
                 content = " ".join(tokens)
             elif state.mode == "term":
-                content = content.replace(terms[0], "", 1)
+                content += "__WUWA_TERM_deadbeefdeadbeef_9999__"
             response = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -142,8 +124,8 @@ def test_neutral_public_path_uses_visible_context_and_preserves_structure(sample
     assert result.render() == "[ENTITY]椿[/ENTITY] joins [OPEN]声[CLOSE]骸"
     assert result.structures == source.structures
     payload = model_server.requests[0]
-    assert "[ENTITY]" not in payload["messages"][1]["content"]
-    assert "[OPEN]" not in payload["messages"][1]["content"]
+    assert "[ENTITY]" not in translation_source(payload["messages"][1]["content"])
+    assert "[OPEN]" not in translation_source(payload["messages"][1]["content"])
     assert "Opaque placeholders represent source structure" in payload["messages"][0]["content"]
 
 
@@ -216,6 +198,7 @@ def test_neutral_public_path_uses_visible_context_and_preserves_structure(sample
 )
 def test_real_http_protected_text_roundtrip(sample_db, model_server, source, to_chinese, expected):
     translator = build_translator(sample_db)
+    model_server.accept_names = "Camellya" in expected
 
     async def run():
         try:
@@ -225,14 +208,14 @@ def test_real_http_protected_text_roundtrip(sample_db, model_server, source, to_
 
     assert asyncio.run(run()) == expected
     assert len(model_server.requests) == 1
-    user = model_server.requests[0]["messages"][1]["content"]
+    user = translation_source(model_server.requests[0]["messages"][1]["content"])
     assert "href=" not in user
     if "Resonators" in source.visible_segments:
         assert "Resonators" in user and "Echoes" not in user
     if source.visible_segments[0].startswith(">"):
         # Model input bypasses preparation; the existing response reader
         # intentionally strips leading/trailing whitespace from model output.
-        assert model_server.requests[0]["messages"][1]["content"].endswith("\n")
+        assert translation_source(model_server.requests[0]["messages"][1]["content"]).endswith("\n")
 
 
 @pytest.mark.parametrize("mode", ["missing", "duplicate", "reordered", "unknown"])
@@ -257,7 +240,6 @@ def test_neutral_integrity_has_neutral_reason(sample_db, model_server, mode):
 @pytest.mark.parametrize("mode", ["empty", "term"])
 def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, model_server, mode):
     model_server.mode = mode
-    # A one-character name beside the same character in another word is locked.
     translator = build_translator(sample_db)
     source = ProtectedText(("", "椿", "的红椿蕊。"), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
 
@@ -271,10 +253,7 @@ def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, mod
         asyncio.run(run())
     assert failure.value.reason == "invalid_response"
     assert failure.value.diagnostic.reason == "invalid_response"
-    # A lost lock token now spends the one bounded placeholder-repair call
-    # (still fail-closed when the retry loses it too); an empty answer is
-    # rejected before restore and gets no retry.
-    assert len(model_server.requests) == (2 if mode == "term" else 1)
+    assert len(model_server.requests) == 1
 
 
 @pytest.mark.parametrize(("to_chinese", "text"), [(False, "潮水退去。"), (True, "The tide ebbs.")])
@@ -374,7 +353,7 @@ def test_cancelling_waiter_restores_shared_slot_capacity(sample_db, model_server
 
     asyncio.run(run())
     assert len(model_server.requests) == 2
-    assert [request["messages"][1]["content"] for request in model_server.requests] == ["first", "third"]
+    assert [translation_source(request["messages"][1]["content"]) for request in model_server.requests] == ["first", "third"]
 
 
 def test_cancelling_inflight_request_releases_shared_slot(sample_db, model_server):
@@ -395,7 +374,7 @@ def test_cancelling_inflight_request_releases_shared_slot(sample_db, model_serve
         await translator.aclose()
 
     asyncio.run(run())
-    assert [request["messages"][1]["content"] for request in model_server.requests] == ["first", "next"]
+    assert [translation_source(request["messages"][1]["content"]) for request in model_server.requests] == ["first", "next"]
 
 
 @pytest.mark.parametrize("revoke_after_protected", [False, True])

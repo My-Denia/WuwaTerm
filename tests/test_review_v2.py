@@ -873,7 +873,7 @@ def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
 
     poss_text = "Eri's message and Eri\u2019s note arrived."
     _, poss_plan = translator.plan_translation(poss_text, to_chinese=True)
-    assert poss_plan is not None and [(ref.en, len(ref.occurrences)) for ref in poss_plan.references] == [("Eri", 2)]
+    assert poss_plan is not None and [ref.en for ref in poss_plan.references] == ["Eri"]
     poss_review = _pair(service, poss_text, "映里的讯息和映里的便条到了。", "zh")
     assert [(f.source_span.text, f.verdict) for f in poss_review.findings] == [
         ("Eri", VERDICT_VERIFIED), ("Eri", VERDICT_VERIFIED),
@@ -898,19 +898,6 @@ def test_review_v2_middle_dot_spelling_reaches_the_long_reference(tmp_path):
         metadata=SYNTHETIC_META,
     )
     source = "异相・巡霄枪卫与异相•巡霄枪卫。"
-    translator = SentenceTranslator(db)
-    locked = translator._lock_terms_with_references(
-        translator.prepare_text(source), to_chinese=False, allow_nfkc_spelling=True
-    )
-    long_ref = next(ref for ref in locked.references if ref.source == "异相·巡霄枪卫")
-    assert long_ref.as_tuple() == (
-        "异相·巡霄枪卫", "异相·巡霄枪卫", "Phantom: Skywatch Lancer", "echo",
-    )
-    assert [(o.start, o.end, o.matched_text) for o in long_ref.occurrences] == [
-        (0, 7, "异相・巡霄枪卫")
-    ]
-    assert "异相・巡霄枪卫" in locked.locked_text and "异相•巡霄枪卫" in locked.locked_text
-
     report = _pair(TermService(db), source, "Phantom: Skywatch Lancer and Skywatch Lancer.")
     assert _finding_for(report, "异相・巡霄枪卫").verdict == VERDICT_VERIFIED
     assert [f.source_span.text for f in report.findings].count("异相・巡霄枪卫") == 1

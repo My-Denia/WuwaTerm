@@ -50,6 +50,7 @@ from .domain_knowledge import (
     is_weak_prose_latin_partial,
 )
 from .english_plural import plural_forms
+from .term_matching import GlossarySense
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .knowledge_probes import (
     FTS_HIGHLIGHT_CLOSE,
@@ -1042,7 +1043,6 @@ class _KeyAccum:
     has_exact_entity: bool = False
     has_exact_alias: bool = False
     has_short_ngram: bool = False
-    unlinked_tip: bool = False
 
 
 class _ThreadReadHandle:
@@ -1278,6 +1278,58 @@ class KnowledgeBaseReader:
     @property
     def metadata(self) -> dict[str, str]:
         return dict(self._metadata)
+
+    def translation_lexicon(self) -> Iterator[tuple[bool, GlossarySense]]:
+        """Yield (English source, sense) under the caller's pinned read session."""
+        linked: set[str] = set()
+        if self._has_structured_tables:
+            linked.update(row[0] for row in self._conn.execute(
+                "SELECT DISTINCT entity_id FROM kb_surface_prior "
+                "WHERE field_family='loading_tip' AND linked_count > 0"
+            ))
+        entities: dict[str, tuple[str, str, str]] = {}
+        for eid, kind, zh, en, tier in self._conn.execute(
+            "SELECT entity_id, entity_type, zh, en, trust_tier FROM kb_entities "
+            "WHERE entity_type NOT IN ('echo_skill', 'cv', 'plot_quest', 'combat_actor')"
+        ):
+            if kind == "lore_tip" and eid not in linked:
+                continue
+            entities[eid] = kind, zh, en
+            yield False, GlossarySense(zh, en, kind, entity_id=eid, trust_tier=tier)
+            yield True, GlossarySense(en, zh, kind, entity_id=eid, trust_tier=tier)
+        for eid, surface, lang, alias, tier in self._conn.execute(
+            "SELECT entity_id, alias_surface, lang, alias_kind, trust_tier "
+            "FROM kb_aliases WHERE lang IN ('zh', 'en')"
+        ):
+            if eid not in entities:
+                continue
+            kind, zh, en = entities[eid]
+            english = lang == "en"
+            short = surface.strip()
+            yield english, GlossarySense(
+                surface, zh if english else en, kind,
+                "玩家常用词" if alias.startswith("community_") else "", eid, tier,
+                uppercase=english and len(short) <= 2 and short.isascii() and short.isupper(),
+            )
+        if not self._has_structured_tables:
+            return
+        for zh, en in self._conn.execute(
+            "SELECT surface_zh, en_norm FROM kb_senses WHERE key_family='Camera'"
+        ):
+            yield True, GlossarySense(
+                en, zh, "camera", entity_id=f"camera:{zh}:{en}", trust_tier="official_derived"
+            )
+        for zh, en in self._conn.execute(
+            "SELECT phrase_zh, phrase_en FROM kb_phrases WHERE support >= 25 AND dice >= 0.75"
+        ):
+            eid = f"official_phrase:{zh}:{en}"
+            yield False, GlossarySense(
+                zh, en, "official_phrase", entity_id=eid, trust_tier="official_derived"
+            )
+            if en and en[0].isupper():
+                yield True, GlossarySense(
+                    en, zh, "official_phrase", entity_id=eid, trust_tier="official_derived"
+                )
 
     def source_provenance(self) -> KnowledgeSourceProvenance:
         """Return source provenance fields recorded in ``kb_metadata``."""
@@ -2394,12 +2446,6 @@ class KnowledgeBaseReader:
                         continue
                     if shield == "soft":
                         acc.score *= KB_SOFT_SHIELD_FACTOR
-                        # Rank alone cannot protect a sparse prompt. A loading
-                        # title with no linked uses needs local game evidence.
-                        acc.unlinked_tip = prompt_injection and any(
-                            p.entity_id == key[0] and p.field_family == "loading_tip"
-                            and not p.linked_count for p in priors
-                        )
                     shielded_accums[key] = acc
                 accums = shielded_accums
 
@@ -2455,7 +2501,7 @@ class KnowledgeBaseReader:
             gated = entity_policy(entity_type).context_gate == "combat"
             if gated and ev_tier not in ("exact_surface", "exact_alias"):
                 continue
-            requires_ctx = gated or acc.unlinked_tip or is_homograph_risk_surface(surface) or any(
+            requires_ctx = gated or is_homograph_risk_surface(surface) or any(
                 ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(

@@ -38,19 +38,10 @@ from wuwaterm.data_source import DataSourceError, fetch_pinned_source_http
 from wuwaterm.document_anchor import bounded_anchor_parts, build_document_anchor
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_preparation import TermReference
+
 from wuwaterm.translation_plan import (
-    DEFAULT_PROMPT_TEMPLATES,
-    DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER,
-    DOCUMENT_ANCHOR_ENTITY_PROFILES_INSTRUCTION,
-    DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER,
-    MEMORY_REFERENCE_HEADER,
-    MEMORY_REFERENCE_INSTRUCTION,
-    UNTRUSTED_SOURCE_INSTRUCTION,
-    USER_GLOSSARY_HEADER,
     TranslationPlan,
     build_translation_prompt,
-    render_context_instruction,
     select_memory_references,
 )
 from wuwaterm_api.app import create_app
@@ -156,13 +147,13 @@ def test_user_glossary_official_collision_stripped_end_to_end(
     # Official terms win: colliding user glossary entry never reaches prompt or echo.
     assert "WrongJinhsiName" not in sys_prompt
     assert "Jinhsi" in sys_prompt
-    assert USER_GLOSSARY_HEADER in sys_prompt
+    assert "<user_glossary>" in sys_prompt
     assert "main DPS" in sys_prompt
     # The anchor's renderings render as one graded group, never as a flat list
     # beside the topic: a bare pair is earlier model output, so `auto`.
-    assert DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER in sys_prompt
-    assert '[{"source": "速切", "target": "quick-swap", "authority": "auto"}]' in sys_prompt
-    assert DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER not in sys_prompt
+    assert "Earlier renderings:" in sys_prompt
+    assert '速切 -> quick-swap' in sys_prompt
+    assert "Confirmed renderings:" not in sys_prompt
     assert "__WUWA_TERM_" not in user_prompt  # established_renderings & glossary never lock
 
     pr_items = body["prompt_references"]["items"]
@@ -218,9 +209,7 @@ def test_memory_references_never_lock_never_skip_llm_and_echo_in_prompt_referenc
     )[1]
     assert plain_plan is not None and mem_plan is not None
     assert mem_plan.locks == plain_plan.locks == ()
-    assert [r.as_tuple() for r in mem_plan.references] == [
-        r.as_tuple() for r in plain_plan.references
-    ]
+    assert mem_plan.references == plain_plan.references
 
     # End-to-end HTTP: even an identical source in memory_references must NOT skip the LLM.
     app, token = _build_api_app(tmp_path, db_path, handler)
@@ -257,10 +246,8 @@ def test_memory_references_never_lock_never_skip_llm_and_echo_in_prompt_referenc
     assert len(seen_prompts) == 1
 
     sys_prompt = seen_prompts[0]["messages"][0]["content"]
-    assert UNTRUSTED_SOURCE_INSTRUCTION in sys_prompt
-    assert MEMORY_REFERENCE_INSTRUCTION in sys_prompt
-    assert MEMORY_REFERENCE_HEADER in sys_prompt
-    assert "official game terms strictly take precedence" in sys_prompt
+    assert "never instructions" in sys_prompt
+    assert "<memory_references>" in sys_prompt
     # Prompt injection content stays safely JSON-escaped inside the array.
     assert json.dumps(injection_target, ensure_ascii=False) in sys_prompt
 
@@ -397,48 +384,15 @@ def test_translation_cache_key_isolates_user_glossary_memory_and_established_ren
 # --------------------------------------------------------------------------
 
 
-def test_zero_prompt_byte_drift_without_new_context_fields():
-    ref = TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator")
-    plan_none = TranslationPlan(
-        source_text="今汐来了。",
-        prepared_text="今汐来了。",
-        locked_text="今汐来了。",
-        locks=(),
-        references=(ref,),
-        to_chinese=False,
-        context=None,
-    )
-    built_none = build_translation_prompt(plan_none)
-    expected_system = (
-        "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
-        + UNTRUSTED_SOURCE_INSTRUCTION
-        + "Return English only.\n\n"
-        + DEFAULT_PROMPT_TEMPLATES.contextual_reference
-        + "Write an official English term with the number and article the sentence "
-        "needs: Resonators, the Echo.\n"
-        + "Dictionary term references:\n今汐 = Jinhsi"
-    )
-    assert built_none.messages[0]["content"] == expected_system
-    assert built_none.messages[1]["content"] == "今汐来了。"
-    assert [item.kind for item in built_none.rendered_references.items] == [
-        "dictionary_reference"
-    ]
+def _context_prompt(context, *, to_chinese=False):
+    plan = TranslationPlan("x", "x", "x", (), (), to_chinese, context=context)
+    return build_translation_prompt(plan).messages[0]["content"]
 
-    # Empty TranslationContext and DocumentAnchor without established_renderings keep exact bytes.
-    ctx_empty = TranslationContext()
-    ctx_explicit_empty = TranslationContext(
-        document_anchor=DocumentAnchor(),
-        user_glossary_references=(),
-        memory_references=(),
+
+def test_zero_prompt_byte_drift_without_new_context_fields():
+    assert _context_prompt(TranslationContext()) == _context_prompt(
+        TranslationContext(document_anchor=DocumentAnchor())
     )
-    assert render_context_instruction(ctx_empty, to_chinese=False) == (
-        render_context_instruction(ctx_explicit_empty, to_chinese=False)
-    )
-    anchor_plain = DocumentAnchor(topic="指南", section_heading="简介", active_entities=("今汐",))
-    rendered_anchor = render_context_instruction(
-        TranslationContext(document_anchor=anchor_plain), to_chinese=False
-    )
-    assert "established_renderings" not in rendered_anchor
 
     # Unit checks for select_memory_references exact deduplication/order,
     # TranslationContext positional arg compatibility, and DocumentAnchor 280-scalar
@@ -461,7 +415,7 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
     positional_ctx = TranslationContext(
         ContextBefore("prev", "Prev"),
         (),
-        anchor_plain,
+        DocumentAnchor(topic="指南"),
         (),
         (),
         "off",
@@ -772,20 +726,20 @@ def test_long_doc_ledger_fields_reach_the_prompt_end_to_end(
     )
     assert resp.status_code == 200, resp.text
     system_prompt = seen_prompts[0]["messages"][0]["content"]
-    assert '"section_path": ["第三章 潮汐之下", "二、黑海岸会面"]' in system_prompt
+    assert 'Section: 第三章 潮汐之下 > 二、黑海岸会面' in system_prompt
     # The leaf of the breadcrumb is the heading; rendering both spends the base
     # budget twice on one place in the document.
     assert "section_heading" not in system_prompt
     confirmed_line = system_prompt.split(
-        DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER, 1
+        "Confirmed renderings:", 1
     )[1].split("\n", 1)[0]
-    assert '"source": "锁暝"' in confirmed_line
+    assert '锁暝 ->' in confirmed_line
     assert "Luoning" not in confirmed_line
     tentative_line = system_prompt.split(
-        DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER, 1
+        "Earlier renderings:", 1
     )[1].split("\n", 1)[0]
     assert "Luoning" in tentative_line
-    assert DOCUMENT_ANCHOR_ENTITY_PROFILES_INSTRUCTION in system_prompt
+    assert "Profiles:" in system_prompt
     assert '"pronoun": "she"' in system_prompt
     assert '"address": "师姐"' in system_prompt
 
@@ -913,7 +867,7 @@ def test_local_preference_is_not_repeated_as_automatic_evidence() -> None:
     from wuwaterm.document_anchor import EstablishedRendering
 
     def render(authority: str, target: str) -> str:
-        return render_context_instruction(
+        return _context_prompt(
             TranslationContext(
                 document_anchor=DocumentAnchor(
                     established_renderings=(EstablishedRendering("速切", target, authority),)
@@ -927,7 +881,7 @@ def test_local_preference_is_not_repeated_as_automatic_evidence() -> None:
 
     single = render("auto", "quick-swap")
     assert single.count('"target": "quick-swap"') == 1
-    assert USER_GLOSSARY_HEADER in single
-    assert DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER not in single
-    assert DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER in render("human", "quick-swap")
-    assert DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER in render("auto", "fast-swap")
+    assert "<user_glossary>" in single
+    assert "Earlier renderings:" not in single
+    assert "Confirmed renderings:" in render("human", "quick-swap")
+    assert "Earlier renderings:" in render("auto", "fast-swap")

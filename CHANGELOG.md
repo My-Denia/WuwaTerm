@@ -7,6 +7,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Sentence and document translation now offer category-labelled glossary
+  choices in both directions. The model sees names in context, including
+  ambiguous names and ordinary words. Exact lookups still bypass the model,
+  and protected markup still has to survive translation.
+
 ## 1.0.26 - 2027-01-01
 
 - Native wheel 0.4.29 keeps manually cleared CSV and TSV translations

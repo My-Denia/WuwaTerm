@@ -40,29 +40,33 @@ def test_a_failed_knowledge_read_is_not_cached(
     cache = TranslationCache()
     reads: list[None] = []
     posts: list[None] = []
-    enrich = knowledge_runtime._enrich_with_structured_evidence
+    now = 0.0
+    monkeypatch.setattr(translator.knowledge_runtime, "_clock", lambda: now)
+    lexicon = knowledge_runtime.KnowledgeBaseReader.translation_lexicon
 
     def read(*args, **kwargs):
         reads.append(None)
         if len(reads) == 1:
             raise KnowledgeBaseError("temporary failure")
-        return enrich(*args, **kwargs)
+        return lexicon(*args, **kwargs)
 
     async def post(client, messages, **kwargs):
         posts.append(None)
-        return "天黑之前请回来。"
+        return "冷凝伤害。" if "Glacio -> 冷凝" in messages[0]["content"] else "冰伤害。"
 
-    monkeypatch.setattr(knowledge_runtime, "_enrich_with_structured_evidence", read)
+    monkeypatch.setattr(knowledge_runtime.KnowledgeBaseReader, "translation_lexicon", read)
     monkeypatch.setattr(llm_transport, "post_chat_completion", post)
 
     async def run() -> None:
-        job = TranslationJob("Please return before nightfall.", forced_to_chinese=True)
+        nonlocal now
+        job = TranslationJob("Glacio damage.", forced_to_chinese=True)
         try:
             for expected in (1, 2, 2):
                 result = await translate_request_async(
                     translator.service, translator, job, translation_cache=cache
                 )
-                assert result.text == "天黑之前请回来。"
+                assert result.text == ("冰伤害。" if expected == 1 else "冷凝伤害。")
+                now += 60.0
                 assert len(posts) == expected
         finally:
             await translator.aclose()
@@ -82,8 +86,10 @@ def test_a_revision_change_keeps_term_lookup_and_marks_the_result_uncacheable(
     reads: list[str] = []
 
     class Reader:
-        def query(self, text, **kwargs):
-            reads.append(text)
+        metadata = {"terms_db_revision": service.snapshot().dictionary_identity.revision}
+
+        def translation_lexicon(self):
+            reads.append(self.metadata["terms_db_revision"])
             return ()
 
     @contextmanager
@@ -92,16 +98,16 @@ def test_a_revision_change_keeps_term_lookup_and_marks_the_result_uncacheable(
 
     monkeypatch.setattr(runtime, "_query_session", session)
     scope = KnowledgeReadScope(cache_revision="first")
-    texts = ["Return before nightfall.", "Come back before nightfall."]
+
     try:
         with scope.track():
-            for text, cacheable in zip(texts, (True, False), strict=True):
-                runtime.query_candidates_with_revision(service, text, source_to_chinese=True)
+            for cacheable in (True, False):
+                runtime.translation_scanner(service, use_knowledge=True)
                 assert scope.cacheable is cacheable
     finally:
         runtime.close()
         service.close()
-    assert reads == texts
+    assert len(reads) == 2
 
 
 def test_a_replaced_knowledge_db_is_read_from_the_next_batch_on(tmp_path: Path) -> None:
@@ -117,8 +123,8 @@ def test_a_replaced_knowledge_db_is_read_from_the_next_batch_on(tmp_path: Path) 
     runtime = KnowledgeRuntime(kb)
 
     def read() -> list[str]:
-        result = runtime.query_candidates_with_revision(service, "冷凝伤害", source_to_chinese=False)
-        return [candidate.en for candidate in result.candidates]
+        scanner, _ = runtime.translation_scanner(service, use_knowledge=True)
+        return [ref.en for ref in scanner.scan("冷凝伤害", to_chinese=False)]
 
     try:
         with runtime.read_session(service):

@@ -13,13 +13,10 @@ from __future__ import annotations
 
 import pytest
 
-from tests._product_test_helpers import make_terms_db
 from wuwaterm import term_preparation
 from wuwaterm.lookup import build_lockable_snapshot
-from wuwaterm.models import TermEntry, TermRecord
+from wuwaterm.models import TermEntry
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
-from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.translation_plan import assemble_domain_knowledge
 from wuwaterm.term_matching import (
     soft_casing_reference_index,
     uninflected_english_surfaces,
@@ -237,16 +234,6 @@ def test_dialogue_labels_and_generic_terms_cannot_authorize_soft_casing():
     }
 
 
-def test_relaxed_multiword_hint_cannot_anchor_its_own_document():
-    source = "In Genshin Impact, the support and healer wait by the gate."
-    hint = term_preparation.TermReference(
-        "support and healer", "生存治疗", "Support and Healer", "core_term",
-        origin=SOFT_ORIGIN, reason="soft_casing",
-    )
-    render = assemble_domain_knowledge(source_text=source, references=(hint,), to_chinese=True)
-    assert render.admitted_references == ()
-
-
 def test_casing_relaxation_reuses_the_shared_plural_rule():
     # "Echo" takes "es", so "echoes" is admitted; the invented "echos" is not.
     prepared = _prepare("Jinhsi collects echos and echoes.")
@@ -293,36 +280,6 @@ def test_exact_casing_and_chinese_to_english_are_unchanged():
     assert english.references == ()
     assert english.locks == ()
     assert english.locked_text == "Equip this echo to your resonator."
-
-
-def test_snapshot_bundle_carries_the_case_relaxed_channel(monkeypatch, tmp_path):
-    # The channel is only useful if the runtime bundle reaches the en->zh path,
-    # so this walks the route a request takes instead of hand-building the
-    # index.
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
-    db_path = make_terms_db(
-        tmp_path / "terms.db",
-        (
-            TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
-            TermRecord("core_term", "fixture", "2", "2", "声骸", "Echo"),
-        ),
-    )
-    translator = SentenceTranslator(db_path)
-
-    prepared = translator._lock_terms_with_references(
-        "Jinhsi needs more echoes.",
-        to_chinese=True,
-        allow_plural_inflection=True,
-    )
-
-    assert prepared.locks == ()
-    assert [
-        (reference.source, reference.zh, reference.en, reference.reason)
-        for reference in prepared.references
-        if reference.origin == SOFT_ORIGIN
-    ] == [("echoes", "声骸", "Echo", "soft_casing")]
 
 
 def test_hyphenated_and_punctuated_surfaces_get_no_space_spelling():

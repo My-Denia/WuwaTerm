@@ -12,6 +12,7 @@ from threading import Thread
 import httpx
 import pytest
 
+from tests._product_test_helpers import translation_source
 from tests.test_api import bearer, build_client_app, issue_device
 from wuwaterm import llm_transport as lt
 from wuwaterm.application import (
@@ -274,7 +275,7 @@ def test_max_tokens_adaptation_and_long_document_cap_recovery(provider, empty_db
         if "max_tokens" in body and body["max_tokens"] > 8192:
             # Relay proxies (e.g. New API / One API) commonly emit param="" instead of null.
             return 400, {"error": {"code": "invalid_parameter_error", "param": "", "message": "<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, 8192]"}}
-        lines = [ln for ln in body["messages"][-1]["content"].split("\n") if ln.strip()]
+        lines = [ln for ln in translation_source(body["messages"][-1]["content"]).split("\n") if ln.strip()]
         out = "\n".join(f"Line {i}: translated." for i in range(len(lines)))
         # Multi-segment batch exceeds provider output cap; single-segment fallback fits.
         finish_reason = "length" if len(lines) > 12 else "stop"

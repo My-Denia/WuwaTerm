@@ -39,7 +39,7 @@ from wuwaterm.provider_capabilities import (
     resolve_provider_profile_from_env,
 )
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_preparation import TermReference
+from wuwaterm.term_matching import GlossaryReference
 from wuwaterm.translation_plan import (
     TRANSLATION_THINKING_EN_ZH_ENV,
     TRANSLATION_THINKING_ZH_EN_ENV,
@@ -97,7 +97,7 @@ def _plain_plan(
     *,
     to_chinese: bool = False,
     locks: tuple[tuple[str, str, str], ...] = (),
-    references: tuple[TermReference, ...] = (),
+    references: tuple[GlossaryReference, ...] = (),
     locked_text: str | None = None,
     context: TranslationContext | None = None,
 ) -> TranslationPlan:
@@ -557,20 +557,9 @@ def test_ambiguous_encore_contexts_provide_non_locking_candidates(tmp_path: Path
 
         exact_b2, plan_b2 = t.plan_translation("The audience demanded an encore.", to_chinese=True)
         assert exact_b2 is None and plan_b2 is not None and plan_b2.locks == () and "__WUWA_TERM_" not in plan_b2.locked_text
-        explicit_candidate_plan = TranslationPlan(
-            source_text=plan_b2.source_text,
-            prepared_text=plan_b2.prepared_text,
-            locked_text=plan_b2.locked_text,
-            locks=(),
-            references=(TermReference("encore", "安可", "Encore", "resonator"),),
-            to_chinese=True,
-        )
-        spec_b2 = t.build_request_spec(explicit_candidate_plan)
-        assert (
-            "Extra game terms (reference only):" in spec_b2.system_prompt
-            and "keep ordinary words ordinary" in spec_b2.system_prompt
-            and "encore = 安可" in spec_b2.system_prompt
-        )
+        spec_b2 = t.build_request_spec(plan_b2)
+        assert "Encore -> 安可 [共鸣者]" in spec_b2.system_prompt
+        assert "ordinary prose" in spec_b2.system_prompt
         assert "__WUWA_TERM_" not in spec_b2.user_prompt
 
     _run_with_translator(translator, scenario)

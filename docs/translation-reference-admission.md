@@ -1,20 +1,37 @@
-# Source coverage and occurrence-scoped translation references
+# Translation references
 
-This supplement explains the candidate mechanism following
-[ADR 0017](adr/0017-contextual-term-references.md) and
-[ADR 0019](adr/0019-document-context-and-human-precedents.md), and it does not
-set aside the rulings already recorded in them. Only a frozen real-model
-comparison can say whether quality improves; the offline suite settles which
-source rows exist, which occurrences are admitted, and what request reaches the
-model.
+## Current model requests
 
-Since the 2026-12-14 `G4` decision the production `en->zh` policy supplies official
-terms as all-soft references instead of opaque locks. This is fixed policy; its
-one-step rollback switch was retired. A missing soft reference never starts a
-corrective call: since 2026-12-25 that call only restores missing content
-([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md#revision-2026-12-25)). The admission rules below are unchanged and still
-govern which surfaces can be locked in `zh->en` and in the deterministic
-(non-translation) path.
+Core builds one bilingual index per dictionary and validated companion
+knowledge snapshot. Dictionary-only requests use their own index. The
+dictionary supplies official pairs, Traditional Chinese surfaces and eligible
+English plurals. The companion adds names, aliases, camera senses and
+high-confidence phrase pairs. A statistical phrase needs support of at least
+25 and a Dice score of at least 0.75, and cannot add a meaning to an existing
+surface. English phrase matches require an initial capital in both the
+phrase table and the manuscript.
+
+The native scanner selects longest non-overlapping matches in each source
+unit. A single glossary line offers up to three distinct translations with
+their game categories. The model can decline a match for an ordinary word,
+another game or a different sense. This applies in both directions. Exact
+dictionary answers and dictionary-only substitution without a model retain
+their existing behavior.
+
+The source stays in the user message. The system message contains a stable
+directional prefix and only the applicable reference blocks. The optional
+prompt receipt records the pairs sent for each call, including the companion
+revision when it contributed a pair. A reference does not prove that the
+model used it. See [source and structure protection](privacy-and-llm.md#source-text-is-untrusted).
+
+## Historical design notes
+
+The sections below document the earlier occurrence gates and their source
+evidence for [ADR 0017](adr/0017-contextual-term-references.md) and
+[ADR 0019](adr/0019-document-context-and-human-precedents.md). The model
+request path no longer applies those gates, locks individual names or sends
+occurrence snippets. Dictionary construction, lookup and review still use
+their own matching policies.
 
 ## Missing source records
 
