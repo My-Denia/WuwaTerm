@@ -290,6 +290,7 @@ struct Document {
     // Old files may protect text that has no bilingual link.
     detached: Arc<Vec<Detached>>,
     cut: Option<Arc<Cut>>,
+    insertion: Option<edit::Insertion>,
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
     target_index: OnceLock<Arc<TargetIndex>>,
@@ -556,6 +557,7 @@ impl Document {
             orphans: Arc::default(),
             detached: Arc::default(),
             cut: None,
+            insertion: None,
             tickets: Arc::default(),
             inferred: false,
             target_index: OnceLock::new(),
@@ -620,6 +622,7 @@ impl Document {
         self.tickets = Arc::default();
         self.detached = Arc::default();
         self.cut = None;
+        self.insertion = None;
         self.orphans = Arc::default();
         self.inferred = seeds.is_empty() && ink(&self.target, whole(&self.target));
         self.invalidate_caches();

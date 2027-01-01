@@ -31,6 +31,148 @@ fn export(table: &FormatsDocument, doc: &mut ManuscriptSession) -> Value {
     result["data"].clone()
 }
 
+fn type_at(doc: &mut ManuscriptSession, start: usize, text: &str) {
+    for (at, ch) in (start..).zip(text.chars()) {
+        doc.edit(Edit::text(Side::Target, at, at, ch.to_string()), true)
+            .unwrap();
+    }
+}
+
+#[test]
+fn typing_before_a_reimported_translation_fills_the_cleared_cell() {
+    for (kind, sep) in [("csv", ","), ("tsv", "\t")] {
+        let raw = "source,target\r\n甲一,OldOne\r\n乙二,OldTwo\r\n".replace(',', sep);
+        let (table, mut doc) = import(kind, &raw);
+        doc.edit(Edit::text(Side::Target, 0, 6, String::new()), false)
+            .unwrap();
+        let cleared = export(&table, &mut doc);
+        assert_eq!(cleared["content"], raw.replace("OldOne", ""));
+
+        let (table, mut doc) = import(kind, cleared["content"].as_str().unwrap());
+        let before = doc.step_id();
+        type_at(&mut doc, 0, "NewOne\n\n");
+        let after = doc.step_id();
+        let expected = raw.replace("OldOne", "NewOne");
+        assert_eq!(export(&table, &mut doc)["content"], expected);
+        assert_eq!(
+            query(&mut doc, r#"{"op":"slots"}"#)["units"],
+            json!([[[0, 2], [0, 6]], [[4, 6], [8, 14]]])
+        );
+        assert_eq!(query(&mut doc, r#"{"op":"pairing"}"#)["together"], true);
+        doc.undo().unwrap();
+        assert_eq!(
+            query(&mut doc, r#"{"op":"text","side":"target"}"#),
+            "NewOne\nOldTwo"
+        );
+        assert_eq!(doc.unit_stats().linked, 1);
+        doc.undo_to(before).unwrap();
+        assert_eq!(export(&table, &mut doc), cleared);
+        doc.redo_to(after).unwrap();
+        assert_eq!(export(&table, &mut doc)["content"], expected);
+
+        let mut restored = ManuscriptSession::from_v8_state(
+            "22222222222222222222222222222222",
+            "甲一\n\n乙二",
+            "NewOne\n\nOldTwo",
+            &doc.save_state_json(false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(export(&table, &mut restored)["content"], expected);
+    }
+}
+
+#[test]
+fn ordinary_prefix_and_internal_line_breaks_stay_in_the_original_cell() {
+    let raw = "source,target\n甲,\n乙,OldTwo\n";
+    let (table, mut doc) = import("csv", raw);
+    type_at(&mut doc, 0, "A ");
+    assert_eq!(
+        export(&table, &mut doc)["content"],
+        raw.replace("OldTwo", "A OldTwo")
+    );
+    type_at(&mut doc, 5, "\n\n");
+    assert_eq!(
+        export(&table, &mut doc)["content"],
+        raw.replace("OldTwo", "\"A Old\n\nTwo\"")
+    );
+}
+
+#[test]
+fn typing_after_an_existing_cell_fills_middle_and_trailing_gaps() {
+    for tail in ["", "丙,Three\n"] {
+        let raw = format!("source,target\n甲,One\n乙,\n{tail}");
+        let (table, mut doc) = import("csv", &raw);
+        type_at(&mut doc, 3, "\n\n🌙Two");
+        assert_eq!(
+            export(&table, &mut doc)["content"],
+            raw.replace("乙,", "乙,🌙Two")
+        );
+    }
+}
+
+#[test]
+fn consecutive_vacancies_require_the_whole_run_and_preserve_the_confirmed_neighbour() {
+    let raw = "source,target\n甲,\n乙,\n丙,Three\n";
+    let (table, mut doc) = import("csv", raw);
+    let id = query(&mut doc, r#"{"op":"memory"}"#)[2]["id"].clone();
+    doc.request_json(&json!({"op":"approve","ids":[id],"direction":"zh-en"}).to_string())
+        .unwrap();
+    type_at(&mut doc, 0, "A\n\n");
+    assert_eq!(
+        query(&mut doc, r#"{"op":"slots"}"#)["units"],
+        json!([[[6, 7], [3, 8]]])
+    );
+    type_at(&mut doc, 3, "B\n\n");
+    assert_eq!(
+        export(&table, &mut doc)["content"],
+        "source,target\n甲,A\n乙,B\n丙,Three\n"
+    );
+    let memory = query(&mut doc, r#"{"op":"memory"}"#);
+    assert_eq!(memory[2]["id"], id);
+    assert_eq!(memory[2]["confirmed"], "zh-en");
+    assert!(memory[0]["confirmed"].is_null());
+    assert!(memory[1]["confirmed"].is_null());
+}
+
+#[test]
+fn inserted_paragraph_uses_the_same_ownership_for_subtitles_and_json() {
+    for (kind, raw) in [
+        ("json", r#"{"one":"甲","two":"乙"}"#),
+        (
+            "srt",
+            "1\n00:00:01,000 --> 00:00:02,000\n甲\n\n2\n00:00:03,000 --> 00:00:04,000\n乙\n",
+        ),
+    ] {
+        let (table, mut doc) = import(kind, raw);
+        doc.mark(Some(vec![[3, 4]]), None).unwrap();
+        doc.land([3, 4], "乙", "Two", false).unwrap().unwrap();
+        doc.edit(Edit::text(Side::Target, 0, 0, "One\n\n".into()), false)
+            .unwrap();
+        assert_eq!(
+            export(&table, &mut doc)["content"],
+            raw.replace('甲', "One").replace('乙', "Two")
+        );
+    }
+}
+
+#[test]
+fn clearing_all_cells_leaves_no_anchor_for_implicit_pairing() {
+    let (table, mut doc) = import("csv", "source,target\n甲,One\n乙,Two\n");
+    doc.edit(Edit::text(Side::Target, 0, 8, String::new()), false)
+        .unwrap();
+    assert_eq!(
+        export(&table, &mut doc)["content"],
+        "source,target\n甲,\n乙,\n"
+    );
+    type_at(&mut doc, 0, "A\n\nB");
+    assert_eq!(doc.unit_stats().linked, 0);
+    doc.request_json(r#"{"op":"confirm_order"}"#).unwrap();
+    assert_eq!(
+        export(&table, &mut doc)["content"],
+        "source,target\n甲,A\n乙,B\n"
+    );
+}
+
 #[test]
 fn cleared_import_stays_empty_through_history_save_and_reimport() {
     for (kind, raw, expected) in [
