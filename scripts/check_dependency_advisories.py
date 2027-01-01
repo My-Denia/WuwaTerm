@@ -85,7 +85,7 @@ UNKNOWN = "unknown"
 BOOTSTRAP_BLIND_SPOT = frozenset({"packaging", "pip", "setuptools", "wheel"})
 
 # The pins every export of this lock contains: the HTTP API adapter, the HTTP
-# client it shares with Core, and the CA bundle the runtime actually trusts.
+# client it shares with Core, the CA bundle it trusts and the fuzzy matcher.
 # The join below cannot see a file that was truncated together with its report
 # - both would agree on the smaller set - so the export is checked for these
 # names before its report is believed.
@@ -94,7 +94,7 @@ BOOTSTRAP_BLIND_SPOT = frozenset({"packaging", "pip", "setuptools", "wheel"})
 # repeated here so the gate stands on its own, and
 # tests/test_dependency_advisories.py compares the two lists so they cannot
 # drift apart.
-REQUIRED_PINS = frozenset({"certifi", "fastapi", "httpx", "uvicorn"})
+REQUIRED_PINS = frozenset({"certifi", "fastapi", "httpx", "rapidfuzz", "uvicorn"})
 
 # `uv export` writes one pin per line, optionally followed by the lock's
 # environment marker. Each line here comes from that command, not from a human.
