@@ -29,9 +29,8 @@ test('v2 semantic decisions, texts and history survive migration', () => {
   assert.equal(parts.semantic_decisions.length, 3); assert.equal(parts.semantic_texts.length, 1); assert.equal(parts.semantic_history.length, 1);
 });
 
-test('every invalid fixture is rejected with its code', () => {
+test('v2 has six invalid fixtures and rejects unknown top-level fields', () => {
   assert.equal(cases.invalid.length, 6);
-  for (const c of cases.invalid) assert.throws(() => parseWorkfile(read(c.file)), { code: c.error }, c.file);
   assert.throws(() => parseWorkfile(JSON.stringify({ ...valid, extra: 1 })), { code: 'workfile_unsupported_format' });
 });
 

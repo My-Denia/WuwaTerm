@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from wuwaterm.constants import (
     KNOWLEDGE_ARCHIVE_TABLE_PATHS,
     SOURCE_PROFILES,
 )
-from wuwaterm.builder import build_database
+from wuwaterm.builder import build_database, iter_records
 from wuwaterm.data_source import (
     HTTP_SOURCE_METADATA_FILENAME,
     DataSourceError,
@@ -29,7 +30,8 @@ from wuwaterm.data_source import (
     refresh_data,
     source_failure_reason,
 )
-from wuwaterm.db import connect
+from wuwaterm.db import connect, create_database
+from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 
 
@@ -50,10 +52,10 @@ def local_source(monkeypatch, tmp_path):
     source.mkdir()
     _git("init", "-b", "main", cwd=source)
     (source / "README.md").write_bytes(pin_readme())
-    (source / "BinData").mkdir()
-    (source / "BinData" / "placeholder.json").write_text("[]\n", encoding="utf-8")
-    (source / "Textmaps").mkdir()
-    (source / "Textmaps" / "placeholder.json").write_text("[]\n", encoding="utf-8")
+    for name in ("BinData", "Textmaps"):
+        directory = source / name
+        directory.mkdir()
+        (directory / "placeholder.json").write_text("[]\n", encoding="utf-8")
     _git("add", ".", cwd=source)
     _git(
         "-c",
@@ -75,15 +77,15 @@ def local_source(monkeypatch, tmp_path):
     return source, profile
 
 
-def test_parse_source_version_requires_all_exact_fields(tmp_path):
+@pytest.mark.parametrize(("game_break", "resource_break"), [("", ""), ("</br>", "<br />")])
+def test_parse_source_version(tmp_path, game_break, resource_break):
     version = tmp_path / "README.md"
     version.write_text(
-        "> Game Version: 3.6.0\n"
-        "> Resource Version: 3.6.4\n"
+        f"> Game Version: 3.6.0{game_break}\n"
+        f"> Resource Version: 3.6.4{resource_break}\n"
         "> Changelist: 8464573\n",
         encoding="utf-8",
     )
-
     assert parse_source_version(version) == {
         "game_version": "3.6.0",
         "resource_version": "3.6.4",
@@ -95,25 +97,13 @@ def test_parse_source_version_requires_all_exact_fields(tmp_path):
         parse_source_version(version)
 
 
-def test_parse_source_version_accepts_upstream_trailing_html_breaks(tmp_path):
-    version = tmp_path / "README.md"
-    version.write_text(
-        "> Game Version: 3.6.0</br>\n"
-        "> Resource Version: 3.6.4<br />\n"
-        "> Changelist: 8464573\n",
-        encoding="utf-8",
-    )
-
-    assert parse_source_version(version) == {
-        "game_version": "3.6.0",
-        "resource_version": "3.6.4",
-        "changelist": "8464573",
-    }
+@pytest.fixture
+def checkout(local_source, tmp_path):
+    return refresh_data(tmp_path / "checkout", profile_name="arikatsu")
 
 
-def test_refresh_data_measures_checkout_and_includes_version_file(local_source, tmp_path):
+def test_refresh_data_measures_checkout_and_includes_version_file(local_source, checkout):
     source, profile = local_source
-    checkout = refresh_data(tmp_path / "checkout", profile_name="arikatsu")
 
     provenance = inspect_data_source(checkout, "arikatsu")
 
@@ -179,10 +169,9 @@ def test_refresh_data_measures_unversioned_legacy_checkout(
 
 
 def test_builder_stamps_observed_checkout_provenance(
-    local_source, monkeypatch, tmp_path
+    local_source, monkeypatch, tmp_path, checkout
 ):
     source, profile = local_source
-    checkout = refresh_data(tmp_path / "checkout", profile_name="arikatsu")
     monkeypatch.setattr(
         "wuwaterm.builder.iter_records",
         lambda *_args, **_kwargs: [
@@ -210,18 +199,14 @@ def test_builder_stamps_observed_checkout_provenance(
     assert metadata["source_changelist"] == profile.expected_changelist
 
 
-def test_inspect_data_source_rejects_wrong_remote(local_source, tmp_path):
-    _source, _profile = local_source
-    checkout = refresh_data(tmp_path / "checkout", profile_name="arikatsu")
+def test_inspect_data_source_rejects_wrong_remote(checkout, tmp_path):
     _git("remote", "set-url", "origin", str(tmp_path / "other"), cwd=checkout)
 
     with pytest.raises(DataSourceError, match="expected origin"):
         inspect_data_source(checkout, "arikatsu")
 
 
-def test_inspect_data_source_rejects_dirty_or_wrong_version(local_source, tmp_path):
-    _source, _profile = local_source
-    checkout = refresh_data(tmp_path / "checkout", profile_name="arikatsu")
+def test_inspect_data_source_rejects_dirty_or_wrong_version(checkout):
     readme = checkout / "README.md"
     readme.write_text(
         readme.read_text().replace(SOURCE_PROFILES["arikatsu"].expected_resource_version, "0.0.0"), encoding="utf-8"
@@ -257,10 +242,11 @@ def _http_payloads(manifest) -> dict[str, bytes]:
     return payloads
 
 
-_TINY_HTTP_MANIFEST = ("README.md", "BinData/role/roleinfo.json")
+_ROLE = "BinData/role/roleinfo.json"
+_TINY_HTTP_MANIFEST = ("README.md", _ROLE)
 
 
-def _http_handler(payloads, *, seen=None, override=None):
+def _transport(payloads, *, seen=None, override=None):
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(str(request.url))
@@ -274,7 +260,52 @@ def _http_handler(payloads, *, seen=None, override=None):
             return httpx.Response(404)
         return httpx.Response(200, content=payloads[rel])
 
-    return handler
+    return httpx.MockTransport(handler)
+
+
+def _fetch(dest, payloads, *, seen=None, override=None, **kwargs):
+    return fetch_pinned_source_http(
+        dest, commit=_HTTP_COMMIT,
+        transport=_transport(payloads, seen=seen, override=override),
+        **kwargs,
+    )
+
+
+def _textmaps(payloads, rows):
+    for index, lang in enumerate(("zh-Hans", "en")):
+        payloads[f"Textmaps/{lang}/multi_text/MultiText.json"] = _json_bytes([
+            {"Id": key, "Content": pair[index]} for key, pair in rows.items()
+        ])
+
+
+def test_http_fetch_downloads_zh_hant_and_builds_terms_db(tmp_path):
+    profile = SOURCE_PROFILES["arikatsu"]
+    payloads = _http_payloads(ARIKATSU_REQUIRED_SOURCE_FILES)
+    _textmaps(payloads, {
+        "RoleInfo_1205_Name": ("长离", "Changli"),
+        "Term900003_Title": ("炽霞", "Chixia"),
+    })
+    main = "Textmaps/zh-Hant/multi_text/MultiText.json"
+    redirect = "Textmaps/zh-Hant/multi_text_1sthalf/MultiText.json"
+    payloads[main] = _json_bytes([
+        {"Id": "RoleInfo_1205_Name", "Content": "長離"},
+        {"Id": "Term900003_Title", "Content": "****", "RedirectDbIndex": 1},
+    ])
+    payloads[redirect] = _json_bytes([{"Id": "Term900003_Title", "Content": "熾霞"}])
+    payloads[_ROLE] = _json_bytes([{"Id": 1205, "Name": "RoleInfo_1205_Name"}])
+
+    dest = tmp_path / "http-source"
+    provenance = _fetch(dest, payloads, profile_name=profile.name)
+    metadata = json.loads((dest / HTTP_SOURCE_METADATA_FILENAME).read_text("utf-8"))
+    for rel in (main, redirect):
+        assert metadata["files"][rel] == hashlib.sha256(payloads[rel]).hexdigest()
+    assert inspect_data_source(dest, profile.name) == provenance
+
+    db_path = tmp_path / "terms-from-http.db"
+    create_database(db_path, iter_records(dest, profile.name), profile, provenance)
+    with closing(TermService(db_path)) as service:
+        assert service.term_text("長離") == "Changli"
+        assert service.term_text("熾霞") == "Chixia"
 
 
 @pytest.fixture()
@@ -331,22 +362,12 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     }
 
     payloads = _http_payloads(ARIKATSU_REQUIRED_SOURCE_FILES)
-    payloads["Textmaps/zh-Hans/multi_text/MultiText.json"] = _json_bytes(
-        [
-            {"Id": "RoleInfo_1212_Name", "Content": "景燃"},
-            {"Id": "RoleInfo_1212_Intro", "Content": "测试角色介绍"},
-            {"Id": "Term850082_Title", "Content": "声骸"},
-            {"Id": "Term850082_Desc", "Content": "测试术语描述"},
-        ]
-    )
-    payloads["Textmaps/en/multi_text/MultiText.json"] = _json_bytes(
-        [
-            {"Id": "RoleInfo_1212_Name", "Content": "Jingran"},
-            {"Id": "RoleInfo_1212_Intro", "Content": "Test character intro"},
-            {"Id": "Term850082_Title", "Content": "Echo"},
-            {"Id": "Term850082_Desc", "Content": "Test term description"},
-        ]
-    )
+    _textmaps(payloads, {
+        "RoleInfo_1212_Name": ("景燃", "Jingran"),
+        "RoleInfo_1212_Intro": ("测试角色介绍", "Test character intro"),
+        "Term850082_Title": ("声骸", "Echo"),
+        "Term850082_Desc": ("测试术语描述", "Test term description"),
+    })
     payloads["BinData/role/roleinfo.json"] = _json_bytes(
         [{"Id": 1212, "Name": "RoleInfo_1212_Name", "Introduction": "RoleInfo_1212_Intro"}]
     )
@@ -362,9 +383,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     )
     with monkeypatch.context() as old:
         old.setattr("wuwaterm.data_source.ARIKATSU_REQUIRED_SOURCE_FILES", previous)
-        fetch_pinned_source_http(
-            dest, commit=_HTTP_COMMIT, transport=httpx.MockTransport(_http_handler(payloads))
-        )
+        _fetch(dest, payloads)
     with pytest.raises(DataSourceError, match="missing required files: .*multi_text_1sthalf"):
         inspect_data_source(dest, "arikatsu")
 
@@ -375,12 +394,8 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     seeded_dest = tmp_path / "http-source-seeded"
     with monkeypatch.context() as no_link:
         no_link.setattr(os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("EXDEV")))
-        seeded_provenance = fetch_pinned_source_http(
-            seeded_dest,
-            commit=_HTTP_COMMIT,
-            base_url_prefix=prefix,
-            seed_dir=dest,
-            transport=httpx.MockTransport(_http_handler(payloads, seen=seeded_seen)),
+        seeded_provenance = _fetch(
+            seeded_dest, payloads, seen=seeded_seen, base_url_prefix=prefix, seed_dir=dest
         )
     missing_from_previous = sorted(set(ARIKATSU_REQUIRED_SOURCE_FILES) - set(previous))
     assert sorted(seeded_seen) == [
@@ -388,12 +403,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
     ]
     assert inspect_data_source(seeded_dest, "arikatsu") == seeded_provenance
 
-    provenance = fetch_pinned_source_http(
-        dest,
-        commit=_HTTP_COMMIT,
-        base_url_prefix=prefix,
-        transport=httpx.MockTransport(_http_handler(payloads, seen=seen)),
-    )
+    provenance = _fetch(dest, payloads, base_url_prefix=prefix, seen=seen)
     assert sorted(seen) == sorted(f"{prefix}{_HTTP_COMMIT}/{rel}" for rel in payloads)
     assert not (dest / ".git").exists()
     metadata = json.loads((dest / HTTP_SOURCE_METADATA_FILENAME).read_text("utf-8"))
@@ -439,31 +449,21 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
 def test_fetch_pinned_source_http_fails_closed(
     tiny_http_payloads, tmp_path, body, match, reason
 ):
-    attempts = 0
-
-    def override(request):
-        nonlocal attempts
-        if str(request.url).endswith("BinData/role/roleinfo.json"):
-            attempts += 1
-            return httpx.Response(404) if body is None else httpx.Response(200, content=body)
-        return None
-
+    if body is None:
+        del tiny_http_payloads[_ROLE]  # default 404
+    else:
+        tiny_http_payloads[_ROLE] = body
     dest = tmp_path / "failed"
+    seen: list[str] = []
     with pytest.raises(DataSourceError, match=match) as caught:
-        fetch_pinned_source_http(
-            dest,
-            commit=_HTTP_COMMIT,
-            transport=httpx.MockTransport(
-                _http_handler(tiny_http_payloads, override=override)
-            ),
-        )
+        _fetch(dest, tiny_http_payloads, seen=seen)
     # Locatable without repeating any message text: the fixed reason, the
     # numeric HTTP status and the manifest member are the whole report.
     assert caught.value.reason == reason
     assert caught.value.resource == "BinData/role/roleinfo.json"
     assert caught.value.http_status == (404 if reason == "http_status" else None)
     # HTTP status and data validation failures are never retried.
-    assert attempts == 1
+    assert sum(url.endswith(_ROLE) for url in seen) == 1
     assert not dest.exists()
     assert not list(tmp_path.glob(".*.staging"))
 
@@ -503,37 +503,22 @@ def test_fetch_pinned_source_http_classifies_transport_failures(
 
     def override(request):
         nonlocal attempts
-        if str(request.url).endswith("BinData/role/roleinfo.json"):
+        if str(request.url).endswith(_ROLE):
             attempts += 1
             raise failure
         return None
 
     with pytest.raises(DataSourceError) as caught:
-        fetch_pinned_source_http(
-            tmp_path / "transport-failure",
-            commit=_HTTP_COMMIT,
-            transport=httpx.MockTransport(
-                _http_handler(tiny_http_payloads, override=override)
-            ),
-        )
+        _fetch(tmp_path / "transport-failure", tiny_http_payloads, override=override)
     assert caught.value.reason == reason
-    if reason is None:
-        assert caught.value.resource is None
-    else:
-        assert caught.value.resource == "BinData/role/roleinfo.json"
+    assert caught.value.resource == (None if reason is None else _ROLE)
     # Only timeout and transfer interruption get exactly one retry; the
     # final error keeps its original classification either way.
     assert attempts == (2 if reason in ("timeout", "transfer_interrupted") else 1)
 
 
-@pytest.mark.parametrize("interruption", ["half_packet", "close_error"])
-def test_fetch_pinned_source_http_retries_one_interrupted_file(
-    tiny_http_payloads, tmp_path, interruption
-):
-    role_path = "BinData/role/roleinfo.json"
-    role_payload = tiny_http_payloads[role_path]
-    attempts: list[tuple[str, str | None]] = []
-    interrupted = False
+def _interrupted_fetch(dest, payloads, interruption, attempts, progress):
+    role_payload = payloads[_ROLE]
 
     class _BrokenStream(httpx.SyncByteStream):
         def __iter__(self):
@@ -548,52 +533,37 @@ def test_fetch_pinned_source_http_retries_one_interrupted_file(
                 # normally, so this attempt must still count as failed.
                 raise httpx.CloseError("close failed after the body")
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal interrupted
-        url = str(request.url)
-        rel = url.split(f"/{_HTTP_COMMIT}/", 1)[1]
-        attempts.append((rel, request.headers.get("accept-encoding")))
-        if rel == role_path and not interrupted:
-            interrupted = True
+    def interrupt(request):
+        rel = str(request.url).split(f"/{_HTTP_COMMIT}/", 1)[1]
+        attempts.setdefault(rel, []).append(request.headers.get("accept-encoding"))
+        if rel == _ROLE and len(attempts[rel]) == 1:
             return httpx.Response(200, stream=_BrokenStream())
-        return httpx.Response(200, content=tiny_http_payloads[rel])
+        return None
 
+    return _fetch(dest, payloads, override=interrupt, max_concurrency=1, on_progress=progress)
+
+
+@pytest.mark.parametrize("interruption", ["half_packet", "close_error"])
+def test_fetch_pinned_source_http_retries_one_interrupted_file(
+    tiny_http_payloads, tmp_path, interruption
+):
+    attempts: dict[str, list[str | None]] = {}
     events: list[tuple[int, int, int]] = []
     dest = tmp_path / "retried"
-    provenance = fetch_pinned_source_http(
-        dest,
-        commit=_HTTP_COMMIT,
-        max_concurrency=1,
-        transport=httpx.MockTransport(handler),
-        on_progress=lambda completed, total, nbytes: events.append(
-            (completed, total, nbytes)
-        ),
+    provenance = _interrupted_fetch(
+        dest, tiny_http_payloads, interruption, attempts, lambda *event: events.append(event)
     )
     assert provenance.commit == _HTTP_COMMIT
 
-    # Only the interrupted file is requested twice; everything else once.
-    by_file: dict[str, list[str | None]] = {}
-    for rel, encoding in attempts:
-        by_file.setdefault(rel, []).append(encoding)
-    assert len(by_file[role_path]) == 2
-    assert all(
-        len(encodings) == 1
-        for rel, encodings in by_file.items()
-        if rel != role_path
-    )
-    # The retry asks for identity bytes on every hop; the first round keeps
-    # the client's compression defaults.
-    first_encoding, retry_encoding = by_file[role_path]
-    assert first_encoding is not None and "identity" not in first_encoding
-    assert retry_encoding == "identity"
-    for rel, encodings in by_file.items():
-        if rel != role_path:
-            assert encodings[0] is not None
-            assert "identity" not in encodings[0]
+    # Default compression on each first attempt, identity only on the retry.
+    assert attempts.keys() == tiny_http_payloads.keys()
+    for rel, (first, *retries) in attempts.items():
+        assert first is not None and "identity" not in first
+        assert retries == (["identity"] if rel == _ROLE else [])
 
     # The digest comes from the successful attempt, not the interrupted one.
     metadata = json.loads((dest / HTTP_SOURCE_METADATA_FILENAME).read_text("utf-8"))
-    assert metadata["files"][role_path] == hashlib.sha256(role_payload).hexdigest()
+    assert metadata["files"][_ROLE] == hashlib.sha256(tiny_http_payloads[_ROLE]).hexdigest()
 
     # Retried bytes are not counted twice and a file completes only once.
     expected_bytes = sum(len(data) for data in tiny_http_payloads.values())
@@ -608,24 +578,7 @@ def test_fetch_pinned_source_http_retries_one_interrupted_file(
 def test_fetch_pinned_source_http_retry_delivers_cancellation(
     tiny_http_payloads, tmp_path
 ):
-    role_path = "BinData/role/roleinfo.json"
-    role_payload = tiny_http_payloads[role_path]
-    attempts = 0
-
-    class _HalfThenReset(httpx.SyncByteStream):
-        def __iter__(self):
-            yield role_payload[: len(role_payload) // 2]
-            raise httpx.ReadError("connection reset mid-file")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        url = str(request.url)
-        rel = url.split(f"/{_HTTP_COMMIT}/", 1)[1]
-        if rel == role_path:
-            attempts += 1
-            return httpx.Response(200, stream=_HalfThenReset())
-        return httpx.Response(200, content=tiny_http_payloads[rel])
-
+    attempts: dict[str, list[str | None]] = {}
     events: list[tuple[int, int, int]] = []
 
     def progress(completed: int, total: int, nbytes: int) -> None:
@@ -638,15 +591,9 @@ def test_fetch_pinned_source_http_retry_delivers_cancellation(
 
     dest = tmp_path / "cancelled"
     with pytest.raises(DataSourceError, match="update cancelled"):
-        fetch_pinned_source_http(
-            dest,
-            commit=_HTTP_COMMIT,
-            max_concurrency=1,
-            transport=httpx.MockTransport(handler),
-            on_progress=progress,
-        )
+        _interrupted_fetch(dest, tiny_http_payloads, "half_packet", attempts, progress)
     # Cancellation arrives before the retry request is made.
-    assert attempts == 1
+    assert len(attempts[_ROLE]) == 1
     assert not dest.exists()
 
 
@@ -706,17 +653,13 @@ def test_fetch_pinned_source_http_enforces_streaming_byte_limit(
                 yield (b"[" if idx == 0 else b" ") + b" " * (chunk_size - 1)
 
     def oversized(request):
-        if str(request.url).endswith("BinData/role/roleinfo.json"):
+        if str(request.url).endswith(_ROLE):
             return httpx.Response(200, stream=_OversizedStream())
         return None
 
     dest = tmp_path / "oversized"
     # An injected client must get the same ceiling as an internally built one.
-    with httpx.Client(
-        transport=httpx.MockTransport(
-            _http_handler(tiny_http_payloads, override=oversized)
-        )
-    ) as client:
+    with httpx.Client(transport=_transport(tiny_http_payloads, override=oversized)) as client:
         with pytest.raises(
             DataSourceError, match=r"BinData/role/roleinfo\.json exceeds max file size"
         ):
@@ -737,7 +680,7 @@ def test_fetch_pinned_source_http_validates_redirect_hops(
         if request.url.scheme == "http":
             downgrade_hits.append(str(request.url))
             return httpx.Response(200, content=b"[]\n")
-        if str(request.url).endswith("BinData/role/roleinfo.json"):
+        if str(request.url).endswith(_ROLE):
             return httpx.Response(
                 302, headers={"Location": "http://evil.example.invalid/roleinfo.json"}
             )
@@ -745,9 +688,7 @@ def test_fetch_pinned_source_http_validates_redirect_hops(
 
     with httpx.Client(
         follow_redirects=True,
-        transport=httpx.MockTransport(
-            _http_handler(tiny_http_payloads, override=downgrade)
-        ),
+        transport=_transport(tiny_http_payloads, override=downgrade),
     ) as client:
         with pytest.raises(DataSourceError, match="non-HTTPS"):
             fetch_pinned_source_http(
@@ -761,7 +702,7 @@ def test_fetch_pinned_source_http_validates_redirect_hops(
             return httpx.Response(
                 200, content=tiny_http_payloads["BinData/role/roleinfo.json"]
             )
-        if str(request.url).endswith("BinData/role/roleinfo.json"):
+        if str(request.url).endswith(_ROLE):
             return httpx.Response(
                 302,
                 headers={
@@ -770,22 +711,14 @@ def test_fetch_pinned_source_http_validates_redirect_hops(
             )
         return None
 
-    provenance = fetch_pinned_source_http(
-        tmp_path / "cdn-ok",
-        commit=_HTTP_COMMIT,
-        transport=httpx.MockTransport(
-            _http_handler(tiny_http_payloads, override=https_redirect)
-        ),
-    )
+    provenance = _fetch(tmp_path / "cdn-ok", tiny_http_payloads, override=https_redirect)
     assert provenance.commit == _HTTP_COMMIT
 
 
 def test_fetch_pinned_source_http_rejects_unsafe_parameters(tmp_path):
     from wuwaterm.data_source import _validate_relative_source_path
 
-    transport = httpx.MockTransport(
-        _http_handler(_http_payloads(_TINY_HTTP_MANIFEST))
-    )
+    transport = _transport(_http_payloads(_TINY_HTTP_MANIFEST))
     for bad_prefix in (
         "http://insecure.example.invalid/ww",
         "https://user:pass@mirror.example.invalid/ww",
@@ -816,7 +749,7 @@ def test_fetch_pinned_source_http_rejects_unsafe_parameters(tmp_path):
 def test_fetch_pinned_source_http_refuses_unmanaged_destinations(
     tiny_http_payloads, tmp_path
 ):
-    transport = httpx.MockTransport(_http_handler(tiny_http_payloads))
+    transport = _transport(tiny_http_payloads)
 
     def fetch(dest):
         return fetch_pinned_source_http(dest, commit=_HTTP_COMMIT, transport=transport)
@@ -864,11 +797,7 @@ def test_fetch_pinned_source_http_refuses_unmanaged_destinations(
 
 def test_inspect_http_source_rejects_tampered_file(tiny_http_payloads, tmp_path):
     dest = tmp_path / "tampered"
-    fetch_pinned_source_http(
-        dest,
-        commit=_HTTP_COMMIT,
-        transport=httpx.MockTransport(_http_handler(tiny_http_payloads)),
-    )
+    _fetch(dest, tiny_http_payloads)
     (dest / "BinData/role/roleinfo.json").write_text(
         '[{"Id": 1}]\n', encoding="utf-8"
     )
@@ -879,31 +808,27 @@ def test_inspect_http_source_rejects_tampered_file(tiny_http_payloads, tmp_path)
 def test_windows_atomic_replace_closes_target_handle_before_replace(
     monkeypatch, tmp_path, sample_db
 ):
-    from contextlib import closing
-
     from wuwaterm import builder as builder_mod
     from wuwaterm import knowledge_builder as kb_mod
     from wuwaterm.data_source import SourceProvenance
 
     target = sample_db
-    # WAL frames on target make _prepare_and_replace_target drain a real WAL.
-    with closing(sqlite3.connect(target)) as wal_conn:
-        wal_conn.execute("PRAGMA journal_mode = WAL")
-        wal_conn.execute(
-            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
-            "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) VALUES "
-            "('resonator', 'f', '2', 'k2', '旧二', 'Old Two', '旧二', 'old two', '', '', 10)"
-        )
-        wal_conn.commit()
+
+    def insert(path, key, zh, en):
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute(
+                "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
+                "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) VALUES "
+                "('resonator', 'f', ?, ?, ?, ?, ?, ?, '', '', 10)",
+                (key, f"k{key}", zh, en, zh, en.lower()),
+            )
+            conn.commit()
+
+    insert(target, "2", "旧二", "Old Two")
     fresh = tmp_path / "fresh.db"
     shutil.copy2(target, fresh)
-    with closing(sqlite3.connect(fresh)) as fresh_conn:
-        fresh_conn.execute(
-            "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
-            "zh_norm, en_norm, pinyin, pinyin_abbrev, priority) VALUES "
-            "('resonator', 'f', '3', 'k3', '新词', 'New Term', '新词', 'new term', '', '', 10)"
-        )
-        fresh_conn.commit()
+    insert(fresh, "3", "新词", "New Term")
 
     monkeypatch.setattr(builder_mod.sys, "platform", "win32")
     real_connect = sqlite3.connect
@@ -932,38 +857,24 @@ def test_windows_atomic_replace_closes_target_handle_before_replace(
                 raise PermissionError(13, "WinError 32: target handle still open")
         real_replace(src, dst)
 
-    monkeypatch.setattr(builder_mod.sqlite3, "connect", tracked_connect)
-    monkeypatch.setattr(builder_mod.os, "replace", intercepted_replace)
+    # Both builders use the same sqlite3 and os modules.
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    monkeypatch.setattr(os, "replace", intercepted_replace)
 
     builder_mod._prepare_and_replace_target(fresh, target)
 
     assert saw_closed == [True]
     assert not fresh.exists()
-    with connect(target) as conn:
+    with closing(connect(target)) as conn:
         assert conn.execute("SELECT count(*) FROM terms WHERE zh = '新词'").fetchone()[0] == 1
 
     # knowledge_builder closes its own SQLite connection before os.replace.
     profile = SOURCE_PROFILES["arikatsu"]
-    kb_target = tmp_path / "knowledge.db"
-    kb_conns: list[TrackedConnection] = []
-    kb_saw_closed: list[bool] = []
-
-    def kb_connect(*args, **kwargs):
-        kwargs["factory"] = TrackedConnection
-        conn = real_connect(*args, **kwargs)
-        kb_conns.append(conn)
-        return conn
-
-    def kb_replace(src, dst):
-        if Path(dst) == kb_target:
-            assert len(kb_conns) == 1
-            kb_saw_closed.append(kb_conns[0].closed)
-        real_replace(src, dst)
-
-    monkeypatch.setattr(kb_mod.sqlite3, "connect", kb_connect)
-    monkeypatch.setattr(kb_mod.os, "replace", kb_replace)
+    target = tmp_path / "knowledge.db"
+    conns.clear()
+    saw_closed.clear()
     kb_mod.create_knowledge_database(
-        kb_target,
+        target,
         entities=[
             kb_mod.EntitySpec(
                 entity_id="resonator:1212",
@@ -987,4 +898,4 @@ def test_windows_atomic_replace_closes_target_handle_before_replace(
             changelist=profile.expected_changelist,
         ),
     )
-    assert kb_saw_closed == [True]
+    assert saw_closed == [True]

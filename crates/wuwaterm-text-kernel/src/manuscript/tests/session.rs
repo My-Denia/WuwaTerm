@@ -283,6 +283,63 @@ fn typing_coalesces_and_failed_batches_are_atomic() {
 }
 
 #[test]
+fn newline_and_replacement_do_not_undo_the_previous_keystroke() {
+    for (end, text) in [(1, "\n"), (2, "ab")] {
+        let mut s = ManuscriptSession::open(KEY, "甲", "").unwrap();
+        s.edit(Edit::text(Side::Source, 0, 0, "x".into()), true)
+            .unwrap();
+        let typed = s.save_state_json(true).unwrap();
+        s.edit(Edit::text(Side::Source, 1, end, text.into()), true)
+            .unwrap();
+        s.undo().unwrap();
+        assert_eq!(s.save_state_json(true).unwrap(), typed);
+    }
+}
+
+#[test]
+fn loose_focus_excludes_padding_on_both_sides() {
+    let (_, s) = opened(json!({"op":"open","key":KEY,"source":"甲","target":"  X  A",
+        "units":[{"start":0,"end":1,"left":5,"right":6}]}));
+    let focus = |at| json!(s.focus(Some(Side::Target), at));
+    assert_eq!(focus(1), Value::Null);
+    assert_eq!(focus(2), json!({"loose":[2,3]}));
+    assert_eq!(focus(3), json!({"loose":[2,3]}));
+    assert_eq!(focus(4), Value::Null);
+}
+
+#[test]
+fn trailing_padding_invalidates_the_window_but_preserves_its_core_hash() {
+    let (_, mut s) = opened(repeated(1));
+    let before = s.review_slice(0, 1).unwrap();
+    let hashes = s.review_hashes(0, 1).unwrap();
+    let step = s
+        .edit(Edit::text(Side::Target, 2, 2, " ".into()), false)
+        .unwrap();
+    assert_eq!(step.review.unwrap().changed_windows, [0]);
+    let after = s.review_slice(0, 1).unwrap();
+    assert_eq!(after.pairs[0].target.end, before.pairs[0].target.end + 1);
+    assert_eq!(s.review_hashes(0, 1).unwrap(), hashes);
+}
+
+#[test]
+fn interior_space_repartitions_at_the_merge_limit() {
+    let (mut doc, mut s) = opened(repeated(3));
+    assert_eq!(s.review_range(5, true, 0, 3).unwrap().total, 2);
+    for (end, text) in [(1, " "), (2, "")] {
+        let edit = json!({"op":"edit","edits":[
+            {"side":"target","start":1,"end":end,"text":text}
+        ]})
+        .to_string();
+        doc = trace(Some(&doc), &edit).unwrap().next.unwrap();
+        s.request_json(&edit).unwrap();
+        assert_eq!(
+            json!(s.review_range(5, true, 0, 3).unwrap()),
+            read(&doc, json!({"op":"review_slice","limit":5,"from":0,"to":3}))
+        );
+    }
+}
+
+#[test]
 fn unpaired_review_tracks_ink_between_and_before_blank_lines() {
     let source = format!("{}\n\n{}", "甲".repeat(950), "乙".repeat(950));
     let target = format!("{}\n\n{}", "A".repeat(950), "B".repeat(950));

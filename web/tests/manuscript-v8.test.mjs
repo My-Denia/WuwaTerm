@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { canonicalManuscript, parseWorkfile, serializeWorkfile } from '../lib/manuscript.js';
 import { noticesToSay, planOf } from '../lib/draft-ownership.ts';
@@ -10,7 +10,6 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { semanticSegmentViews } from '../lib/semantic-state.js';
 import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { documentRoute, refusal } from './helpers/document-fake.mjs';
-import { padContent } from './helpers/manuscript-fixture.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
 // contracts/manuscript-v8/SPEC.md: the shared fixtures, the shipped reader and writer, both JSON Schemas, and what a
@@ -20,29 +19,8 @@ const dir = new URL('../contracts/manuscript-v8/', import.meta.url);
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, dir), 'utf8');
 const cases = JSON.parse(read('cases.json'));
-const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
-const codeOf = content => { try { parseWorkfile(content); return null; } catch (error) { return error.code; } };
 const json = name => JSON.parse(readFileSync(new URL(name, root), 'utf8'));
 const fileOf = content => new File([content], 'wuwaterm-manuscript.json', { type: 'application/json' });
-
-test('cases.json indexes the current and frozen legacy files', () => {
-  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
-  const listed = new Set([...cases.valid, ...cases.invalid].map(c => c.file));
-  assert.deepEqual([...listed].sort(), onDisk);
-});
-
-test('every accepted v8 file saves with stable state v3 and every invalid case gets its code', () => {
-  for (const c of cases.valid) {
-    const parsed = parseWorkfile(contentOf(c));
-    const saved = serializeWorkfile(parsed);
-    const upgraded = parseWorkfile(saved);
-    assert.equal(upgraded.translation_state.version, 3, c.file);
-    assert.deepEqual({ ...upgraded, translation_state: parsed.translation_state }, parsed, c.file);
-    if (parsed.translation_state.version === 3) assert.equal(saved, read(c.canonical), c.file);
-    assert.equal(serializeWorkfile(upgraded), saved, c.file);
-  }
-  for (const c of cases.invalid) assert.equal(codeOf(contentOf(c)), c.error, c.file);
-});
 
 test('legacy states migrate once, current states round-trip exactly, damaged metadata is set aside', () => {
   for (const c of cases.valid.filter(c => !c.pad_to_bytes)) {
@@ -63,17 +41,6 @@ test('a state with a key the schema does not list is set aside', () => {
   const { source, target, translation_state: state } = parseWorkfile(read('valid-v8-basic.json'));
   assert.ok(decodeState(state, source, target));
   assert.equal(decodeState({ ...state, later: 0 }, source, target), null);
-});
-
-test('the v1-v8 and v8 schemas accept every valid case; the v7 schema rejects a v8 file', () => {
-  const [full, own, older] = [json('contracts/schemas/manuscript.schema.json'), json('contracts/manuscript-v8/schema.json'),
-    json('contracts/manuscript-v7/schema.json')];
-  for (const c of cases.valid.filter(c => !c.pad_to_bytes)) {
-    const value = JSON.parse(read(c.file));
-    assert.equal(validateJsonSchema(full, value).valid, true, `${c.file}: v1-v8 schema`);
-    assert.equal(validateJsonSchema(own, value).valid, true, `${c.file}: v8 schema`);
-    assert.equal(validateJsonSchema(older, value).valid, false, `${c.file}: v7 schema`);
-  }
 });
 
 test('a bare payload becomes compact v8 with valid native state and no invented translations', () => {

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from scripts.deployment_manifest import ManifestError, backup_sqlite
-from test_deploy_scripts import _make_deploy_harness
+from _deploy_harness import make_checkout, make_runtime_checkout, run_locked_script, run_script
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 64
@@ -27,7 +27,7 @@ ID = re.compile(r"(\d{8}T\d{6}Z-\d+)\.(?:[0-9a-f]{64}\.db|json|deploy_commit)$")
 
 @pytest.fixture()
 def backups(tmp_path):
-    root, env, *_ = _make_deploy_harness(tmp_path)
+    root, env, *_ = make_checkout(tmp_path)
     (root / "data" / "deployment-backups").mkdir()
     return root, env, root / "data" / "deployment-backups"
 
@@ -129,27 +129,11 @@ def test_a_missing_or_empty_directory_is_a_no_op(tmp_path, kind):
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
 
 
-def _run_with_fd9_lock(root: Path, env: dict[str, str], command: list[str]) -> subprocess.CompletedProcess[str]:
-    lock_path = root / ".deployments" / ".deployment.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    runner = (
-        "import fcntl, os, subprocess, sys; "
-        "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); "
-        "os.dup2(fd, 9) if fd != 9 else None; "
-        "os.close(fd) if fd != 9 else None; "
-        "fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB); "
-        "proc = subprocess.run(sys.argv[2:], pass_fds=(9,), capture_output=True, text=True, check=False); "
-        "sys.stdout.write(proc.stdout); sys.stderr.write(proc.stderr); "
-        "raise SystemExit(proc.returncode)"
-    )
-    return subprocess.run(
-        [sys.executable, "-B", "-c", runner, str(lock_path), *command],
-        cwd=root,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
+def _backup_devices(root: Path, env: dict[str, str], deployment_id: str):
+    return run_locked_script(
+        root, root, env, root / "scripts/deployment_manifest.py", "backup-sqlite",
+        "--source", "state-api/devices.db", "--backup-dir", "state-api/backups",
+        "--deployment-id", deployment_id,
     )
 
 
@@ -168,7 +152,7 @@ def _create_wal_devices_db(db_path: Path) -> sqlite3.Connection:
 
 
 def test_backup_sqlite_hot_backup_wal_uncheckpointed_and_permissions(tmp_path):
-    root, env, *_ = _make_deploy_harness(tmp_path)
+    root, env, *_ = make_checkout(tmp_path)
     devices_db = root / "state-api" / "devices.db"
     backup_dir = root / "state-api" / "backups"
     deployment_id = "20261207T120000Z-42"
@@ -178,22 +162,7 @@ def test_backup_sqlite_hot_backup_wal_uncheckpointed_and_permissions(tmp_path):
         wal_path = devices_db.with_name("devices.db-wal")
         assert wal_path.is_file() and wal_path.stat().st_size > 0
 
-        result = _run_with_fd9_lock(
-            root,
-            env,
-            [
-                sys.executable,
-                "-B",
-                "scripts/deployment_manifest.py",
-                "backup-sqlite",
-                "--source",
-                "state-api/devices.db",
-                "--backup-dir",
-                "state-api/backups",
-                "--deployment-id",
-                deployment_id,
-            ],
-        )
+        result = _backup_devices(root, env, deployment_id)
     finally:
         writer.close()
 
@@ -214,30 +183,15 @@ def test_backup_sqlite_hot_backup_wal_uncheckpointed_and_permissions(tmp_path):
 
 
 def test_backup_sqlite_returns_zero_and_none_when_source_missing(tmp_path):
-    root, env, *_ = _make_deploy_harness(tmp_path)
-    result = _run_with_fd9_lock(
-        root,
-        env,
-        [
-            sys.executable,
-            "-B",
-            "scripts/deployment_manifest.py",
-            "backup-sqlite",
-            "--source",
-            "state-api/devices.db",
-            "--backup-dir",
-            "state-api/backups",
-            "--deployment-id",
-            "20261207T120000Z-43",
-        ],
-    )
+    root, env, *_ = make_checkout(tmp_path)
+    result = _backup_devices(root, env, "20261207T120000Z-43")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "none"
     assert not (root / "state-api" / "backups").exists()
 
 
 def test_backup_sqlite_rejects_symlink_backup_dir(tmp_path):
-    root, env, *_ = _make_deploy_harness(tmp_path)
+    root, env, *_ = make_checkout(tmp_path)
     devices_db = root / "state-api" / "devices.db"
     writer = _create_wal_devices_db(devices_db)
     writer.close()
@@ -247,22 +201,7 @@ def test_backup_sqlite_rejects_symlink_backup_dir(tmp_path):
     symlink_dir = root / "state-api" / "backups"
     symlink_dir.symlink_to(outside, target_is_directory=True)
 
-    result = _run_with_fd9_lock(
-        root,
-        env,
-        [
-            sys.executable,
-            "-B",
-            "scripts/deployment_manifest.py",
-            "backup-sqlite",
-            "--source",
-            "state-api/devices.db",
-            "--backup-dir",
-            "state-api/backups",
-            "--deployment-id",
-            "20261207T120000Z-44",
-        ],
-    )
+    result = _backup_devices(root, env, "20261207T120000Z-44")
     assert result.returncode != 0
     assert list(outside.iterdir()) == []
 
@@ -303,8 +242,10 @@ def test_devices_backup_retention_prunes_old_snapshots_and_keeps_protected(tmp_p
     assert remaining == expected
 
 
-def test_full_deploy_hot_backups_devices_db_isolated_and_rollback_does_not_overwrite(tmp_path):
-    root, env, *_ = _make_deploy_harness(tmp_path / "success")
+@pytest.mark.parametrize("mode", ["full", "runtime"])
+def test_hot_backup_includes_uncheckpointed_devices_and_prunes_to_five(tmp_path, mode):
+    checkout = make_runtime_checkout if mode == "runtime" else make_checkout
+    root, env, *_ = checkout(tmp_path)
     devices_db = root / "state-api" / "devices.db"
     device_backups = root / "state-api" / "backups"
     device_backups.mkdir(parents=True)
@@ -312,11 +253,13 @@ def test_full_deploy_hot_backups_devices_db_isolated_and_rollback_does_not_overw
     for snap_id in old_ids:
         (device_backups / f"devices.{snap_id}.{SHA}.db").write_text(snap_id, encoding="ascii")
 
-    writer = _create_wal_devices_db(devices_db)
-    try:
-        result = deploy(root, env)
-    finally:
-        writer.close()
+    with closing(_create_wal_devices_db(devices_db)):
+        if mode == "runtime":
+            result = run_script(root, env, "--runtime-only")
+            assert result.returncode == 0, result.stdout + result.stderr
+        else:
+            result = deploy(root, env)
+            assert "backup retention: removed" in result.stdout
 
     assert not list((root / "data" / "deployment-backups").glob("devices.*.db"))
     kept_files = sorted(device_backups.iterdir())
@@ -335,10 +278,10 @@ def test_full_deploy_hot_backups_devices_db_isolated_and_rollback_does_not_overw
             ("dev-1", "active"),
             ("dev-2", "revoked"),
         ]
-    assert "backup retention: removed" in result.stdout
 
-    # Rollback after DB promotion failure must never overwrite state-api/devices.db.
-    rb_root, rb_env, *_ = _make_deploy_harness(tmp_path / "rollback")
+
+def test_full_deploy_rollback_does_not_overwrite_devices_db(tmp_path):
+    rb_root, rb_env, *_ = make_checkout(tmp_path / "rollback")
     rb_devices_db = rb_root / "state-api" / "devices.db"
     rb_writer = _create_wal_devices_db(rb_devices_db)
     rb_writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-live", "revoked-in-window"))
@@ -346,15 +289,7 @@ def test_full_deploy_hot_backups_devices_db_isolated_and_rollback_does_not_overw
     rb_writer.close()
     before_stat = rb_devices_db.stat()
     rb_env["WUWATERM_FAIL_STEP"] = "smoke"
-    failed = subprocess.run(
-        ["sh", str(rb_root / "deploy" / "vps-update.sh")],
-        cwd=rb_root,
-        env=rb_env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
+    failed = run_script(rb_root, rb_env, drop=())
     assert failed.returncode == 97
     after_stat = rb_devices_db.stat()
     assert (after_stat.st_ino, after_stat.st_mtime_ns) == (before_stat.st_ino, before_stat.st_mtime_ns)
@@ -372,7 +307,7 @@ def test_backup_sqlite_falls_back_to_container_when_host_lacks_read_permission(
 ):
     if os.geteuid() == 0:
         pytest.skip("root bypasses POSIX 0000 read checks")
-    root, env, *_ = _make_deploy_harness(tmp_path)
+    root, env, *_ = make_checkout(tmp_path)
     devices_db = root / "state-api" / "devices.db"
     writer = _create_wal_devices_db(devices_db)
     writer.close()

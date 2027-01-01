@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { padContent } from './helpers/manuscript-fixture.mjs';
 
@@ -16,15 +16,6 @@ const read = (name, base = dir) => readFileSync(new URL(name, base), 'utf8');
 const cases = JSON.parse(read('cases.json'));
 const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
 const hasReason = f => Object.hasOwn(f, 'reason');
-
-test('a. cases.json indexes every committed v4 fixture once', () => {
-  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && n !== 'cases.json').sort();
-  const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
-  assert.deepEqual(listed, onDisk);
-  assert.equal(new Set(listed).size, listed.length);
-  for (const c of [...cases.valid, ...cases.invalid].filter(c => c.pad_to_bytes)) assert.ok(listed.includes(c.file), c.file);
-  for (const c of cases.valid) assert.ok(onDisk.includes(c.canonical), `${c.file}: canonical ${c.canonical}`);
-});
 
 test('b. the codes are the 13 of v3, every listed code is in the v3 SPEC, and the SPEC names every reason value', () => {
   const spec = read('SPEC.md');

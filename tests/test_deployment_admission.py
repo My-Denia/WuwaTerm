@@ -117,6 +117,7 @@ def checkout(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
         "scripts/deployment_admission.py",
         "scripts/full_update.py",
         "scripts/runtime_update.py",
+        "scripts/verify_db.py",
     ):
         shutil.copy2(ROOT / name, root / name)
     (root / ".env").write_text("fixture=only\n", encoding="ascii")

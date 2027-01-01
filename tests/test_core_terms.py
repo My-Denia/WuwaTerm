@@ -20,16 +20,15 @@ from pathlib import Path
 
 import pytest
 
-from wuwaterm.builder import ARIKATSU_BIN_SPECS, iter_records
+from wuwaterm.builder import ARIKATSU_BIN_SPECS
 from wuwaterm.constants import (
     CATEGORY_ORDER,
     CORE_TERM_KEYS,
     OFFICIAL_ANNOUNCEMENT_SOURCE_FILE,
     OFFICIAL_ANNOUNCEMENT_TERMS,
-    SOURCE_PROFILES,
 )
-from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import connect, create_database
+from tests.conftest import build_terms_database
+from wuwaterm.db import connect
 from wuwaterm.lookup import TermService
 from wuwaterm.normalize import normalize_text
 from wuwaterm.sentence import SentenceTranslator
@@ -129,22 +128,7 @@ def _write_arikatsu_tree(root: Path, texts: dict[str, tuple[str, str]]) -> Path:
 
 def _build(tmp_path: Path, texts: dict[str, tuple[str, str]]) -> Path:
     data_dir = _write_arikatsu_tree(tmp_path / "wutheringdata", texts)
-    profile = SOURCE_PROFILES["arikatsu"]
-    db_path = tmp_path / "terms.db"
-    create_database(
-        db_path,
-        iter_records(data_dir, profile.name),
-        source_profile=profile,
-        source_provenance=SourceProvenance(
-            profile=profile.name,
-            repo_url=profile.repo_url,
-            commit=profile.pinned_commit,
-            game_version="fixture-unavailable",
-            resource_version="fixture-unavailable",
-            changelist="fixture-unavailable",
-        ),
-    )
-    return db_path
+    return build_terms_database(tmp_path / "terms.db", data_dir, "arikatsu")
 
 
 @pytest.fixture()

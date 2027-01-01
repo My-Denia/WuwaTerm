@@ -1,3 +1,4 @@
+import { checkProvenanceMerge } from './fixtures/tm-entries.mjs';
 // Unit tests for Part 4: Self-hosted SQLite TM persistence (`tm.sqlite3`) and `/api/tm` route boundary.
 import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,15 +9,9 @@ import test from 'node:test';
 import { createNodeEnvironment, NODE_ENVIRONMENT } from '../lib/runtime/node.js';
 import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION } from '../lib/runtime/tm-store.js';
 import {
-  buildTmLookupIndex,
-  tmKeys,
-  matchTmLookupIndex,
   MAX_TM_BYTES,
   serializeTranslationMemory,
   TM_FORMAT,
-  TM_FRESHNESS_UNKNOWN,
-  TM_FRESHNESS_VERIFIED,
-  TM_MATCH_CONTEXT_EXACT,
   TM_SCHEMA_VERSION,
 } from '../lib/translation-memory.ts';
 import { GET as getTm, POST as postTm } from '../app/api/tm/route.ts';
@@ -98,6 +93,36 @@ test('openTmStore refuses foreign bytes and loose file permissions without alter
   assert.throws(() => openTmStore(loosePath), /Invalid self-host/);
 });
 
+function sendTm(payload, origin = 'http://127.0.0.1') {
+  return postTm(new Request(origin + '/api/tm', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  }));
+}
+
+function confirmTm(sourceText, targetText, termsDbRevision, gameVersion) {
+  return sendTm({
+    action: 'confirm',
+    candidate: {
+      sourceText, targetText, termsDbRevision, gameVersion,
+      direction: 'en', prevSource: null, nextSource: null, origin: 'human_confirmed',
+    },
+  });
+}
+
+function tmFile(entries, exported_at = '2026-11-27T00:00:00Z') {
+  return { format: 'wuwaterm-tm-v1', schema_version: 1, exported_at, entries };
+}
+
+function imported(source_text, target_text, terms_db_revision = null, game_version = null) {
+  return {
+    direction: 'en', source_text, target_text, origin: 'imported_confirmed',
+    prev_source_hash: null, next_source_hash: null, terms_db_revision, game_version,
+    note: '', use_count: 1, created_at: '2026-11-27T00:00:00Z', updated_at: '2026-11-27T00:00:00Z',
+  };
+}
+
 test('/api/tm route returns 404 memory_only in public mode and persists confirmed entries across reload in selfhost mode', async () => {
   const prevMode = process.env.WUWATERM_RUNTIME_MODE;
   const prevEnv = globalThis[NODE_ENVIRONMENT];
@@ -108,11 +133,7 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     const pubGet = await getTm();
     assert.equal(pubGet.status, 404);
     assert.deepEqual(await pubGet.json(), { status: 'unavailable', mode: 'memory_only' });
-    const pubPost = await postTm(new Request('https://site.test/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'clear' }),
-    }));
+    const pubPost = await sendTm({ action: 'clear' }, 'https://site.test');
     assert.equal(pubPost.status, 404);
 
     // Selfhost mode: full CRUD + validation + persistence across restart.
@@ -126,23 +147,19 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
 
     // Confirm valid entry
     const rev = 'd'.repeat(64);
-    const confirmRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: '今汐释放共鸣解放。',
-          targetText: 'Jinhsi casts Resonance Liberation.',
-          direction: 'en',
-          prevSource: '战斗开始。',
-          nextSource: '战斗结束。',
-          origin: 'human_confirmed',
-          termsDbRevision: rev,
-          gameVersion: '3.7.0',
-        },
-      }),
-    }));
+    const confirmRes = await sendTm({
+      action: 'confirm',
+      candidate: {
+        sourceText: '今汐释放共鸣解放。',
+        targetText: 'Jinhsi casts Resonance Liberation.',
+        direction: 'en',
+        prevSource: '战斗开始。',
+        nextSource: '战斗结束。',
+        origin: 'human_confirmed',
+        termsDbRevision: rev,
+        gameVersion: '3.7.0',
+      },
+    });
     assert.equal(confirmRes.status, 200);
     const confirmed = await confirmRes.json();
     assert.equal(confirmed.status, 'added');
@@ -152,14 +169,10 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(confirmed.entry.game_version, '3.7.0');
 
     const repeat = async evidence => {
-      const response = await postTm(new Request('https://site.test/api/tm', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'confirm', candidate: {
-          sourceText: confirmed.entry.source_text, targetText: confirmed.entry.target_text,
-          direction: 'en', prevSource: '战斗开始。', nextSource: '战斗结束。', ...evidence,
-        } }),
-      }));
+      const response = await sendTm({ action: 'confirm', candidate: {
+        sourceText: confirmed.entry.source_text, targetText: confirmed.entry.target_text,
+        direction: 'en', prevSource: '战斗开始。', nextSource: '战斗结束。', ...evidence,
+      } }, 'https://site.test');
       const body = await response.json();
       assert.equal(body.status, 'updated');
       return body.entry;
@@ -169,19 +182,15 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal((await repeat({ gameVersion: null })).game_version, null);
 
     // Reject unconfirmed origin
-    const badOrigin = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: '非法来源',
-          targetText: 'Invalid origin',
-          direction: 'en',
-          origin: 'machine_translated',
-        },
-      }),
-    }));
+    const badOrigin = await sendTm({
+      action: 'confirm',
+      candidate: {
+        sourceText: '非法来源',
+        targetText: 'Invalid origin',
+        direction: 'en',
+        origin: 'machine_translated',
+      },
+    });
     assert.equal(badOrigin.status, 400);
     assert.equal((await badOrigin.json()).error, 'unconfirmed_origin');
 
@@ -197,35 +206,13 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(reloaded.entries[0].target_text, 'Jinhsi casts Resonance Liberation.');
 
     // Merge imported entry without downgrading existing human_confirmed entry
-    const mergeRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'merge',
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-27T00:00:00Z',
-          entries: [
-            { ...reloaded.entries[0], origin: 'imported_confirmed', use_count: 5 },
-            {
-              direction: 'en',
-              source_text: '声骸技能冷却 10 秒。',
-              target_text: 'Echo Skill cooldown is 10s.',
-              prev_source_hash: null,
-              next_source_hash: null,
-              origin: 'imported_confirmed',
-              terms_db_revision: rev,
-              game_version: '3.7.0',
-              note: '',
-              use_count: 1,
-              created_at: '2026-11-27T00:00:00Z',
-              updated_at: '2026-11-27T00:00:00Z',
-            },
-          ],
-        },
-      }),
-    }));
+    const mergeRes = await sendTm({
+      action: 'merge',
+      file: tmFile([
+          { ...reloaded.entries[0], origin: 'imported_confirmed', use_count: 5 },
+          imported('声骸技能冷却 10 秒。', 'Echo Skill cooldown is 10s.', rev, '3.7.0'),
+        ]),
+    });
     assert.equal(mergeRes.status, 200);
     const merged = await mergeRes.json();
     assert.equal(merged.entries.length, 2);
@@ -233,14 +220,10 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(merged.entries[0].use_count, 5);
 
     // Delete one entry
-    const deleteEntry = () => postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'delete',
-        entry: merged.entries[1],
-      }),
-    }));
+    const deleteEntry = () => sendTm({
+      action: 'delete',
+      entry: merged.entries[1],
+    });
     const delRes = await deleteEntry();
     assert.equal(delRes.status, 200);
     const afterDel = await delRes.json();
@@ -252,32 +235,12 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.deepEqual(await repeated.json(), { ...afterDel, deleted: false });
 
     // Clear all entries
-    const clearRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'clear' }),
-    }));
+    const clearRes = await sendTm({ action: 'clear' });
     assert.equal(clearRes.status, 200);
     assert.deepEqual((await clearRes.json()).entries, []);
 
     // Finding #2: Leading-digit sources (e.g. "10% 暴击率", "100") must persist cleanly without NUL in source_masked!
-    const digitRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: '10% 暴击率',
-          targetText: '10% CRIT Rate',
-          direction: 'en',
-          prevSource: null,
-          nextSource: null,
-          origin: 'human_confirmed',
-          termsDbRevision: rev,
-          gameVersion: '3.7.0',
-        },
-      }),
-    }));
+    const digitRes = await confirmTm('10% 暴击率', '10% CRIT Rate', rev, '3.7.0');
     assert.equal(digitRes.status, 200);
     const digitBody = await digitRes.json();
     assert.equal(digitBody.status, 'added');
@@ -286,32 +249,10 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(typeof digitBody.storageVersion, 'string');
 
     // Also verify numeric-only source "100" imports cleanly and SQLite source_masked has no NUL byte.
-    const digitMergeRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'merge',
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-27T00:00:00Z',
-          entries: [{
-            direction: 'en',
-            source_text: '100',
-            target_text: '100',
-            prev_source_hash: null,
-            next_source_hash: null,
-            origin: 'imported_confirmed',
-            terms_db_revision: rev,
-            game_version: '3.7.0',
-            note: '',
-            use_count: 1,
-            created_at: '2026-11-27T00:00:00Z',
-            updated_at: '2026-11-27T00:00:00Z',
-          }],
-        },
-      }),
-    }));
+    const digitMergeRes = await sendTm({
+      action: 'merge',
+      file: tmFile([imported('100', '100', rev, '3.7.0')]),
+    });
     assert.equal(digitMergeRes.status, 200);
     const digitMerged = await digitMergeRes.json();
     assert.equal(digitMerged.entries.length, 2);
@@ -331,34 +272,13 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(getBeforeConflict.entries.length, 2);
     assert.equal(typeof getBeforeConflict.storageVersion, 'string');
 
-    const conflictReplace = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'replace',
-        forceReplace: false,
-        expectedVersion: '0',
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-27T00:00:00Z',
-          entries: [{
-            direction: 'en',
-            source_text: '单条覆盖',
-            target_text: 'Single overwrite',
-            prev_source_hash: null,
-            next_source_hash: null,
-            origin: 'imported_confirmed',
-            terms_db_revision: null,
-            game_version: null,
-            note: '',
-            use_count: 1,
-            created_at: '2026-11-27T00:00:00Z',
-            updated_at: '2026-11-27T00:00:00Z',
-          }],
-        },
-      }),
-    }));
+    const replacement = tmFile([imported('单条覆盖', 'Single overwrite')]);
+    const conflictReplace = await sendTm({
+      action: 'replace',
+      forceReplace: false,
+      expectedVersion: '0',
+      file: replacement,
+    });
     assert.equal(conflictReplace.status, 409);
     const conflictBody = await conflictReplace.json();
     assert.equal(conflictBody.status, 'conflict');
@@ -368,55 +288,17 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
 
     // Item #1: Even with forceReplace: true, a stale expectedVersion (Tab A vs Tab B race) or missing
     // expectedVersion on a non-empty store MUST return 409 Conflict and preserve Tab B's entry!
-    const tabBConfirm = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: '标签页B新增段落。',
-          targetText: 'Tab B added paragraph.',
-          direction: 'en',
-          prevSource: null,
-          nextSource: null,
-          origin: 'human_confirmed',
-          termsDbRevision: rev,
-          gameVersion: '3.7.0',
-        },
-      }),
-    }));
+    const tabBConfirm = await confirmTm('标签页B新增段落。', 'Tab B added paragraph.', rev, '3.7.0');
     assert.equal(tabBConfirm.status, 200);
     const afterTabB = await tabBConfirm.json();
     assert.equal(afterTabB.entries.length, 3);
 
-    const staleForceReplace = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'replace',
-        forceReplace: true,
-        expectedVersion: getBeforeConflict.storageVersion,
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-27T00:00:00Z',
-          entries: [{
-            direction: 'en',
-            source_text: '单条覆盖',
-            target_text: 'Single overwrite',
-            prev_source_hash: null,
-            next_source_hash: null,
-            origin: 'imported_confirmed',
-            terms_db_revision: null,
-            game_version: null,
-            note: '',
-            use_count: 1,
-            created_at: '2026-11-27T00:00:00Z',
-            updated_at: '2026-11-27T00:00:00Z',
-          }],
-        },
-      }),
-    }));
+    const staleForceReplace = await sendTm({
+      action: 'replace',
+      forceReplace: true,
+      expectedVersion: getBeforeConflict.storageVersion,
+      file: replacement,
+    });
     assert.equal(staleForceReplace.status, 409);
     const staleForceBody = await staleForceReplace.json();
     assert.equal(staleForceBody.code, 'tm_storage_conflict');
@@ -424,34 +306,12 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(staleForceBody.storageVersion, afterTabB.storageVersion);
 
     // Explicit forceReplace: true with matching latest storageVersion succeeds and bumps storageVersion.
-    const forcedReplace = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'replace',
-        forceReplace: true,
-        expectedVersion: staleForceBody.storageVersion,
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-27T00:00:00Z',
-          entries: [{
-            direction: 'en',
-            source_text: '单条覆盖',
-            target_text: 'Single overwrite',
-            prev_source_hash: null,
-            next_source_hash: null,
-            origin: 'imported_confirmed',
-            terms_db_revision: null,
-            game_version: null,
-            note: '',
-            use_count: 1,
-            created_at: '2026-11-27T00:00:00Z',
-            updated_at: '2026-11-27T00:00:00Z',
-          }],
-        },
-      }),
-    }));
+    const forcedReplace = await sendTm({
+      action: 'replace',
+      forceReplace: true,
+      expectedVersion: staleForceBody.storageVersion,
+      file: replacement,
+    });
     assert.equal(forcedReplace.status, 200);
     const forcedBody = await forcedReplace.json();
     assert.equal(forcedBody.entries.length, 1);
@@ -461,38 +321,12 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     // Item #3: After clearing the store (entries === [], storageVersion > 0), omitting expectedVersion
     // on replace (even with forceReplace: true) MUST return 409 Conflict without writing; passing
     // the exact cleared storageVersion succeeds with 200!
-    const clearAgain = await (await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'clear' }),
-    }))).json();
+    const clearAgain = await (await sendTm({ action: 'clear' })).json();
     assert.deepEqual(clearAgain.entries, []);
     assert.ok(Number(clearAgain.storageVersion) > 0);
 
-    const replacePayload = {
-      format: 'wuwaterm-tm-v1',
-      schema_version: 1,
-      exported_at: '2026-11-27T00:00:00Z',
-      entries: [{
-        direction: 'en',
-        source_text: '清空后导入',
-        target_text: 'Import after clear',
-        prev_source_hash: null,
-        next_source_hash: null,
-        origin: 'imported_confirmed',
-        terms_db_revision: null,
-        game_version: null,
-        note: '',
-        use_count: 1,
-        created_at: '2026-11-27T00:00:00Z',
-        updated_at: '2026-11-27T00:00:00Z',
-      }],
-    };
-    const missingVersionAfterClear = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'replace', forceReplace: true, file: replacePayload }),
-    }));
+    const replacePayload = tmFile([imported('清空后导入', 'Import after clear')]);
+    const missingVersionAfterClear = await sendTm({ action: 'replace', forceReplace: true, file: replacePayload });
     assert.equal(missingVersionAfterClear.status, 409);
     const missingBody = await missingVersionAfterClear.json();
     assert.equal(missingBody.code, 'tm_storage_conflict');
@@ -500,16 +334,12 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(missingBody.storageVersion, clearAgain.storageVersion);
     assert.deepEqual((await (await getTm()).json()).entries, [], '409 replace after clear must not write');
 
-    const matchingVersionAfterClear = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'replace',
-        forceReplace: true,
-        expectedVersion: clearAgain.storageVersion,
-        file: replacePayload,
-      }),
-    }));
+    const matchingVersionAfterClear = await sendTm({
+      action: 'replace',
+      forceReplace: true,
+      expectedVersion: clearAgain.storageVersion,
+      file: replacePayload,
+    });
     assert.equal(matchingVersionAfterClear.status, 200);
     const matchedBody = await matchingVersionAfterClear.json();
     assert.equal(matchedBody.entries.length, 1);
@@ -567,30 +397,20 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     assert.equal(seeded.entries.length, COUNT);
     const initialVersion = seeded.storageVersion;
 
-    const inspectBefore = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
-    const rowsBefore = inspectBefore.prepare('SELECT id, source_text, use_count, updated_at FROM tm_entries ORDER BY id ASC').all();
-    inspectBefore.close();
+    function readRows() {
+      const db = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
+      try {
+        return db.prepare('SELECT id, source_text, use_count, updated_at FROM tm_entries ORDER BY id').all();
+      } finally {
+        db.close();
+      }
+    }
+    const rowsBefore = readRows();
     assert.equal(rowsBefore.length, COUNT);
     const idBySourceBefore = new Map(rowsBefore.map(r => [r.source_text, r.id]));
 
     // 2. Check incremental single confirm (ADD new entry #3001) via /api/tm and direct store.
-    const addRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: '增量新增段落：今汐共鸣解放。',
-          targetText: 'Incremental added: Jinhsi Resonance Liberation.',
-          direction: 'en',
-          prevSource: null,
-          nextSource: null,
-          origin: 'human_confirmed',
-          termsDbRevision: revV1,
-          gameVersion: '3.7.0',
-        },
-      }),
-    }));
+    const addRes = await confirmTm('增量新增段落：今汐共鸣解放。', 'Incremental added: Jinhsi Resonance Liberation.', revV1, '3.7.0');
     assert.equal(addRes.status, 200);
     const addBody = await addRes.json();
     assert.equal(addBody.status, 'added');
@@ -612,9 +432,7 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     assert.equal(Object.hasOwn(directAdd, 'entries'), false);
 
     // Verify ALL original 3,000 rows kept their EXACT SQLite primary key `id`s (no delete-all + re-insert!).
-    const inspectAfterAdd = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
-    const rowsAfterAdd = inspectAfterAdd.prepare('SELECT id, source_text FROM tm_entries ORDER BY id ASC').all();
-    inspectAfterAdd.close();
+    const rowsAfterAdd = readRows();
     assert.equal(rowsAfterAdd.length, COUNT + 2);
     for (let i = 0; i < COUNT; i += 1) {
       assert.equal(rowsAfterAdd[i].id, rowsBefore[i].id, `row ${i} id must remain unchanged after incremental insert`);
@@ -623,24 +441,20 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
 
     // 3. Single confirm (UPDATE existing middle row #1500) via /api/tm.
     const midTarget = bulk[1500];
-    const updateRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: midTarget.source_text,
-          targetText: midTarget.target_text,
-          direction: 'en',
-          prevSource: null,
-          nextSource: null,
-          origin: 'human_confirmed',
-          termsDbRevision: revV2,
-          gameVersion: '3.8.0',
-          note: 'updated mid row',
-        },
-      }),
-    }));
+    const updateRes = await sendTm({
+      action: 'confirm',
+      candidate: {
+        sourceText: midTarget.source_text,
+        targetText: midTarget.target_text,
+        direction: 'en',
+        prevSource: null,
+        nextSource: null,
+        origin: 'human_confirmed',
+        termsDbRevision: revV2,
+        gameVersion: '3.8.0',
+        note: 'updated mid row',
+      },
+    });
     assert.equal(updateRes.status, 200);
     const updateBody = await updateRes.json();
     assert.equal(updateBody.status, 'updated');
@@ -650,9 +464,7 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     assert.equal(updateBody.entry.note, 'updated mid row');
     assert.equal(updateBody.entries.length, COUNT + 2);
 
-    const inspectAfterUpdate = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
-    const rowsAfterUpdate = inspectAfterUpdate.prepare('SELECT id, source_text, use_count, updated_at FROM tm_entries ORDER BY id ASC').all();
-    inspectAfterUpdate.close();
+    const rowsAfterUpdate = readRows();
     for (let i = 0; i < COUNT; i += 1) {
       assert.equal(rowsAfterUpdate[i].id, rowsBefore[i].id);
       if (i === 1500) {
@@ -665,22 +477,16 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     }
 
     // 4. Incremental delete removes ONLY target row and leaves remaining rows' IDs intact.
-    const delRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'delete',
-        entry: updateBody.entries[COUNT + 1],
-      }),
-    }));
+    const delRes = await sendTm({
+      action: 'delete',
+      entry: updateBody.entries[COUNT + 1],
+    });
     assert.equal(delRes.status, 200);
     const delBody = await delRes.json();
     assert.equal(delBody.deleted, true);
     assert.equal(delBody.entries.length, COUNT + 1);
 
-    const inspectAfterDel = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
-    const rowsAfterDel = inspectAfterDel.prepare('SELECT id, source_text FROM tm_entries ORDER BY id ASC').all();
-    inspectAfterDel.close();
+    const rowsAfterDel = readRows();
     assert.equal(rowsAfterDel[0].id, idBySourceBefore.get(rowsAfterDel[0].source_text));
     assert.equal(rowsAfterDel[2999].id, idBySourceBefore.get(rowsAfterDel[2999].source_text));
 
@@ -704,70 +510,34 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
       created_at: '2026-11-28T00:00:00Z',
       updated_at: '2026-11-28T00:00:00Z',
     };
-    const mergeRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'merge',
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-28T00:00:00Z',
-          entries: [mergeExisting, mergeNew],
-        },
-      }),
-    }));
+    const mergeRes = await sendTm({
+      action: 'merge',
+      file: tmFile([mergeExisting, mergeNew], '2026-11-28T00:00:00Z'),
+    });
     assert.equal(mergeRes.status, 200);
     const mergeBody = await mergeRes.json();
     assert.equal(mergeBody.entries.length, COUNT + 2);
     assert.equal(mergeBody.entries[0].origin, 'human_confirmed');
     assert.equal(mergeBody.entries[0].use_count, 7);
 
-    const inspectAfterMerge = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
-    const rowsAfterMerge = inspectAfterMerge.prepare('SELECT id, source_text FROM tm_entries ORDER BY id ASC').all();
-    inspectAfterMerge.close();
+    const rowsAfterMerge = readRows();
     assert.equal(rowsAfterMerge[1].id, rowsBefore[1].id, 'untouched row 1 id must remain unchanged after incremental merge');
 
     // 6. Concurrency conflict check at 3,000+ entries: Tab A snapshot vs Tab B confirm -> Tab A replace gets 409 Conflict!
     const tabASnap = await (await getTm()).json();
     assert.equal(tabASnap.entries.length, COUNT + 2);
 
-    const tabBConfirm = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: '并发标签页B确认句段。',
-          targetText: 'Concurrent Tab B confirmed segment.',
-          direction: 'en',
-          prevSource: null,
-          nextSource: null,
-          origin: 'human_confirmed',
-          termsDbRevision: revV2,
-          gameVersion: '3.8.0',
-        },
-      }),
-    }));
+    const tabBConfirm = await confirmTm('并发标签页B确认句段。', 'Concurrent Tab B confirmed segment.', revV2, '3.8.0');
     assert.equal(tabBConfirm.status, 200);
     const afterTabB = await tabBConfirm.json();
     assert.equal(afterTabB.entries.length, COUNT + 3);
 
-    const conflictReplace = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'replace',
-        forceReplace: true,
-        expectedVersion: tabASnap.storageVersion,
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-28T00:00:00Z',
-          entries: [mergeNew],
-        },
-      }),
-    }));
+    const conflictReplace = await sendTm({
+      action: 'replace',
+      forceReplace: true,
+      expectedVersion: tabASnap.storageVersion,
+      file: tmFile([mergeNew], '2026-11-28T00:00:00Z'),
+    });
     assert.equal(conflictReplace.status, 409);
     const conflictBody = await conflictReplace.json();
     assert.equal(conflictBody.code, 'tm_storage_conflict');
@@ -775,21 +545,12 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     assert.equal(conflictBody.storageVersion, afterTabB.storageVersion);
 
     // 7. Full replace with matching expectedVersion.
-    const fullReplaceRes = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'replace',
-        forceReplace: true,
-        expectedVersion: afterTabB.storageVersion,
-        file: {
-          format: 'wuwaterm-tm-v1',
-          schema_version: 1,
-          exported_at: '2026-11-28T00:00:00Z',
-          entries: bulk,
-        },
-      }),
-    }));
+    const fullReplaceRes = await sendTm({
+      action: 'replace',
+      forceReplace: true,
+      expectedVersion: afterTabB.storageVersion,
+      file: tmFile(bulk, '2026-11-28T00:00:00Z'),
+    });
     assert.equal(fullReplaceRes.status, 200);
     const fullReplaceBody = await fullReplaceRes.json();
     assert.equal(fullReplaceBody.entries.length, COUNT);
@@ -965,24 +726,20 @@ test('confirmEntry rejects re-confirming a use_count=9 entry (+1 byte to 10) whe
     const vBefore = runtime.TM_DB.replaceEntries(entries).storageVersion;
 
     // Re-confirming entry[0] with identical revision, gameVersion, and note bumps use_count 9 -> 10 (+1 byte) -> MUST reject 413 list_too_large!
-    const res = await postTm(new Request('http://127.0.0.1/api/tm', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'confirm',
-        candidate: {
-          sourceText: entries[0].source_text,
-          targetText: entries[0].target_text,
-          direction: 'en',
-          prevSource: null,
-          nextSource: null,
-          origin: 'human_confirmed',
-          termsDbRevision: rev,
-          gameVersion: '3.7.0',
-          note: '',
-        },
-      }),
-    }));
+    const res = await sendTm({
+      action: 'confirm',
+      candidate: {
+        sourceText: entries[0].source_text,
+        targetText: entries[0].target_text,
+        direction: 'en',
+        prevSource: null,
+        nextSource: null,
+        origin: 'human_confirmed',
+        termsDbRevision: rev,
+        gameVersion: '3.7.0',
+        note: '',
+      },
+    });
     assert.equal(res.status, 413);
     const body = await res.json();
     assert.equal(body.status, 'invalid');
@@ -1016,8 +773,6 @@ test('SQLite mergeEntries keeps a single provenance witness, completes only with
   const stamp = '2026-11-27T00:00:00Z';
   const prev = '前一句。';
   const next = '后一句。';
-  const prevHash = tmKeys(prev).context_hash;
-  const nextHash = tmKeys(next).context_hash;
   try {
     // Local record: (null, 3.0) imported_confirmed.
     const added = store.confirmEntry({
@@ -1032,69 +787,7 @@ test('SQLite mergeEntries keeps a single provenance witness, completes only with
     }, { now: new Date(stamp) });
     assert.equal(added.status, 'added');
 
-    // Imported record: (r14, null) human_confirmed with note.
-    const incoming = [{
-      direction: 'en',
-      source_text: '主C',
-      target_text: 'main DPS',
-      prev_source_hash: prevHash,
-      next_source_hash: nextHash,
-      origin: 'human_confirmed',
-      terms_db_revision: 'r14',
-      game_version: null,
-      note: '人工',
-      use_count: 1,
-      created_at: stamp,
-      updated_at: stamp,
-    }];
-    const once = store.mergeEntries(incoming);
-    const twice = store.mergeEntries(incoming);
-    assert.deepEqual(twice.entries, once.entries);
-    assert.equal(once.entries.length, 1);
-    assert.equal(once.entries[0].origin, 'human_confirmed');
-    assert.equal(once.entries[0].use_count, 1);
-    assert.equal(once.entries[0].terms_db_revision, 'r14');
-    assert.equal(once.entries[0].game_version, null);
-    assert.equal(once.entries[0].note, '人工');
-
-    // Must NOT be classified as verified_fresh under live basis (r14, 3.0).
-    const [hit] = matchTmLookupIndex(buildTmLookupIndex(once.entries), '主C', 'en', {
-      prevSource: prev,
-      nextSource: next,
-      currentTermsDbRevision: 'r14',
-      currentGameVersion: '3.0',
-    });
-    assert.equal(hit.matchKind, TM_MATCH_CONTEXT_EXACT);
-    assert.equal(hit.freshness, TM_FRESHNESS_UNKNOWN);
-    assert.equal(hit.needsRecheck, true);
-
-    // Cross-revision (r15, 3.1) must not splice game_version onto local (r14, null).
-    const cross = store.mergeEntries([{
-      ...incoming[0],
-      origin: 'imported_confirmed',
-      terms_db_revision: 'r15',
-      game_version: '3.1',
-    }]);
-    assert.equal(cross.entries[0].terms_db_revision, 'r14');
-    assert.equal(cross.entries[0].game_version, null);
-
-    // Same revision (r14, 3.0) completes missing game_version legitimately.
-    const completed = store.mergeEntries([{
-      ...incoming[0],
-      origin: 'imported_confirmed',
-      terms_db_revision: 'r14',
-      game_version: '3.0',
-    }]);
-    assert.equal(completed.entries[0].terms_db_revision, 'r14');
-    assert.equal(completed.entries[0].game_version, '3.0');
-    const [verifiedHit] = matchTmLookupIndex(buildTmLookupIndex(completed.entries), '主C', 'en', {
-      prevSource: prev,
-      nextSource: next,
-      currentTermsDbRevision: 'r14',
-      currentGameVersion: '3.0',
-    });
-    assert.equal(verifiedHit.freshness, TM_FRESHNESS_VERIFIED);
-    assert.equal(verifiedHit.needsRecheck, false);
+    checkProvenanceMerge(incoming => store.mergeEntries(incoming).entries);
   } finally {
     store.close();
   }

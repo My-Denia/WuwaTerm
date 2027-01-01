@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { BASE, installRoutes, openManuscript } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab } from '../helpers/editor.mjs';
+import { canonicalDigest } from '../../lib/manuscript.js';
+import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../lib/local-draft.ts';
 import { msg } from '../../lib/messages.ts';
 import { TM_FORMAT, TM_SCHEMA_VERSION, serializeTranslationMemory } from '../../lib/translation-memory.ts';
 
@@ -507,6 +509,8 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
   const status = page.getByTestId('local-draft-status');
   await expect(status).toContainText('已暂存到当前浏览器');
   const { drafts } = await readStorage(page);
+  const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await guarded()).toBe(false);
 
   // The serializer unit test exercises the real byte limit. Here control
   // the order of its replies without mounting 44 MiB in the browser.
@@ -514,23 +518,24 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (request, ...args) {
       if (!request?.includeCanonical) return post.call(this, request, ...args);
-      window.finishSave = () => {
+      window.finishSave = (digest = 'a'.repeat(64)) => {
         delete window.finishSave;
         this.dispatchEvent(new MessageEvent('message', {
-          data: { id: request.id, canonical: null, digest: 'a'.repeat(64), capExceeded: true },
+          data: { id: request.id, canonical: null, digest, capExceeded: true },
         }));
       };
     };
   });
-  const pending = async () => {
-    await fillEditor(page, '#review-target', 'Oversize '.repeat(500));
+  const flush = () => page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+  });
+  const pending = async (word = 'Oversize ') => {
+    await fillEditor(page, '#review-target', word.repeat(500));
     await page.waitForFunction(() => typeof window.finishSave === 'function');
     // Join the guard's pending computation with a forced persistence flush.
-    await page.evaluate(() => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
-      document.dispatchEvent(new Event('visibilitychange'));
-      delete document.visibilityState;
-    });
+    await flush();
   };
   await pending();
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
@@ -541,11 +546,20 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
     await new Promise(resolve => requestAnimationFrame(resolve));
   });
   await expect(status).toContainText('已暂存到当前浏览器');
+  // Hold the saved marker constant so a digest mismatch cannot mask a missing cap guard.
+  await pending('Boundary ');
+  await page.evaluate(digest => window.finishSave(digest), canonicalDigest(drafts[0].text));
+  await expect(page.locator('.manuscript-save-state')).toContainText('已暂存在这个浏览器里');
+  expect(await guarded()).toBe(true);
+
   await pending();
   await page.evaluate(() => window.finishSave());
   await expect(page.getByTestId('local-draft-error')).toContainText('44 MiB');
   expect((await readStorage(page)).drafts).toEqual(drafts);
-  expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
+  expect(await guarded()).toBe(true);
+  // The cap is terminal for this revision. Even a flush must not ask for its bytes again.
+  await flush();
+  expect(await page.evaluate(() => typeof window.finishSave)).toBe('undefined');
 });
 
 test('a stale recovery choice forks immediately while another tab owns the original', async ({ page, context }) => {
@@ -625,6 +639,9 @@ test('a late serialization after effect cleanup cannot evict the newer saved res
   await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
   const saved = await readStorage(page);
   expect(saved.drafts[0].text).toContain('新稿');
+  // Allow the idle effect to settle before delivering the stale reply.
+  await page.waitForTimeout(LOCAL_DRAFT_DEBOUNCE_MS + 50);
+  expect(await page.evaluate(() => window.serializations)).toBe(2);
   const counts = await page.evaluate(async () => {
     const before = window.serializations;
     window.finishOld();

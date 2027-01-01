@@ -79,11 +79,12 @@ class DataIdentity:
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def is_sha256(value: object) -> bool:
+    return type(value) is str and SHA256_RE.fullmatch(value) is not None
 
 
 def _fsync_directory(path: Path) -> None:
@@ -210,7 +211,7 @@ def confine_relpath(
 
 
 def compute_tool_hash(
-    code_root: Path, tool_relpath: str, error_factory: Callable[[str], Exception]
+    code_root: Path, tool_relpath: str, error_factory: Callable[[str], Exception], *dependencies: str
 ) -> str:
     digest = hashlib.sha256()
     for relative in (
@@ -218,6 +219,7 @@ def compute_tool_hash(
         "deploy/docker-compose.yml",
         "scripts/deployment_manifest.py",
         tool_relpath,
+        *dependencies,
         "scripts/deployment_admission.py",
     ):
         path = code_root / relative
@@ -318,77 +320,104 @@ def _terminate_process(process: subprocess.Popen[str]) -> tuple[str, str]:
     return process.communicate()
 
 
-def execute_with_fd9(
-    command: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str] | None = None,
-    timeout: float = 300.0,
-    is_interrupted: Callable[[], bool],
-    error_factory: Callable[[str], Exception],
-) -> tuple[int, str, str]:
-    process = subprocess.Popen(command, **_subprocess_options(cwd, env))
-    deadline = time.monotonic() + timeout
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(command, timeout)
-            try:
-                stdout, stderr = process.communicate(timeout=min(1.0, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                if is_interrupted():
-                    _terminate_process(process)
-                    raise error_factory("interrupted") from None
-    except subprocess.TimeoutExpired:
-        _terminate_process(process)
-        raise error_factory("command_timeout") from None
-    return process.returncode, stdout, stderr
+API_SERVICE = "wuwaterm-api"
 
 
-def run_with_fd9(
-    command: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str] | None = None,
-    timeout: float = 300.0,
-    is_interrupted: Callable[[], bool],
-    error_factory: Callable[[str], Exception],
-) -> str:
-    try:
-        returncode, stdout, _stderr = execute_with_fd9(
-            command, cwd=cwd, env=env, timeout=timeout,
-            is_interrupted=is_interrupted, error_factory=error_factory,
-        )
-    except OSError:
-        raise error_factory("command_unavailable") from None
-    if returncode != 0:
-        raise error_factory("command_failed")
-    if is_interrupted():
-        raise error_factory("interrupted")
-    return stdout.strip()
+@dataclass(frozen=True)
+class DeploymentCommands:
+    """Run commands under the inherited FD 9 lock and the updater's signal policy."""
 
+    cwd: Path
+    is_interrupted: Callable[[], bool]
+    error_factory: Callable[[str], Exception]
+    fail_code: str
+    bad_output_code: str
 
-def run_output_with_fd9(
-    command: list[str],
-    *,
-    cwd: Path,
-    env: dict[str, str] | None = None,
-    timeout: float = 60.0,
-    allow_empty: bool = False,
-    is_interrupted: Callable[[], bool],
-    error_factory: Callable[[str], Exception],
-) -> str:
-    output = run_with_fd9(
-        command, cwd=cwd, env=env, timeout=timeout,
-        is_interrupted=is_interrupted, error_factory=error_factory,
-    )
-    if "\n" in output or not output:
-        if allow_empty and not output:
-            return output
-        raise error_factory("invalid_command_output")
-    return output
+    def execute(
+        self,
+        command: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: float = 300.0,
+    ) -> tuple[int, str, str]:
+        process = subprocess.Popen(command, **_subprocess_options(self.cwd, env))
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    stdout, stderr = process.communicate(timeout=min(1.0, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.is_interrupted():
+                        _terminate_process(process)
+                        raise self.error_factory("interrupted") from None
+        except subprocess.TimeoutExpired:
+            _terminate_process(process)
+            raise self.error_factory("command_timeout") from None
+        return process.returncode, stdout, stderr
+
+    def run(
+        self, command: list[str], *, env: dict[str, str] | None = None, timeout: float = 300.0
+    ) -> str:
+        try:
+            returncode, stdout, _stderr = self.execute(command, env=env, timeout=timeout)
+        except OSError:
+            raise self.error_factory("command_unavailable") from None
+        if returncode != 0:
+            raise self.error_factory("command_failed")
+        if self.is_interrupted():
+            raise self.error_factory("interrupted")
+        return stdout.strip()
+
+    def output(self, command: list[str], *, allow_empty: bool = False) -> str:
+        output = self.run(command, timeout=60.0)
+        if "\n" in output or (not allow_empty and not output):
+            raise self.error_factory("invalid_command_output")
+        return output
+
+    def compose(self, *args: str, env: dict[str, str] | None = None, timeout: float = 300.0) -> None:
+        self.run(["docker", "compose", "-f", "deploy/docker-compose.yml", *args], env=env, timeout=timeout)
+
+    def recreate_api(self, *, running: bool, env: dict[str, str]) -> None:
+        if running:
+            self.compose("up", "-d", "--no-build", "--force-recreate", API_SERVICE, env=env)
+        else:
+            self.compose("create", "--no-build", "--force-recreate", "--pull", "never", API_SERVICE, env=env)
+
+    def image_inspect(self, fmt: str, reference: str) -> str:
+        return self.output(["docker", "image", "inspect", "--format", fmt, reference])
+
+    def api_inspect(self, fmt: str) -> str:
+        return self.output(["docker", "inspect", "--format", fmt, API_SERVICE])
+
+    def api_state(self) -> tuple[bool, str, str] | None:
+        """Return (running, image id, Config.Image) or None for proven absence."""
+        try:
+            returncode, stdout, stderr = self.execute(
+                ["docker", "inspect", "--format", "{{.State.Running}}", API_SERVICE], timeout=60.0,
+            )
+        except OSError:
+            raise self.error_factory(self.fail_code) from None
+        if returncode != 0:
+            if ABSENT_DOCKER_RE.search(stderr):
+                return None
+            raise self.error_factory(self.fail_code)
+        running_raw = stdout.strip()
+        if running_raw not in ("true", "false"):
+            raise self.error_factory(self.bad_output_code)
+        try:
+            image = self.api_inspect("{{.Image}}")
+            reference = self.api_inspect("{{.Config.Image}}")
+        except Exception as exc:
+            if getattr(exc, "code", None) == "interrupted":
+                raise
+            if getattr(exc, "code", None) in ("command_unavailable", "command_failed", "command_timeout"):
+                raise self.error_factory(self.fail_code) from exc
+            raise self.error_factory(self.bad_output_code) from exc
+        return running_raw == "true", require_image_id(image, self.error_factory, self.bad_output_code), reference
 
 
 def docker_runtime_env(reference: str, *, source_commit: str | None = None) -> dict[str, str]:
@@ -396,48 +425,6 @@ def docker_runtime_env(reference: str, *, source_commit: str | None = None) -> d
     env["SOURCE_COMMIT"] = source_commit if source_commit is not None else "unknown"
     env["WUWATERM_RUNTIME_IMAGE"] = reference
     return env
-
-
-def docker_surface_state(
-    container: str,
-    *,
-    cwd: Path,
-    fail_code: str,
-    bad_output_code: str,
-    is_interrupted: Callable[[], bool],
-    error_factory: Callable[[str], Exception],
-) -> tuple[bool, str, str] | None:
-    """Return ``(running, image_id, Config.Image)``, or ``None`` when Docker proves absence."""
-    try:
-        returncode, stdout, stderr = execute_with_fd9(
-            ["docker", "inspect", "--format", "{{.State.Running}}", container],
-            cwd=cwd, timeout=60.0, is_interrupted=is_interrupted, error_factory=error_factory,
-        )
-    except OSError:
-        raise error_factory(fail_code) from None
-    if returncode != 0:
-        if ABSENT_DOCKER_RE.search(stderr):
-            return None
-        raise error_factory(fail_code)
-    running_raw = stdout.strip()
-    if running_raw not in ("true", "false"):
-        raise error_factory(bad_output_code)
-    try:
-        image = run_output_with_fd9(
-            ["docker", "inspect", "--format", "{{.Image}}", container],
-            cwd=cwd, is_interrupted=is_interrupted, error_factory=error_factory,
-        )
-        reference = run_output_with_fd9(
-            ["docker", "inspect", "--format", "{{.Config.Image}}", container],
-            cwd=cwd, is_interrupted=is_interrupted, error_factory=error_factory,
-        )
-    except Exception as exc:
-        if getattr(exc, "code", None) == "interrupted":
-            raise
-        if getattr(exc, "code", None) in ("command_unavailable", "command_failed", "command_timeout"):
-            raise error_factory(fail_code) from exc
-        raise error_factory(bad_output_code) from exc
-    return running_raw == "true", require_image_id(image, error_factory, bad_output_code), reference
 
 
 def human_log(text: str, *, settle_result: bool) -> None:
@@ -1156,10 +1143,8 @@ def verify_manifest(
             or not kb_section["path"]
             or type(kb_section["backup_path"]) is not str
             or not kb_section["backup_path"]
-            or type(kb_section["sha256"]) is not str
-            or not SHA256_RE.fullmatch(kb_section["sha256"])
-            or type(kb_section["terms_db_revision"]) is not str
-            or not SHA256_RE.fullmatch(kb_section["terms_db_revision"])
+            or not is_sha256(kb_section["sha256"])
+            or not is_sha256(kb_section["terms_db_revision"])
         ):
             raise ManifestError("manifest knowledge_database values invalid")
         try:

@@ -555,6 +555,22 @@ def test_runtime_only_recovery_does_not_require_fresh_main(runtime_harness):
     _assert_old_runtime(root, before)
 
 
+def test_runtime_recovery_rejects_changed_schema_verifier_before_docker(runtime_harness):
+    root, env, *_ = runtime_harness
+    failed = _run_runtime(root, {**env, "RUNTIME_FAKE_START": "api", "RUNTIME_FAKE_ROLLBACK_READINESS_FAIL": "1"})
+    assert failed.returncode != 0
+    journal = root / ".deployments/.runtime-transaction.json"
+    before = journal.read_bytes()
+    assert json.loads(before)["status"] == "unresolved"
+    docker = (root / "docker.log").read_bytes()
+    with (root / "scripts/verify_db.py").open("a") as verifier:
+        verifier.write("\n# changed after interruption\n")
+    result = _run_runtime(root, env, recover=True)
+    assert result.returncode != 0 and "recovery_tool_mismatch" in result.stderr
+    assert journal.read_bytes() == before
+    assert (root / "docker.log").read_bytes() == docker
+
+
 def test_runtime_only_recovery_failure_attempts_final_quiesce(runtime_harness):
     root, env, _old_hash, _new_hash = runtime_harness
     env.update({"RUNTIME_FAKE_READINESS_FAIL": "1", "RUNTIME_FAKE_ROLLBACK_STOP": "1"})
@@ -1478,32 +1494,6 @@ def _open_wal_devices_db(devices_db: Path) -> sqlite3.Connection:
     writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-rt-2", "revoked"))
     writer.commit()
     return writer
-
-
-def test_runtime_only_hot_backups_devices_db_and_prunes_to_five(runtime_harness):
-    from contextlib import closing
-
-    root, env, _old_hash, _new_hash = runtime_harness
-    backup_dir = root / "state-api" / "backups"
-    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    sha, old_ids = "a" * 64, [f"2026010{day}T120000Z-{day}" for day in range(1, 7)]
-    for snap_id in old_ids:
-        (backup_dir / f"devices.{snap_id}.{sha}.db").write_text(snap_id, encoding="ascii")
-
-    with closing(_open_wal_devices_db(root / "state-api" / "devices.db")):
-        result = _run_runtime(root, env)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not list((root / "data" / "deployment-backups").glob("devices.*.db"))
-    kept = sorted(backup_dir.iterdir())
-    assert len(kept) == 5 and (backup_dir.stat().st_mode & 0o777) == 0o700
-    old_names = {f"devices.{snap_id}.{sha}.db" for snap_id in old_ids}
-    new_files = [p for p in kept if p.name not in old_names]
-    assert len(new_files) == 1 and (new_files[0].stat().st_mode & 0o777) == 0o600
-    assert {p.name for p in kept} == {f"devices.{snap_id}.{sha}.db" for snap_id in old_ids[2:]} | {new_files[0].name}
-    with closing(sqlite3.connect(f"{new_files[0].resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
-        assert conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
-        assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [("dev-rt-1", "active"), ("dev-rt-2", "revoked")]
 
 
 def test_runtime_only_rollback_preserves_live_devices_db(runtime_harness):

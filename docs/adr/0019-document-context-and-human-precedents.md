@@ -151,7 +151,6 @@ sense, negation, number, reference.
 ## Evidence
 
 - `src/wuwaterm/segmentation.py`, `tests/test_segmentation.py`,
-  `scripts/build_segmentation_fixtures.py`,
   `contracts/segmentation-v1.json`
 - Precedent request shape: `SemanticPrecedentBody` in
   `src/wuwaterm_api/app.py`, `docs/api/openapi.json`

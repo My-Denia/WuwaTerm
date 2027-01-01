@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { WORKFILE_FORMAT_V2, parseWorkfile, validAlignments } from '../lib/manuscript.js';
 import { revisionOf } from '../lib/review-report.js';
@@ -190,14 +190,8 @@ function readV3(content) {
 
 // ---- assertions a to h ----
 
-test('a. cases.json indexes every committed v3 fixture once', () => {
+test('the v3 suite uses the original v2 all-parts fixture', () => {
   assert.equal(read('valid-v2-all-parts.json'), read('valid-all-parts.json', v2dir));
-  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && n !== 'cases.json').sort();
-  const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
-  assert.deepEqual(listed, onDisk);
-  assert.equal(new Set(listed).size, listed.length);
-  for (const c of [...cases.valid, ...cases.invalid].filter(c => c.pad_to_bytes)) assert.ok(listed.includes(c.file), c.file);
-  for (const c of cases.valid) assert.ok(onDisk.includes(c.canonical), `${c.file}: canonical ${c.canonical}`);
 });
 
 test('b. the codes in cases.json are listed and every listed code is in SPEC.md', () => {

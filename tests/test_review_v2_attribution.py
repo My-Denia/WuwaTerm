@@ -7,18 +7,10 @@ tell instead of crediting the first mention a scan reaches.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
-from wuwaterm.constants import (
-    FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
-    FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO,
-    FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
-    FREE_TEXT_LOCK_ZH_EXCLUSIONS_VERSION,
-    ARIKATSU_MULTITEXT_SOURCE_FILE,
-)
-from wuwaterm.db import connect, initialize, insert_records
+from tests._product_test_helpers import exclusion_metadata_json, make_terms_db, resolution_context_for
+from wuwaterm.constants import ARIKATSU_MULTITEXT_SOURCE_FILE, FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.review import (
@@ -88,32 +80,9 @@ def _service(tmp_path, records=_RECORDS, zh_exclusions=()):
         ("source_commit", "fixture-commit"),
     ]
     if zh_exclusions:
-        metadata.append(
-            (
-                FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
-                json.dumps(
-                    {
-                        "version": FREE_TEXT_LOCK_ZH_EXCLUSIONS_VERSION,
-                        "min_occurrences": FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
-                        "max_aligned_ratio": list(
-                            FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO
-                        ),
-                        "surfaces": [
-                            [surface, 12, 2] for surface in sorted(zh_exclusions)
-                        ],
-                    },
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ),
-            )
-        )
-    with connect(path) as conn:
-        initialize(conn)
-        conn.executemany("INSERT INTO metadata(key, value) VALUES (?, ?)", metadata)
-        insert_records(conn, records)
-        conn.commit()
-    return TermService(path)
+        rows = [(surface, 12, 2) for surface in sorted(zh_exclusions)]
+        metadata.append((FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, exclusion_metadata_json(rows)))
+    return TermService(make_terms_db(path, records, metadata=metadata))
 
 
 def _pair(service, source: str, target: str, direction: str = "en", **extra):
@@ -141,12 +110,7 @@ def _official_pair_for(report, index: int, *, form: str | None = None):
                 "candidate_id": candidate.candidate_id,
             },
         ),
-        "resolution_context": {
-            "source_revision": report.source_revision,
-            "rule_version": report.rule_version,
-            "dictionary_revision": report.dictionary.revision,
-            "matcher_revision": report.matcher_revision,
-        },
+        "resolution_context": resolution_context_for(report),
     }
 
 
@@ -184,23 +148,12 @@ def test_selected_form_still_accepts_its_own_plural(tmp_path):
 # --------------------------------------------------------------------------
 
 
-def test_inner_occurrence_of_a_longer_dictionary_form_is_not_credited(tmp_path):
-    service = _service(tmp_path)
-    # The source only says 声骸, and the target spells the longer official
-    # form "Echo Set". The inner "Echo" is that longer term, not a standalone
-    # 声骸 hit, so the mention is left for a reader instead of verified.
-    report = _pair(service, "声骸。", "Echo Set.", "en")
+@pytest.mark.parametrize("target", ["Echo Set.", "Echo set."])
+def test_inner_occurrence_of_a_longer_dictionary_form_is_not_credited(tmp_path, target):
+    report = _pair(_service(tmp_path), "声骸。", target)
     finding = _by_surface(report)["声骸"]
     assert finding.verdict == VERDICT_NEEDS_REVIEW
     assert finding.target_span is None
-
-
-def test_longer_dictionary_form_matches_a_lowercase_compound(tmp_path):
-    service = _service(tmp_path)
-    # "Echo set" is the very same compound with its second word in lower case,
-    # which changes no term and only the model's capitalisation.
-    report = _pair(service, "声骸。", "Echo set.", "en")
-    assert _by_surface(report)["声骸"].verdict == VERDICT_NEEDS_REVIEW
 
 
 def test_dismissed_longer_term_stops_reserving_its_span(tmp_path):
@@ -217,12 +170,7 @@ def test_dismissed_longer_term_stops_reserving_its_span(tmp_path):
         source,
         target,
         resolutions=({"mention_id": longer.id, "choice": "not_a_term"},),
-        resolution_context={
-            "source_revision": base.source_revision,
-            "rule_version": base.rule_version,
-            "dictionary_revision": base.dictionary.revision,
-            "matcher_revision": base.matcher_revision,
-        },
+        resolution_context=resolution_context_for(base),
     )
     # The reviewer said 声骸套装 is prose here, so the "Echo" inside the target
     # "Echo Set" is 声骸's own occurrence again.
@@ -254,21 +202,6 @@ def test_list_numbering_does_not_split_a_sentence(text):
 def test_a_sentence_ending_after_a_number_keeps_its_break():
     text = "There are 3. Next comes the Echo."
     assert len(_review_sentence_ranges_v2(text)) == 2
-
-
-def test_numbered_items_map_one_sentence_to_one_sentence(tmp_path):
-    service = _service(tmp_path)
-    source = "1. 今汐登场。2. 声骸出现。"
-    target = "1. Jinhsi appears. 2. An Echo appears."
-
-    report = _pair(service, source, target)
-    assert [item.verdict for item in report.findings] == [
-        VERDICT_VERIFIED,
-        VERDICT_VERIFIED,
-    ]
-    # The occurrence stays inside its own numbered item.
-    assert _by_surface(report)["今汐"].target_span.text == "Jinhsi"
-    assert _by_surface(report)["声骸"].target_span.text == "Echo"
 
 
 def test_an_occurrence_outside_its_own_numbered_item_is_not_credited(tmp_path):
@@ -467,51 +400,24 @@ _HANT_RECORDS = (
 )
 
 
-def test_zh_hant_target_is_credited_to_its_simplified_term(tmp_path):
+@pytest.mark.parametrize("source,target,direction,credited", [
+    ("Echo", "聲骸", "zh", True),
+    ("Echo", "聲骸套裝", "zh", False),  # Inside a longer official form.
+    ("Echo Set", "聲骸套裝", "zh", True),
+    ("Dignity", "神威", "zh", False),  # Two owners share this spelling.
+    ("声骸", "Echo", "en", True),
+])
+def test_hant_target_attribution(tmp_path, source, target, direction, credited):
     service = _service(tmp_path, records=_HANT_RECORDS)
-    report = _pair(service, "Echo.", "聲骸。", "zh")
-
-    finding = _by_surface(report)["Echo"]
-    assert finding.verdict == VERDICT_VERIFIED
-    assert finding.target_span is not None
-    # Reported on the submitted target's own coordinates, not a converted copy.
-    assert (finding.target_span.start, finding.target_span.end) == (0, 2)
-    assert finding.target_span.text == "聲骸"
-
-
-def test_zh_hant_long_form_still_occludes_the_shorter_term(tmp_path):
-    service = _service(tmp_path, records=_HANT_RECORDS)
-    report = _pair(service, "Echo.", "聲骸套裝。", "zh")
-
-    # 聲骸 is inside the longer official 聲骸套裝, so it is not an Echo hit.
-    assert _by_surface(report)["Echo"].verdict == VERDICT_NEEDS_REVIEW
-
-
-def test_zh_hant_long_form_is_credited_to_its_own_term(tmp_path):
-    service = _service(tmp_path, records=_HANT_RECORDS)
-    report = _pair(service, "Echo Set.", "聲骸套裝。", "zh")
-
-    finding = _by_surface(report)["Echo Set"]
-    assert finding.verdict == VERDICT_VERIFIED
-    assert finding.target_span is not None
-    assert finding.target_span.text == "聲骸套裝"
-
-
-def test_shared_zh_hant_surface_credits_neither_meaning(tmp_path):
-    service = _service(tmp_path, records=_HANT_RECORDS)
-    report = _pair(service, "Dignity.", "神威。", "zh")
-
-    # 神威 belongs to both 威严 and 神武; it must not settle either one.
-    assert _by_surface(report)["Dignity"].verdict == VERDICT_NEEDS_REVIEW
-
-
-def test_zh_hant_does_not_change_english_target_attribution(tmp_path):
-    service = _service(tmp_path, records=_HANT_RECORDS)
-    report = _pair(service, "声骸。", "Echo.", "en")
-
-    finding = _by_surface(report)["声骸"]
-    assert finding.verdict == VERDICT_VERIFIED
-    assert finding.target_span is not None and finding.target_span.text == "Echo"
+    punctuation = (".", "。") if direction == "zh" else ("。", ".")
+    report = _pair(service, source + punctuation[0], target + punctuation[1], direction)
+    finding = _by_surface(report)[source]
+    if credited:
+        assert finding.verdict == VERDICT_VERIFIED
+        span = finding.target_span
+        assert (span.start, span.end, span.text) == (0, len(target), target)
+    else:
+        assert finding.verdict == VERDICT_NEEDS_REVIEW
 
 
 def test_review_v1_target_reading_is_unchanged_by_zh_hant(tmp_path):
@@ -587,26 +493,7 @@ def test_zh_hant_source_resolution_round_trips(tmp_path):
     service = _service(tmp_path, records=_HANT_RECORDS)
     report = _pair(service, "聲骸。", "Echo.", "en")
     finding = _by_surface(report)["聲骸"]
-    resolution = {
-        "mention_id": finding.id,
-        "choice": "official_pair",
-        "candidate_id": finding.candidates[0].candidate_id,
-    }
-    context = {
-        "source_revision": report.source_revision,
-        "rule_version": report.rule_version,
-        "dictionary_revision": report.dictionary.revision,
-        "matcher_revision": report.matcher_revision,
-    }
-
-    resolved = _pair(
-        service,
-        "聲骸。",
-        "Echo.",
-        "en",
-        resolutions=(resolution,),
-        resolution_context=context,
-    )
+    resolved = _pair(service, "聲骸。", "Echo.", **_official_pair_for(report, 0))
     resolved_finding = next(
         item for item in resolved.findings if item.id == finding.id
     )
@@ -677,26 +564,7 @@ def test_shared_hant_writing_does_not_verify_another_sense(tmp_path):
     # The user still sees the competing meanings.
     assert [candidate.en for candidate in finding.candidates] == ["Reply"]
 
-    context = {
-        "source_revision": report.source_revision,
-        "rule_version": report.rule_version,
-        "dictionary_revision": report.dictionary.revision,
-        "matcher_revision": report.matcher_revision,
-    }
-    resolved = _pair(
-        service,
-        "Reply.",
-        "回復。",
-        "zh",
-        resolutions=(
-            {
-                "mention_id": finding.id,
-                "choice": "official_pair",
-                "candidate_id": finding.candidates[0].candidate_id,
-            },
-        ),
-        resolution_context=context,
-    )
+    resolved = _pair(service, "Reply.", "回復。", "zh", **_official_pair_for(report, 0))
     resolved_finding = next(item for item in resolved.findings if item.id == finding.id)
     assert resolved_finding.verdict != VERDICT_VERIFIED
 
@@ -727,27 +595,7 @@ def test_multi_sense_hant_asserts_only_unexcluded_owners(tmp_path):
     assert _by_surface(kept)["神威"].verdict == VERDICT_VERIFIED
 
     # An explicit choice still asserts the selected owner, excluded or not.
-    chosen = next(c for c in finding.candidates if c.en == "Dignity")
-    context = {
-        "source_revision": excluded.source_revision,
-        "rule_version": excluded.rule_version,
-        "dictionary_revision": excluded.dictionary.revision,
-        "matcher_revision": excluded.matcher_revision,
-    }
-    resolved = _pair(
-        service,
-        "神威。",
-        "Dignity.",
-        "en",
-        resolutions=(
-            {
-                "mention_id": finding.id,
-                "choice": "official_pair",
-                "candidate_id": chosen.candidate_id,
-            },
-        ),
-        resolution_context=context,
-    )
+    resolved = _pair(service, "神威。", "Dignity.", **_official_pair_for(excluded, 0, form="Dignity"))
     assert _by_surface(resolved)["神威"].verdict == VERDICT_VERIFIED
 
 
@@ -799,12 +647,7 @@ def test_shared_hant_alias_uses_the_union_of_both_exclusions(tmp_path):
     assert _by_surface(base)["Echo"].verdict == VERDICT_NEEDS_REVIEW
 
     other = _by_surface(base)["Other"]
-    context = {
-        "source_revision": base.source_revision,
-        "rule_version": base.rule_version,
-        "dictionary_revision": base.dictionary.revision,
-        "matcher_revision": base.matcher_revision,
-    }
+    context = resolution_context_for(base)
     resolved = _pair(
         service,
         "Echo and Other.",

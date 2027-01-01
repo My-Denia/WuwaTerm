@@ -62,132 +62,46 @@ def test_server_steps_declared_sequence_and_structure() -> None:
             assert (validate.ROOT / step.argv[0]).is_file(), f"Missing script {step.argv[0]}"
 
 
-def test_list_prints_every_step_without_executing(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """--list prints each step and its failure meaning; runner must never be called."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-
-    ret = validate.main(["--list"])
-    assert ret == 0
-    runner_mock.assert_not_called()
-
-    captured = capsys.readouterr()
+@pytest.mark.parametrize("args, names", [
+    ([], ["hygiene", "architecture", "api-contract", "release-manifest", "ruff", "typing", "pytest"]),
+    (["--quick"], ["hygiene", "architecture", "api-contract", "release-manifest", "ruff", "typing"]),
+    (["--only", "typing"], ["typing"]),
+])
+def test_list_prints_only_selected_steps(monkeypatch, capsys, args, names):
+    executed = _capture_commands(monkeypatch)
+    assert validate.main(["--list", *args]) == 0
+    assert not executed
+    out = capsys.readouterr().out
     for step in validate.SERVER_STEPS:
-        assert step.name in captured.out
-        assert step.meaning in captured.out
-        assert f"python {' '.join(step.argv)}" in captured.out
+        if step.name in names:
+            assert step.name in out
+            assert step.meaning in out
+            assert f"python {' '.join(step.argv)}" in out
+        else:
+            assert step.name not in out
 
 
-def test_list_with_quick_excludes_pytest(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """--list combined with --quick prints only fast gates and executes nothing."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-
-    ret = validate.main(["--list", "--quick"])
-    assert ret == 0
-    runner_mock.assert_not_called()
-
-    captured = capsys.readouterr()
-    assert "pytest" not in captured.out
-    assert "typing" in captured.out
-    assert "ruff" in captured.out
-
-
-def test_list_with_only_prints_target_step_only(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """--list combined with --only prints only that target step and executes nothing."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-
-    ret = validate.main(["--list", "--only", "typing"])
-    assert ret == 0
-    runner_mock.assert_not_called()
-
-    captured = capsys.readouterr()
-    assert "typing" in captured.out
-    assert "pytest" not in captured.out
-    assert "ruff" not in captured.out
+@pytest.mark.parametrize("argv, message", [
+    (["--quick", "--cov"], "--cov cannot be combined with --quick"),
+    (["--only", "ruff", "--cov"], "--cov cannot be combined with --only 'ruff'"),
+    (["--workers", "4"], "--workers needs --parallel"),
+    (["--durations", "-1"], "--durations must be non-negative"),
+    (["--quick", "--durations", "10"], "--durations cannot be combined with --quick"),
+    (["--only", "ruff", "--durations", "10"], "--durations cannot be combined with --only 'ruff'"),
+])
+def test_incompatible_options_run_nothing(monkeypatch, capsys, argv, message):
+    executed = _capture_commands(monkeypatch)
+    with pytest.raises(SystemExit) as error:
+        validate.main(argv)
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not executed
 
 
-def test_quick_excludes_pytest_suite_and_preserves_fast_gates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--quick excludes the slow test suite while keeping all fast gates including typing."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--quick"])
-    assert ret == 0
-
-    expected_fast_names = [
-        "hygiene",
-        "architecture",
-        "api-contract",
-        "release-manifest",
-        "ruff",
-        "typing",
-    ]
-    assert len(executed_commands) == len(expected_fast_names)
-
-    for command, expected_step in zip(executed_commands, expected_fast_names):
-        assert command[0] == sys.executable
-        matching = [s for s in validate.SERVER_STEPS if s.name == expected_step][0]
-        assert command[1:] == matching.argv
-
-    # Ensure pytest step was never executed
-    assert not any("-m" in cmd and "pytest" in cmd for cmd in executed_commands)
-
-
-def test_quick_with_cov_fails_with_clear_message_and_runs_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """--quick combined with --cov is rejected by argument parsing; no steps run."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-
-    with pytest.raises(SystemExit) as exc_info:
-        validate.main(["--quick", "--cov"])
-
-    assert exc_info.value.code != 0
-    runner_mock.assert_not_called()
-
-    captured = capsys.readouterr()
-    assert "--cov cannot be combined with --quick" in captured.err
-
-
-def test_only_non_pytest_with_cov_fails_and_runs_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """--cov combined with --only on a non-pytest step is rejected; no steps run."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-
-    with pytest.raises(SystemExit) as exc_info:
-        validate.main(["--only", "ruff", "--cov"])
-
-    assert exc_info.value.code != 0
-    runner_mock.assert_not_called()
-
-    captured = capsys.readouterr()
-    assert "--cov cannot be combined with --only 'ruff'" in captured.err
-
-
-def test_only_runs_just_the_named_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--only <step> runs solely that step."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--only", "ruff"])
-    assert ret == 0
-    assert len(executed_commands) == 1
-    assert executed_commands[0] == [sys.executable, "-m", "ruff", "check", "."]
+def test_only_runs_just_the_named_step(monkeypatch):
+    executed = _capture_commands(monkeypatch)
+    assert validate.main(["--only", "ruff"]) == 0
+    assert executed == [[sys.executable, "-m", "ruff", "check", "."]]
 
 
 def test_only_rejects_unknown_step_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,53 +160,6 @@ def test_failing_step_oserror_reports_and_returns_1(
     assert "validate: step 'hygiene' could not start: interpreter not found" in captured.err
 
 
-def test_cov_appends_coverage_arguments_only_to_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--cov adds coverage args and alters failure meaning only for pytest."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--cov"])
-    assert ret == 0
-
-    assert len(executed_commands) == len(validate.SERVER_STEPS)
-
-    for step, cmd in zip(validate.SERVER_STEPS, executed_commands):
-        assert cmd[0] == sys.executable
-        if step.name == "pytest":
-            assert cmd[1:] == ["-m", "pytest", "--cov=src", "--cov-report=term-missing"]
-        else:
-            assert cmd[1:] == step.argv
-            assert "--cov=src" not in cmd
-            assert "--cov-report=term-missing" not in cmd
-
-
-def test_cov_with_only_pytest_appends_coverage_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
-    """--only pytest --cov appends coverage flags."""
-    executed_commands: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed_commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
-    ret = validate.main(["--only", "pytest", "--cov"])
-    assert ret == 0
-    assert len(executed_commands) == 1
-    assert executed_commands[0] == [
-        sys.executable,
-        "-m",
-        "pytest",
-        "--cov=src",
-        "--cov-report=term-missing",
-    ]
-
-
 def test_selected_steps_cov_updates_pytest_meaning_only() -> None:
     """selected_steps updates pytest failure meaning when cov=True."""
     args = argparse.Namespace(only=None, quick=False, cov=True)
@@ -322,116 +189,41 @@ def _capture_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 @pytest.mark.parametrize(
     ("argv", "expected_pytest_argv"),
     [
-        # The scheduler on its own, over the whole gate: pytest gets it and every
-        # other step keeps the exact command the entry point declares.
+        (["--quick"], None),
+        (["--cov"], ["-m", "pytest", "--cov=src", "--cov-report=term-missing"]),
+        (["--only", "pytest", "--cov"], ["-m", "pytest", "--cov=src", "--cov-report=term-missing"]),
+        (["--parallel"], ["-m", "pytest", "-n", "auto", "--dist", "loadfile"]),
         (
-            ["--parallel"],
-            ["-m", "pytest", "-n", "auto", "--dist", "loadfile"],
+            ["--only", "pytest", "--cov", "--suite", "fast", "--parallel", "--workers", "3"],
+            ["-m", "pytest", "-m", "not cross_component and not deploy_subprocess",
+             "-n", "3", "--dist", "loadfile", "--cov=src", "--cov-report=term-missing"],
         ),
-        # The baseline matrix leg: the coverage floor over the half of the suite
-        # that is not the deployment tooling.
         (
-            [
-                "--only",
-                "pytest",
-                "--cov",
-                "--suite",
-                "fast",
-                "--parallel",
-                "--workers",
-                "3",
-            ],
-            [
-                "-m",
-                "pytest",
-                "-m",
-                "not cross_component and not deploy_subprocess",
-                "-n",
-                "3",
-                "--dist",
-                "loadfile",
-                "--cov=src",
-                "--cov-report=term-missing",
-            ],
-        ),
-        # The locked job: the deployment modules only, on the stealing scheduler
-        # with four processes and slowest-test reporting.
-        (
-            [
-                "--only",
-                "pytest",
-                "--suite",
-                "deploy",
-                "--parallel=worksteal",
-                "--workers",
-                "4",
-                "--durations",
-                "15",
-            ],
-            [
-                "-m",
-                "pytest",
-                "-m",
-                "not cross_component and deploy_subprocess",
-                "-n",
-                "4",
-                "--dist",
-                "worksteal",
-                "--durations=15",
-            ],
+            ["--only", "pytest", "--suite", "deploy", "--parallel=worksteal",
+             "--workers", "4", "--durations", "15"],
+            ["-m", "pytest", "-m", "not cross_component and deploy_subprocess",
+             "-n", "4", "--dist", "worksteal", "--durations=15"],
         ),
     ],
 )
 def test_selection_flags_shape_the_pytest_step_and_nothing_else(
-    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected_pytest_argv: list[str]
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], expected_pytest_argv: list[str] | None
 ) -> None:
     """`--suite`, `--parallel` and `--workers` reach pytest and leave the gates."""
     executed = _capture_commands(monkeypatch)
 
     assert validate.main(argv) == 0
 
-    expected_steps = (
-        [step for step in validate.SERVER_STEPS if step.name == "pytest"]
-        if "--only" in argv
-        else validate.SERVER_STEPS
-    )
+    expected_steps = [
+        step for step in validate.SERVER_STEPS
+        if ("--only" not in argv or step.name == "pytest")
+        and ("--quick" not in argv or step.name != "pytest")
+    ]
     assert len(executed) == len(expected_steps)
     for step, command in zip(expected_steps, executed):
         expected = expected_pytest_argv if step.name == "pytest" else step.argv
         assert command[0] == sys.executable
         assert command[1:] == expected, step.name
-
-
-def test_workers_without_parallel_fails_and_runs_nothing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A process count for a serial run is a mistake, not a silent no-op."""
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-
-    with pytest.raises(SystemExit) as exc_info:
-        validate.main(["--workers", "4"])
-
-    assert exc_info.value.code != 0
-    runner_mock.assert_not_called()
-    assert "--workers needs --parallel" in capsys.readouterr().err
-
-
-def test_durations_rejects_invalid_combinations(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    runner_mock = MagicMock()
-    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
-    for argv, expected in (
-        (["--durations", "-1"], "--durations must be non-negative"),
-        (["--quick", "--durations", "10"], "--durations cannot be combined with --quick"),
-        (["--only", "ruff", "--durations", "10"], "--durations cannot be combined with --only 'ruff'"),
-    ):
-        with pytest.raises(SystemExit) as exc_info:
-            validate.main(argv)
-        assert exc_info.value.code != 0
-        assert expected in capsys.readouterr().err
-    runner_mock.assert_not_called()
 
 
 class _CollectedItem:
@@ -466,14 +258,7 @@ def test_deploy_subprocess_marker_is_applied_by_module_and_names_real_files() ->
 
 def test_all_steps_pass_reports_summary_and_passes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """When every step succeeds, validate prints progress and returns 0."""
-    executed: list[list[str]] = []
-
-    def fake_run(command: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
-        executed.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0)
-
-    monkeypatch.setattr(validate.subprocess, "run", fake_run)
-
+    executed = _capture_commands(monkeypatch)
     ret = validate.main([])
     assert ret == 0
     assert len(executed) == len(validate.SERVER_STEPS)
