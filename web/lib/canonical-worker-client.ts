@@ -8,7 +8,7 @@
 import type { EntityProfile } from './entity-profiles.ts';
 import { translationStateFor } from './draft-ownership.ts';
 import { fileProtection } from './workbench-protection.ts';
-import { canonicalDigestAsync, validManuscriptText } from './manuscript.js';
+import { canonicalDigest, canonicalDigestAsync, leaveGuardActive, manuscriptSaveView, validManuscriptText } from './manuscript.js';
 import { canonicalSnapshotOf } from './workbench-store.ts';
 import { startKernelWorker } from './structure-worker-client.ts';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
@@ -93,6 +93,22 @@ function runSync(input: CanonicalInput) {
     formatEnvelope: input.formatEnvelope ?? null,
     entityProfiles: input.entityProfiles ?? [],
   });
+}
+
+/** Navigation may have only a synchronous snapshot while the Worker is pending. */
+export function shouldGuard(
+  snapshot: ReturnType<typeof runSync> | Pick<CanonicalResult, 'digest' | 'capExceeded'>,
+  saved: {
+    holdsWork: boolean;
+    importedCanonical: string | null;
+    downloadedCanonical: string | null;
+    localDraftSavedCanonical: string | null;
+  },
+): boolean {
+  if (snapshot?.capExceeded) return true;
+  const latest = snapshot && 'digest' in snapshot ? snapshot.digest : canonicalDigest(snapshot?.canonical);
+  if (latest !== null && latest === saved.localDraftSavedCanonical) return false;
+  return leaveGuardActive({ view: manuscriptSaveView({ ...saved, canonical: latest }) });
 }
 
 async function runResultAsync(input: CanonicalInput, includeCanonical: boolean): Promise<CanonicalResult> {

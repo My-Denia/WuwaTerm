@@ -20,6 +20,7 @@ import sys
 # Routed jobs whose flag and result must agree one-to-one.
 ROUTED_JOBS = {
     "native": "native-wheel",
+    "parity": "pyo3-extension",
     "test": "test",
     "lock": "lock",
     "web": "web-contract",

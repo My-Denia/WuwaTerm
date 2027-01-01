@@ -188,7 +188,7 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 | Release manifest convergence | `CI` job `product metadata contract` | pull requests that change only product metadata |
 | Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
-| Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
+| [Rust text kernel](docs/rust-text-kernel.md#build--ci-verification) | `Rust Text Kernel` for Cargo and WASM, `CI` for the shared PyO3 wheel and parity | kernel, mirrored Python, contract or workflow changes |
 | Upstream game data ahead of the pin ([procedure](docs/data-refresh.md#move-the-pinned-game-data)) | `Upstream data watch` workflow | daily and by hand; opens an issue, never a required check |
 | Chosen commands on a branch: test selections, mutation checks, browser specs, performance comparisons ([example](AGENTS.md#validation)) | `Remote check` workflow | started by hand by a maintainer; never a required check |
 

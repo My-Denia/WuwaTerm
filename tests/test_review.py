@@ -444,7 +444,11 @@ def test_review_pair_does_not_call_translate_request(monkeypatch, sample_db):
 
     monkeypatch.setattr(application, "translate_request_async", boom)
     report = review_pair(_service(sample_db), "今汐", "Jinhsi", "en")
-    assert report.findings
+    finding = _finding(report, "今汐")
+    assert (finding.source_span.start, finding.source_span.end) == (0, 2)
+    assert finding.target_span is not None
+    assert (finding.target_span.text, finding.target_span.start, finding.target_span.end) == ("Jinhsi", 0, 6)
+    assert finding.verdict == VERDICT_VERIFIED
 
 
 def test_zero_coverage_pair_still_counts_unevaluated_sentence_meaning(sample_db):

@@ -47,27 +47,27 @@ jobs:
         run: |
           set -euo pipefail
           classifier=.github/scripts/web-classify-ci-changes.mjs
-          changed="$RUNNER_TEMP/changed-paths.txt"
+          changed="$RUNNER_TEMP/changed-paths"
+          revisions=()
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$changed"
-            if git show "$BASE_SHA:.github/scripts/web-classify-ci-changes.mjs" > "$RUNNER_TEMP/web-classify-ci-changes.mjs" 2>/dev/null; then
-              classifier="$RUNNER_TEMP/web-classify-ci-changes.mjs"
+            classifier="$RUNNER_TEMP/web-classify-ci-changes.mjs"
+            if git show "$BASE_SHA:.github/scripts/web-classify-ci-changes.mjs" > "$classifier"; then
+              revisions=("$BASE_SHA...$HEAD_SHA")
+            else
+              echo "Missing base classifier" >&2
+              exit 1
             fi
-            node "$classifier" --files "$changed" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT_NAME" = "push" ] \
             && [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]] \
             && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then
-            # A force push or a shallow clone can lack the old commit. Fetch it
-            # by SHA; if that fails the diff is unknown and the full set runs.
             if ! git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
               git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" || true
             fi
-            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null \
-              && git diff --no-renames --name-only "$PUSH_BEFORE" "$PUSH_AFTER" > "$changed"; then
-              node "$classifier" --files "$changed" >> "$GITHUB_OUTPUT"
-            else
-              node "$classifier" --all >> "$GITHUB_OUTPUT"
-            fi
+            revisions=("$PUSH_BEFORE" "$PUSH_AFTER")
+          fi
+          # --no-renames exposes every rename as a deletion plus an addition.
+          if (( ${#revisions[@]} )) && git diff --no-renames --name-status -z "${revisions[@]}" -- > "$changed"; then
+            node "$classifier" --name-status "$changed" < /dev/null >> "$GITHUB_OUTPUT"
           else
             node "$classifier" --all >> "$GITHUB_OUTPUT"
           fi

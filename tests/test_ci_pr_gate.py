@@ -6,6 +6,7 @@ from scripts import ci_pr_gate
 
 JOBS = (
     "native-wheel",
+    "pyo3-extension",
     "test",
     "lock",
     "web-contract",
@@ -18,6 +19,7 @@ JOBS = (
 )
 FLAGS = (
     "native",
+    "parity",
     "test",
     "lock",
     "web",
@@ -53,9 +55,10 @@ def test_unselected_jobs_may_be_skipped():
 
 
 def test_selected_job_must_succeed():
-    assert ci_pr_gate.check(_needs(flags={"web": "true"}, results={"web-contract": "success"})) == []
-    errors = ci_pr_gate.check(_needs(flags={"web": "true"}))
-    assert any("web-contract was selected but ended 'skipped'" in error for error in errors)
+    for flag, job in (("web", "web-contract"), ("parity", "pyo3-extension")):
+        assert ci_pr_gate.check(_needs(flags={flag: "true"}, results={job: "success"})) == []
+        errors = ci_pr_gate.check(_needs(flags={flag: "true"}))
+        assert any(f"{job} was selected but ended 'skipped'" in error for error in errors)
 
 
 def test_unselected_job_failure_is_reported():

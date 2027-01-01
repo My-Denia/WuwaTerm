@@ -669,6 +669,7 @@ def test_subtitle_qa_and_proofsheet_pyo3_contract() -> None:
 
 def test_native_document_review_contracts() -> None:
     from wuwaterm.document_anchor import (
+        MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS,
         build_document_anchor,
         extract_established_renderings,
     )
@@ -701,9 +702,12 @@ def test_native_document_review_contracts() -> None:
     assert batch["ok"]
     for case, segment, item in zip(cases, segments, batch["data"], strict=True):
         pairs = extract_established_renderings(**segment)
-        reference = [list(pair) for pair in pairs]
-        assert item["renderings"] == reference == case["expected"], case["name"]
+        reference = case["expected"]
+        assert pairs == tuple(map(tuple, reference)), case["name"]
+        assert item["renderings"] == reference, case["name"]
         anchor = build_document_anchor(established_renderings=pairs)
         bounded = [list(entry.as_pair()) for entry in anchor.established_renderings]
         expected = case.get("bounded_expected", reference)
         assert item["bounded"] == bounded == expected, case["name"]
+        if "bounded_expected" in case:
+            assert len(bounded) == MAX_DOCUMENT_ANCHOR_ESTABLISHED_RENDERINGS
