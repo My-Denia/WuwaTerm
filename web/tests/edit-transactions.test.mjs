@@ -499,17 +499,20 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
   }
 });
 
-test('52 typed characters use one native step and pending imports release their own session', async () => {
+test('52 typed characters use one native step and pending imports release their own session', async t => {
   const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
   const current = () => documentOf(doc.getSnapshot().draft);
   const handle = current().session;
   const start = handle.saveStateJson(true);
+  const request = t.mock.method(handle, 'request');
   let first;
   for (let i = 0; i < MAX_UNDO + 2; i++) {
     if (i === 1) first = current();
     const base = current().source;
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
+  const operations = request.mock.calls.map(({ arguments: [action] }) => action.op);
+  assert.deepEqual(operations, Array(MAX_UNDO + 2).fill('edit'));
   const end = current().session.saveStateJson(true);
   assert.equal(current().step, 1);
   assert.equal(first.step, current().step);
@@ -550,11 +553,16 @@ test('typing at the end of a packed unit invalidates its window without reading 
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
   const session = documentOf(draft).session;
   const request = t.mock.method(session, 'request');
+  const cold = long.records[32];
+  const choices = cold.choices;
+  let reads = 0;
+  Object.defineProperty(cold, 'choices', { get() { reads++; return choices; } });
   spliceIn(doc, { side: 'target', start: 302, end: 302, replacement: 'x' });
   const after = doc.getSnapshot();
   assert.deepEqual(documentOf(after.draft).review.changed_windows, [1]);
   assert.equal(after.semantic.long.records[1].status, 'pending');
-  assert.equal(after.semantic.long.records[32], long.records[32]);
+  assert.equal(after.semantic.long.records[32], cold);
+  assert.equal(reads, 0);
   for (const { arguments: [action] } of request.mock.calls) {
     assert.ok(!['undo', 'undo_to', 'redo', 'review_map', 'review_positions'].includes(action.op));
     if (action.op === 'review_slice') assert.ok(action.to <= 32);

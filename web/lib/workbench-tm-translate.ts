@@ -3,14 +3,14 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, checkpointGroup, documentOf, isTranslated, planOf, protectHistory, releaseDocument, sameSession,
+  canTranslatePart, documentOf, isTranslated, planOf, releaseDocument, sameSession,
   sameOwnershipForPairing, setDocument, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { Document, asked, land_over, mark, offsets, plan as planUnits, strip, type DoneRow } from './ownership.ts';
+import { Document, asked, land_over, mark, offsets, plan as planUnits, strip, type DoneRow, type HistoryGroup } from './ownership.ts';
 import { SEGMENT_LIMIT, core, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -32,7 +32,6 @@ import type {
   TmRunReceipt,
 } from './workbench-model.ts';
 import {
-  MAX_UNDO,
   chars,
   emptyPromptReferencesData,
   isRunActive,
@@ -53,9 +52,10 @@ const TRANSLATE_RUN_ITEMS = [{ key: 'tr', index: 0 }];
 export function buildTranslatePlan(
   host: WorkbenchHost,
   d: Draft,
+  group: HistoryGroup = {},
 ): { plan: TranslateRunPlan; total: number } | null {
   if (!d.source.trim()) return null;
-  const run = { source: d.source, direction: directionOf(d), received: 0, expectedTarget: d.target, serials: [] };
+  const run = { group, source: d.source, direction: directionOf(d), received: 0, expectedTarget: d.target, serials: [] };
   const current = planOf(d);
   if (!d.target.trim() && !current.omitted.length && !current.unresolved.length) {
     const total = segmentText(d.source).length;
@@ -68,6 +68,7 @@ export function buildTranslatePlan(
 }
 
 function installPlan(host: WorkbenchHost, plan: TranslateRunPlan) {
+  host.rt.translateRun?.group.end?.();
   const old = host.rt.translateRun?.staged;
   if (old) releaseDocument(old.draft);
   host.rt.translateRun = plan;
@@ -281,7 +282,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     return;
   }
   const request = ++requests;
-  setDocument(sentDraft, mark(snapshot, request, scope));
+  setDocument(sentDraft, mark(snapshot, request, scope, undefined, plan.group));
   const body = documentBody(host, {
     draft: sentDraft,
     to: plan.direction,
@@ -319,12 +320,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const kind = translationKind(segKind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
     const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
-    if (editedSince) checkpointGroup(latest);
-    else if (!staged) protectHistory(latest, curState.history, MAX_UNDO, true);
+    // Even a choice-only undo entry must separate the writes on either side.
+    const intervening = !staged && curState.history.at(-1)?.serial !== plan.serials.at(-1);
+    if (intervening) plan.group.end?.();
+    const remember = !!staged || editedSince || intervening || !!plan.group.interrupted;
     const before = documentOf(workingDraft);
     const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
-      refsFrom(references?.items, plan.direction));
+      refsFrom(references?.items, plan.direction), false, plan.group);
     if (!result) return false;
+    plan.group.interrupted = false;
     const { document: landed, source: [a], at, over } = result;
     // The placement decision already knows which occurrence was written, even when several read alike.
     // land_over verified the live slice against these exact sent coordinates.
@@ -383,7 +387,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       undoSerial = host.commit({
         draft: nextDraft,
         ...(splices ? { splices } : {}),
-        remember: Boolean(staged) || editedSince,
+        remember,
         notice: isTranslated(nextDraft) ? 'sem:translateRunDone' : null,
         extraPatch: () => ({
           ...(staged?.structure ? { structure: staged.structure } : {}),
@@ -516,12 +520,12 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   }
 }
 
-function emptyTranslation(draft: Draft, staged = false): Draft {
+function emptyTranslation(draft: Draft, staged = false, group?: HistoryGroup): Draft {
   const blank = { ...draft, target: '', alignments: null };
   const live = documentOf(draft);
   const doc = staged ? Document.open(draft.source, draft.target, { state: JSON.parse(live.session.saveStateJson(true)) }) : live;
   try {
-    setDocument(blank, doc.change({ op: 'replace_target', target: '', units: [] }, blank, null));
+    setDocument(blank, doc.change({ op: 'replace_target', target: '', units: [] }, blank, null, group));
     return blank;
   } catch (error) {
     if (staged) doc.free();
@@ -568,14 +572,18 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
 
   const built = buildTranslatePlan(host, host.getState().draft);
   if (!built) return;
-  checkpointGroup(d);
   installPlan(host, built.plan);
-  const serial = host.commit({
-    ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d) } : {}),
-    remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
-  });
-  if (serial !== null) built.plan.serials.push(serial);
-  beginTranslateBatch(host, built);
+  try {
+    const serial = host.commit({
+      ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d, false, built.plan.group) } : {}),
+      remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
+    });
+    if (serial !== null) built.plan.serials.push(serial);
+    beginTranslateBatch(host, built);
+  } catch (error) {
+    built.plan.group.end?.();
+    throw error;
+  }
 }
 
 async function startIncrementalTmTranslateRun(
@@ -597,6 +605,7 @@ async function startIncrementalTmTranslateRun(
     && host.rt.documentEpoch === epoch
     && host.getState().draft === startDraft;
   let preview: Draft | undefined;
+  const group: HistoryGroup = {};
   host.setState({ tmPreparing: true });
 
   try {
@@ -756,9 +765,8 @@ async function startIncrementalTmTranslateRun(
     // No provisional write may reach the live session while the checks
     // can still be cancelled or overtaken by another edit.
     if (!live()) return true;
-    if (!replaceAll) checkpointGroup(startDraft);
     const filled = reusedUnits.length
-      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))
+      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })), group)
       : null;
     if (reusedUnits.length && !filled) {
       host.setState({ notice: 'sem:segmentApart' });
@@ -819,7 +827,7 @@ async function startIncrementalTmTranslateRun(
       return out;
     };
 
-    const built = buildTranslatePlan(host, updatedDraft);
+    const built = buildTranslatePlan(host, updatedDraft, group);
     if (!built) {
       const { sourceRevision, targetRevision } = nextDraftRevisions(curStateAfterCheck, updatedDraft);
       host.commit({
@@ -866,7 +874,7 @@ async function startIncrementalTmTranslateRun(
     let serial: number | null;
     if (built.plan.kind === 'blank') {
       serial = host.commit({
-        draft: updatedDraft.target ? emptyTranslation(updatedDraft) : updatedDraft,
+        draft: updatedDraft.target ? emptyTranslation(updatedDraft, false, group) : updatedDraft,
         remember: true,
         notice: null,
         extraPatch: () => ({ structure: nextStructure, tmReceipt }),
@@ -897,6 +905,7 @@ async function startIncrementalTmTranslateRun(
     beginTranslateBatch(host, built);
     return true;
   } finally {
+    if (host.rt.translateRun?.group !== group || !isRunActive(host.getState().run)) group.end?.();
     if (preview && !sameSession(preview, host.getState().draft)
       && !(host.rt.translateRun?.staged && sameSession(preview, host.rt.translateRun.staged.draft))) {
       releaseDocument(preview);

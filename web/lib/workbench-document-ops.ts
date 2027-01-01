@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, restoreDocument, protectHistory, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -38,6 +38,7 @@ import {
   EMPTY_DRAFT,
   MAX_CHOICES,
   MAX_UNDO,
+  undoEntry,
   TYPING_COALESCE_MS,
   detailOf,
   emptyPromptReferencesData,
@@ -157,17 +158,16 @@ export function editText(
   const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
   const top = state.history.at(-1);
   const typing = host.rt.activeTypingTx;
-  const canCoalesce = allowCoalesce && !open && !composing
-    && typing !== null
-    && typing.side === side && !typed?.transfer && !typed?.pasted
-    && (typing.end === splice?.start || typing.end === splice?.oldEnd)
-    && now - typing.at <= TYPING_COALESCE_MS
-    && deltaLen <= 1
-    && top !== undefined
-    && top.serial === typing.serial
-    && !top.replacedDocument;
-  if (canCoalesce) protectHistory(from, state.history, MAX_UNDO, true);
-  transaction.apply(canCoalesce);
+  const single = allowCoalesce && !typed?.transfer && !typed?.pasted && !composing && !open && deltaLen <= 1 && splice;
+  const adjacent = single && typing && typing.side === side
+    && (typing.end === splice.start || typing.end === splice.oldEnd)
+    && now - typing.at <= TYPING_COALESCE_MS && top?.serial === typing.serial && !top.replacedDocument;
+  // Native typing coalesces exact insertions. Free edits and backspaces
+  // need an explicit group to keep the UI and native journals in lockstep.
+  const continuing = adjacent ? documentOf(from).owner.group : undefined;
+  const group = continuing ?? (single && (!typed || splice.oldEnd !== splice.start) ? {} : undefined);
+  transaction.apply(group ?? !!adjacent);
+  const canCoalesce = adjacent && documentOf(next).step === documentOf(from).step;
   let history = state.history;
   let serial = typing?.serial ?? 0;
   if (!open && !canCoalesce) {
@@ -176,7 +176,7 @@ export function editText(
     serial = pushed.serial;
   }
   host.rt.future = [];
-  host.rt.activeTypingTx = allowCoalesce && !typed?.transfer && !typed?.pasted && !composing && !open && deltaLen <= 1 && splice
+  host.rt.activeTypingTx = single
     ? { side, at: now, serial, end: splice.newEnd } : null;
   const activeStream = host.rt.activeStream;
   const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
@@ -474,6 +474,20 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
   }
 }
 
+function restoredFields(step: UndoEntry) {
+  const { draft, choices, imported, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical } = step;
+  return {
+    draft, choices, imported, formatEnvelope: formatEnvelope ?? null,
+    entityProfiles: entityProfiles?.map(profile => ({ ...profile })) ?? [],
+    ...(reports ? { reports } : {}),
+    ...(step.replacedDocument ? {
+      structuredFormat: structuredFormat ?? null,
+      importedCanonical: importedCanonical ?? null,
+      downloadedCanonical: downloadedCanonical ?? null,
+    } : {}),
+  };
+}
+
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
   // Restore the native journal before subscribers see the reinstated text.
   if (step.replacedDocument) {
@@ -488,7 +502,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
     reviewOrigins(state.draft);
   }
-  restoreDocument(step.draft);
+  documentOf(step.draft).restore();
   const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
@@ -534,30 +548,16 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = state;
-  const redoEntry: UndoEntry = {
-    draft, choices, imported, semantic, serial: last.serial, splices: last.splices,
-    formatEnvelope: formatEnvelope ?? null,
-    entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    ...(last.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
-    ...(clearCheckpoint && cp ? { checkpoint: cp } : {}),
-  };
+  const { draft } = state;
+  const redoEntry = undoEntry(state, last.serial, last.replacedDocument);
+  redoEntry.splices = last.splices;
+  if (clearCheckpoint) redoEntry.checkpoint = cp;
   host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
   const basePatch: Partial<WorkbenchSnapshot> = {
-    draft: last.draft,
+    ...restoredFields(last),
     editorWrite: last.splices && { base: draft, edits: last.splices, undo: true },
-    choices: last.choices,
-    imported: last.imported,
     history: nextHistory,
-    formatEnvelope: last.formatEnvelope ?? null,
-    entityProfiles: last.entityProfiles ? last.entityProfiles.map(profile => ({ ...profile })) : [],
     ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
-    ...(last.reports ? { reports: last.reports } : {}),
-    ...(last.replacedDocument ? {
-      structuredFormat: last.structuredFormat ?? null,
-      importedCanonical: last.importedCanonical ?? null,
-      downloadedCanonical: last.downloadedCanonical ?? null,
-    } : {}),
     ...(clearLastSemantic ? { lastSemanticAction: null } : {}),
     ...(clearLastAutoPropagate ? { lastAutoPropagate: null } : {}),
     notice,
@@ -571,27 +571,14 @@ export function redoStep(host: WorkbenchHost): boolean {
   const step = host.rt.future.at(-1);
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
-  const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = host.getState();
-  const back: UndoEntry = {
-    draft, choices, imported, semantic, serial: step.serial, splices: step.splices,
-    formatEnvelope: formatEnvelope ?? null,
-    entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    ...(step.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
-  };
+  const state = host.getState();
+  const { draft, history } = state;
+  const back = undoEntry(state, step.serial, step.replacedDocument);
+  back.splices = step.splices;
   applyStep(host, {
-    draft: step.draft,
+    ...restoredFields(step),
     editorWrite: step.splices && { base: draft, edits: step.splices },
-    choices: step.choices,
-    imported: step.imported,
     history: [...history.slice(-(MAX_UNDO - 1)), back],
-    formatEnvelope: step.formatEnvelope ?? null,
-    entityProfiles: step.entityProfiles ? step.entityProfiles.map(profile => ({ ...profile })) : [],
-    ...(step.reports ? { reports: step.reports } : {}),
-    ...(step.replacedDocument ? {
-      structuredFormat: step.structuredFormat ?? null,
-      importedCanonical: step.importedCanonical ?? null,
-      downloadedCanonical: step.downloadedCanonical ?? null,
-    } : {}),
     ...(step.checkpoint ? { documentCheckpoint: { ...step.checkpoint, entry: back } } : {}),
     notice: 'redoLocal',
   }, step);
@@ -604,17 +591,9 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
   const { history } = host.pushDocumentUndo();
   const restored = cp.entry;
   host.replaceDocumentState({
-    draft: restored.draft,
-    choices: restored.choices,
-    imported: restored.imported,
-    ...(restored.reports ? { reports: restored.reports } : {}),
-    structuredFormat: restored.structuredFormat ?? null,
-    formatEnvelope: restored.formatEnvelope ?? null,
-    entityProfiles: restored.entityProfiles ? restored.entityProfiles.map(profile => ({ ...profile })) : [],
+    ...restoredFields(restored),
     history,
     documentCheckpoint: null,
-    importedCanonical: restored.importedCanonical ?? null,
-    downloadedCanonical: restored.downloadedCanonical ?? null,
     notice: 'restoredCheckpoint',
   }, restored.semantic);
   return true;

@@ -61,7 +61,8 @@ type Overview = Readonly<{
 type Texts = { source: string; target: string };
 
 type Command = Parameters<ManuscriptSessionHandle['request']>[0];
-type Session = { handle: ManuscriptSessionHandle | null; step: number; revision?: object };
+export type HistoryGroup = { end?: () => void; interrupted?: boolean };
+type Session = { group?: HistoryGroup; handle: ManuscriptSessionHandle | null; step: number; revision?: object };
 
 export class Document {
   readonly source: string;
@@ -73,7 +74,6 @@ export class Document {
   readonly restoredProtection: boolean;
   readonly review?: ManuscriptStep['review'];
   readonly step: number;
-  readonly depth: number;
   readonly owner: Session;
 
   private constructor(texts: Texts, owner: Session, previous?: Document, op?: string, step?: ManuscriptStep, token?: unknown) {
@@ -81,12 +81,11 @@ export class Document {
     this.target = texts.target;
     this.request = token;
     this.owner = owner;
-    this.depth = (previous?.depth ?? 0) + Number(!!step && step.step_id !== owner.step);
     this.step = owner.step = step?.step_id ?? owner.step;
     this.review = step?.review;
     this.revision = owner.revision = op === 'mark' && previous ? previous.revision : {};
-    this.stats = this.session.unitStats();
-    this.info = this.session.info();
+    this.stats = step?.stats ?? previous?.stats ?? this.session.unitStats();
+    this.info = step?.info ?? previous?.info ?? this.session.info();
     const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
     this.restoredProtection = restored && (!this.info.linked || (op !== 'restore_protection' && op !== 'align')
       || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
@@ -98,6 +97,7 @@ export class Document {
     return this.owner.handle;
   }
   free() {
+    this.owner.group?.end?.();
     this.owner.handle?.free();
     this.owner.handle = null;
   }
@@ -113,17 +113,27 @@ export class Document {
 
   // Only explicit history navigation and IME replacement move the cursor.
   // A read of a deferred view never undoes an edit.
-  restore() {
+  restore(group?: HistoryGroup) {
     const { owner, step } = this;
     const handle = owner.handle;
     if (!handle) throw new Error('Closed manuscript');
     if (owner.step === step && !this.current) throw new Error('Stale manuscript revision');
-    if (owner.step > step) {
-      owner.step = (owner.step === step + 1 ? handle.undo() : handle.undoTo(step)).step_id;
-    }
-    while (owner.step < step) owner.step = handle.redo().step_id;
+    if (owner.group !== group || owner.step !== step) owner.group?.end?.();
+    if (owner.step > step) owner.step = handle.undoTo(step).step_id;
+    if (owner.step < step) owner.step = handle.redoTo(step).step_id;
     if (owner.step !== step) throw new Error('Unreachable manuscript revision');
     owner.revision = this.revision;
+    // A user edit interrupts a stream. Its next delivery starts another step.
+    if (group && !owner.group) {
+      handle.beginGroup();
+      owner.group = group;
+      group.end = () => {
+        if (owner.step !== step) group.interrupted = true;
+        owner.group = undefined;
+        group.end = undefined;
+        handle.endGroup();
+      };
+    }
   }
 
   static open(source: string, target: string, fields: { state?: object; [key: string]: unknown }) {
@@ -151,8 +161,8 @@ export class Document {
   reading(side: Side, at: number) {
     return this.info.linked ? this.session.reading(side, at) : null;
   }
-  change(action: Command, texts: Texts = this, token = this.request) {
-    this.restore();
+  change(action: Command, texts: Texts = this, token = this.request, group?: HistoryGroup) {
+    this.restore(group);
     const step = this.query<ManuscriptStep | undefined>(action);
     return this.advance(action, step, texts, token);
   }
@@ -167,10 +177,10 @@ function replace(before: string, a: number, b: number, text: string) {
 }
 
 export function edit(doc: Document, side: Side, start: number, end: number, text: string): Document;
-export function edit(doc: Document, splices: readonly Splice[], texts?: Texts, coalesce?: boolean): Document;
-export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end: number | boolean = 0, text = '') {
+export function edit(doc: Document, splices: readonly Splice[], texts?: Texts, coalesce?: boolean | HistoryGroup): Document;
+export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end: number | boolean | HistoryGroup = 0, text = '') {
   const edits = typeof side === 'string' ? [{ side, start: value as number, end: end as number, text }] : side;
-  doc.restore();
+  doc.restore(edits.length && typeof end === 'object' ? end : undefined);
   if (!edits.length) return doc;
   const session = doc.session;
   const e = edits[0]!;
@@ -194,18 +204,18 @@ export function translation_of(doc: Document, a: number, b: number): Span | [] |
 export function asked(doc: Document, request: unknown): boolean {
   return request != null && request === doc.request && doc.query<boolean>({ op: 'asked' });
 }
-export function mark(document: Document, request: unknown, scope?: readonly { start: number; end: number }[], over?: Span) {
+export function mark(document: Document, request: unknown, scope?: readonly { start: number; end: number }[], over?: Span, group?: HistoryGroup) {
   if (request == null) throw new Error('Missing translation request');
-  return document.change({ op: 'mark', over, ranges: scope?.map(r => [r.start, r.end]) }, document, request);
+  return document.change({ op: 'mark', over, ranges: scope?.map(r => [r.start, r.end]) }, document, request, group?.end ? group : undefined);
 }
 
 type Landing = {
   document: Document; source: Span; at: number; over: Span | null; prefix: string; suffix: string; written: string;
 };
 export type Reuse = readonly [Span, Span | null, string];
-export function reuse(doc: Document, matches: Reuse[]) {
+export function reuse(doc: Document, matches: Reuse[], group?: HistoryGroup) {
   const command = { op: 'reuse', matches };
-  doc.restore();
+  doc.restore(group);
   const step = doc.query<ManuscriptStep>(command);
   const target = doc.query<string>({ op: 'text', side: 'target' });
   const splices: ReviewEdit[] = step.splices.reverse().map(({ start, end, text }) => ({
@@ -216,15 +226,19 @@ export function reuse(doc: Document, matches: Reuse[]) {
 
 export function land_over(
   doc: Document, request: unknown, sent: string | ReturnType<typeof offsets>, start: number, end: number,
-  text: string, refs: readonly Ref[] = [], human = false,
+  text: string, refs: readonly Ref[] = [], human = false, group?: HistoryGroup,
 ): Landing | null {
   if (request == null || request !== doc.request) return null;
   const from = typeof sent === 'string' ? offsets(sent) : sent;
   if (!(0 <= start && start < end && end <= from.length)) return null;
   const reply = { range: [start, end] as Span, sent: from.text.slice(from.unit(start), from.unit(end)), text, refs: [...refs], human };
-  doc.restore();
+  const continuing = group?.end;
+  doc.restore(group);
   const result = doc.session.land(reply);
-  if (!result) return null;
+  if (!result) {
+    if (!continuing) group?.end?.();
+    return null;
+  }
   const value = result.landing as Omit<Landing, 'document'>;
   const target = replace(doc.target, value.at, value.over?.[1] ?? value.at, value.written);
   return { ...value, document: doc.advance({ op: 'land', ...reply }, result.step, { source: doc.source, target }, request) };

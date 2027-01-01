@@ -2,6 +2,7 @@
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
 import { hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
+import type { HistoryGroup } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
@@ -138,6 +139,15 @@ export const sliceEquals = (text: string, span: Span | null) => !!span && slice(
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
 export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint; splices?: DraftEditSplices };
+export function undoEntry(state: WorkbenchSnapshot, serial: number | undefined, replacedDocument = false): UndoEntry {
+  const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical } = state;
+  return {
+    draft, choices, imported, semantic, serial, formatEnvelope: formatEnvelope ?? null,
+    entityProfiles: entityProfiles.map(profile => ({ ...profile })),
+    ...(replacedDocument ? { reports, replacedDocument, structuredFormat, importedCanonical, downloadedCanonical } : {}),
+  };
+}
+
 export const defaultUid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 export type WorkbenchPost = (
@@ -341,6 +351,7 @@ export type WorkbenchSnapshot = {
 };
 
 export type TranslateRunPlan = {
+  group: HistoryGroup;
   delivery?: Delivery;
   /** `blank` fills an empty translation; `resume` adds what is missing from one. */
   kind: 'blank' | 'resume';

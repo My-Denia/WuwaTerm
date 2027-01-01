@@ -2,7 +2,7 @@
 // No paragraph-count fallback or separate index of inferred translations.
 import { normMatch } from './content-intent.ts';
 import { documentOf, setDocument } from './draft-ownership.ts';
-import { offsets, reuse, strip, type Reuse } from './ownership.ts';
+import { offsets, reuse, strip, type HistoryGroup, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
 import { spanAt as span } from './editor-coords.ts';
@@ -210,13 +210,13 @@ export function describeTmSegmentAlignment(active: TmActiveSegment): TmSegmentAl
 }
 
 /** Apply the choices to their original occurrences as one native edit. */
-export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: string }[]) {
+export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: string }[], group?: HistoryGroup) {
   const current = documentOf(draft);
   if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot.revision !== current.revision)) return null;
   const matches = choices.map(({ slot: { sourceSpan: s, targetSpan: t }, text }): Reuse =>
     [[s.start, s.end], t ? [t.start, t.end] : null, text]);
   try {
-    const { document, splices } = reuse(current, matches);
+    const { document, splices } = reuse(current, matches, group);
     const next = { ...draft, target: document.target, alignments: null };
     setDocument(next, document);
     return { draft: next, splices };

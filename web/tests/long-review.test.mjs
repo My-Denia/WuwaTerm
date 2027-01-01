@@ -500,6 +500,8 @@ test('Runtime step 9: a response for changed text, without a v3 basis or with an
   const otherRule = { ...report, findings: report.findings.map((f, i) => (i === 1 ? { ...f, rule_id: 'review.sentence_meaning' } : f)) };
   assert.equal(L.compactResult(otherRule), null);
   assert.equal(L.applyResult(long, ctx(DRAFT, null), request, otherRule).error, 'not_storable');
+  request.body.target += '!';
+  assert.equal(L.applyResult(long, ctx(DRAFT, null), request, report).error, 'response_invalid');
   assert.equal(L.compactResult({ ...report, coverage: { ...report.coverage, rules: ['review.term_pair'] } }), null);
 });
 

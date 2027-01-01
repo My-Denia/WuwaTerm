@@ -298,14 +298,18 @@ const infoCache = new WeakMap<object, WeakRef<ReviewInputs>>();
 const sentWindows = new WeakMap<object, Origins>();
 // Keep just the old bases of user decisions. A lazy page loaded after the
 // next edit describes different coordinates, even for a coalesced step.
+// Editing can move or discard choices, but only a review action can add one.
+const withoutChoices = new WeakSet<RuntimeRecord[]>();
 const choiceBases = new WeakMap<object, Map<number, number>>();
 export function captureChoiceBases(draft: Draft, long: LongState) {
-  if (!long.records.length) return;
-  const bases = new Map<number, number>();
-  for (const r of long.records) {
-    if (r.choices.length) bases.set(r.index, segmentInputs(draft).items[r.index]!.range.source_start);
+  if (!long.records.length || withoutChoices.has(long.records)) return;
+  const chosen = long.records.filter(r => r.choices.length);
+  if (!chosen.length) {
+    withoutChoices.add(long.records);
+    return;
   }
-  if (bases.size) choiceBases.set(documentOf(draft).revision, bases);
+  const { items } = segmentInputs(draft);
+  choiceBases.set(documentOf(draft).revision, new Map(chosen.map(({ index }) => [index, items[index]!.range.source_start])));
 }
 
 // Capture the dispatch partition before the first await. Structure checks
@@ -680,6 +684,18 @@ const completedSetOf = (completed: readonly SegmentIndex[]): ReadonlySet<Segment
   return set;
 };
 
+// Source cores are ordered and disjoint. Stop at the first possible end,
+// including when the span straddles a gap or an empty source window.
+function containingWindow(items: SegmentInput[], start: number, end: number) {
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (items[mid]!.range.source_end < end) lo = mid + 1;
+    else hi = mid;
+  }
+  return items[lo]?.range.source_start <= start ? lo : -1;
+}
+
 /** Preserve work on surviving occurrences. A source edit can relocate a
  * surviving choice as unconfirmed. A target edit keeps the prior check for
  * one recheck. Decisions that no longer fit are available in history. */
@@ -768,7 +784,8 @@ export function applyReviewEdit(
 
   // Only choices that lost their window need a scalar projection. Never
   // transport all the window ranges on each keystroke.
-  const loose = (changed ?? old.map(r => r.index)).flatMap(i => {
+  if (withoutChoices.has(old)) withoutChoices.add(records);
+  const loose = withoutChoices.has(records) ? [] : (changed ?? old.map(r => r.index)).flatMap(i => {
     const r = old[i]!;
     return used.has(i) ? [] : r.choices.map(choice => ({ r, choice }));
   });
@@ -782,7 +799,7 @@ export function applyReviewEdit(
     });
     for (const [i, { r, choice }] of loose.entries()) {
       const [start, end, hit] = moved[i]!;
-      const j = hit ? -1 : items.findIndex(item => item.range.source_start <= start && end <= item.range.source_end);
+      const j = hit ? -1 : containingWindow(items, start, end);
       const into = records[j];
       const base = items[j]?.range.source_start;
       const relative = base === undefined ? null : { start: scalarOffset(start - base), end: scalarOffset(end - base), text: choice.source_span.text };
@@ -982,8 +999,11 @@ export function applyResult(
   error: 'response_invalid' | 'segment_changed' | 'no_basis' | 'not_storable' | null;
 } {
   const { index, body } = request;
-  const sourceHash = contentHash(String(body.source));
-  const targetHash = contentHash(String(body.target));
+  // Only reuse a native digest for exactly the text that was sent. A moved
+  // window or a modified request still needs an independent response check.
+  const item = segmentInputs(ctx.draft).items[index];
+  const sourceHash = item && body.source === item.sourceCore ? item.sourceHash : contentHash(String(body.source));
+  const targetHash = item && body.target === item.targetCore ? item.targetHash : contentHash(String(body.target));
   const repObj = report as Report | null | undefined;
   if (repObj?.source_revision !== sourceHash || repObj?.target_revision !== targetHash) {
     return { long, basis: ctx.basis, secondRequest: false, error: 'response_invalid' };
@@ -997,7 +1017,6 @@ export function applyResult(
     secondRequest = false,
   ) => ({ long: next, basis: nextBasis, secondRequest, error });
   const record = long.records[index];
-  const item = segmentInputs(ctx.draft).items[index];
   if (!record || !item || body.direction !== directionOf(ctx.draft) || item.sourceHash !== sourceHash || item.targetHash !== targetHash
     || record.source_hash !== sourceHash || record.target_hash !== targetHash) return out('segment_changed');
   if (!basis) return out('no_basis');
