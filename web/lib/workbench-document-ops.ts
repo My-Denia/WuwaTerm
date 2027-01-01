@@ -906,6 +906,36 @@ export function applyTargetSpansReplacement(
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
 
+/**
+ * Whether `translateInReviewDocument` may take the single-request quick path
+ * instead of the unit-planned translation run. Only unstructured plain prose
+ * within Core's single-request limit, with no omitted units, no multi-unit TM
+ * auto-reuse eligibility, and an empty or explicitly replaceable target may use
+ * it; every structured file (`structuredFormat` or `formatEnvelope`) and every
+ * partial/multi-unit manuscript goes through the unified run pipeline.
+ */
+export function allowsSingleRequestTranslation(input: {
+  source: string;
+  target: string;
+  workspaceMode: WorkbenchSnapshot['workspaceMode'];
+  structuredFormat: WorkbenchSnapshot['structuredFormat'];
+  formatEnvelope: WorkbenchSnapshot['formatEnvelope'];
+  unitCount: number;
+  omittedCount: number;
+  hasTmEntries: boolean;
+  replace: boolean;
+  priorQuick: boolean;
+}): boolean {
+  if (input.structuredFormat !== null || input.formatEnvelope !== null) return false;
+  if (scalarLength(input.source) > 2000) return false;
+  if (input.omittedCount > 0) return false;
+  const manuscript = input.workspaceMode === 'manuscript';
+  const hasTarget = !!input.target.trim();
+  const targetAllowsQuick = !hasTarget || !manuscript || input.replace || input.priorQuick;
+  const noMultiUnitTm = !manuscript || input.unitCount <= 1 || !input.hasTmEntries;
+  return targetAllowsQuick && noMultiUnitTm;
+}
+
 export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean; replace?: boolean } = {}): Promise<void> {
   const state = host.getState();
   const { draft, phase, translating, tmPreparing, run, pairTranslating } = state;
@@ -921,12 +951,21 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   ) return;
   // The same unit plan applies to a reopened file, a fresh edit and an undo.
   // Replacing means the user explicitly chose the whole manuscript.
-  const replace = !!target.trim() && options.replace;
-  const manuscript = state.workspaceMode === 'manuscript';
+  const replace = !!target.trim() && !!options.replace;
   const priorQuick = !!target.trim() && quickReplies.has(draft);
-  // Each file slot needs its own reply for export, even in a short manuscript.
-  if ((state.structuredFormat?.slotCount ?? 0) > 1 || scalarLength(source) > 2000 || documentOf(draft).overview.omitted ||
-      (manuscript && (host.currentTmEntries().length && documentOf(draft).info.count > 1 || (!replace && target.trim() && !priorQuick)))) {
+  const doc = documentOf(draft);
+  if (!allowsSingleRequestTranslation({
+    source,
+    target,
+    workspaceMode: state.workspaceMode,
+    structuredFormat: state.structuredFormat,
+    formatEnvelope: state.formatEnvelope,
+    unitCount: doc.info.count,
+    omittedCount: doc.overview.omitted,
+    hasTmEntries: host.currentTmEntries().length > 0,
+    replace,
+    priorQuick,
+  })) {
     if (replace || priorQuick) await host.replaceTranslationByRun();
     else await host.startTranslateRun();
     return;

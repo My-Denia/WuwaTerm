@@ -355,7 +355,7 @@ def _capture_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
             ],
         ),
         # The locked job: the deployment modules only, on the stealing scheduler
-        # with eight processes.
+        # with four processes and slowest-test reporting.
         (
             [
                 "--only",
@@ -364,7 +364,9 @@ def _capture_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
                 "deploy",
                 "--parallel=worksteal",
                 "--workers",
-                "8",
+                "4",
+                "--durations",
+                "15",
             ],
             [
                 "-m",
@@ -372,9 +374,10 @@ def _capture_commands(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
                 "-m",
                 "not cross_component and deploy_subprocess",
                 "-n",
-                "8",
+                "4",
                 "--dist",
                 "worksteal",
+                "--durations=15",
             ],
         ),
     ],
@@ -407,11 +410,28 @@ def test_workers_without_parallel_fails_and_runs_nothing(
     monkeypatch.setattr(validate.subprocess, "run", runner_mock)
 
     with pytest.raises(SystemExit) as exc_info:
-        validate.main(["--workers", "8"])
+        validate.main(["--workers", "4"])
 
     assert exc_info.value.code != 0
     runner_mock.assert_not_called()
     assert "--workers needs --parallel" in capsys.readouterr().err
+
+
+def test_durations_rejects_invalid_combinations(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner_mock = MagicMock()
+    monkeypatch.setattr(validate.subprocess, "run", runner_mock)
+    for argv, expected in (
+        (["--durations", "-1"], "--durations must be non-negative"),
+        (["--quick", "--durations", "10"], "--durations cannot be combined with --quick"),
+        (["--only", "ruff", "--durations", "10"], "--durations cannot be combined with --only 'ruff'"),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            validate.main(argv)
+        assert exc_info.value.code != 0
+        assert expected in capsys.readouterr().err
+    runner_mock.assert_not_called()
 
 
 class _CollectedItem:

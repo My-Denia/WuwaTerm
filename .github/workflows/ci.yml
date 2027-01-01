@@ -405,7 +405,9 @@ jobs:
       # installs the runtime image's serving extras. Those modules are minutes
       # long, so the stealing scheduler hands tests out one at a time instead of
       # idling workers behind one module.
-      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 8
+      # Four workers match the 4-vCPU runner to avoid 8-worker import contention
+      # on startup; --durations 15 surfaces any slow tail tests in CI logs.
+      - run: .venv/bin/python scripts/validate.py --suite deploy --parallel=worksteal --workers 4 --durations 15
 
   web-contract:
     needs: [source, native-wheel]

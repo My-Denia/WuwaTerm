@@ -275,7 +275,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const working = () => plan.staged?.draft ?? host.getState().draft;
   const sentDraft = working();
   const snapshot = documentOf(sentDraft);
-  const planned = planUnits(snapshot, { split: !!host.getState().structuredFormat });
+  const planned = planUnits(snapshot, { split: !!(host.getState().structuredFormat || host.getState().formatEnvelope) });
   const scope = planned.pending.map(({ start, end }) => ({ start, end }));
   if (!scope.length) {
     finishDone();

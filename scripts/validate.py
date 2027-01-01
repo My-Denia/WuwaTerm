@@ -151,6 +151,7 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
     parallel = getattr(args, "parallel", None)
     workers = getattr(args, "workers", None)
     cov = getattr(args, "cov", False)
+    durations = getattr(args, "durations", None)
     steps = [
         Step(
             step.name,
@@ -160,7 +161,12 @@ def selected_steps(args: argparse.Namespace) -> list[Step]:
                 else step.meaning
             ),
             pytest_argv(
-                step.argv, suite=suite, parallel=parallel, workers=workers, cov=cov
+                step.argv,
+                suite=suite,
+                parallel=parallel,
+                workers=workers,
+                cov=cov,
+                durations=durations,
             )
             if step.name == "pytest"
             else step.argv,
@@ -178,6 +184,7 @@ def pytest_argv(
     parallel: str | None,
     workers: int | None,
     cov: bool,
+    durations: int | None = None,
 ) -> list[str]:
     extended = list(argv)
     selection = SUITE_SELECTION[suite]
@@ -187,6 +194,8 @@ def pytest_argv(
         extended += ["-n", "auto" if workers is None else str(workers), "--dist", parallel]
     if cov:
         extended += ["--cov=src", "--cov-report=term-missing"]
+    if durations is not None:
+        extended += [f"--durations={durations}"]
     return extended
 
 
@@ -281,6 +290,12 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--durations",
+        type=int,
+        metavar="N",
+        help="pass --durations=N to pytest to report the N slowest tests",
+    )
+    parser.add_argument(
         "--only",
         metavar="NAME",
         help="run a single step by name",
@@ -297,6 +312,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             f"--cov cannot be combined with --only {args.only!r} (coverage applies only to the pytest step)"
         )
+    if args.durations is not None:
+        if args.durations < 0:
+            parser.error("--durations must be non-negative")
+        if args.quick:
+            parser.error("--durations cannot be combined with --quick")
+        if args.only and args.only != "pytest":
+            parser.error(
+                f"--durations cannot be combined with --only {args.only!r}"
+            )
 
     steps = selected_steps(args)
     if args.list_only:

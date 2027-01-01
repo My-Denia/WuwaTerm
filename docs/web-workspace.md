@@ -48,6 +48,7 @@ sync from the old repository would have to re-apply them:
   action, the change classifier and the Playwright installer now live in the
   root `.github/` (`web.yml`,
   `web-dependency-audit.yml`, `actions/setup-node-env`,
+  `scripts/web-browser-shards.mjs`,
   `scripts/web-classify-ci-changes.mjs`,
   `scripts/install-playwright-chromium.sh`), because GitHub only runs
   workflows from the repository root. The CodeQL advanced configuration is not
