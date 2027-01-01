@@ -655,9 +655,13 @@ def select_query_hits(
             ):
                 continue
             if not cjk and not hit.graph_anchor_count:
-                if hit.matched_probe_count < 2 and not short_query:
+                # A single short fragment in prose is weaker than a typed
+                # prefix. Longer names and token lists retain partial recall.
+                if not short_query and hit.matched_probe_count < 2 and hit.matched_char_len < 6:
                     continue
-                if not corroborated and spans and all(text[a:b].islower() for a, b in spans):
+                if not corroborated and spans and all(
+                    text[a:b].islower() or is_homograph_risk_surface(text[a:b]) for a, b in spans
+                ):
                     continue
         elif is_single_cjk_char(hit.source_surface):
             # Reuse the review classifier, including names followed by a title.
