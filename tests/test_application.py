@@ -497,6 +497,7 @@ def test_plural_reference_and_dictionary_miss_direction_contract(monkeypatch, sa
     service, translator = build_pair(sample_db)
     calls: list[tuple[str, object]] = []
     enable_mock_llm(monkeypatch, calls, lambda lt, _locks: lt)
+    monkeypatch.setattr(translator, "lock_terms", lambda *a, **kw: pytest.fail("second term scan"))
     outcome = _run_job(service, translator, "Resonators", job_kwargs={"forced_to_chinese": forced_to_chinese})
     assert outcome.kind == KIND_LLM
     assert [(zh, en) for _ph, zh, en in calls[0][1]] == expected_locks

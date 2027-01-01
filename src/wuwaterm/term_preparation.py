@@ -191,6 +191,7 @@ class PreparedTerms:
     locked_text: str
     locks: tuple[Lock, ...]
     references: tuple[TermReference, ...]
+    has_dictionary_locks: bool | None = None
 
 
 def new_placeholder_prefix(source_text: str) -> str:
@@ -1780,6 +1781,11 @@ def prepare_term_segment(
         )
     else:
         selected = list(preselected_spans)
+    # Capture the deterministic lock decision before model-only filtering,
+    # extended matches and conversion of ordinary terms to soft references.
+    has_dictionary_locks = any(
+        not _span_matches_surface_set(span, reference_only) for span in selected
+    )
     if to_chinese is not None:
         selected = [
             span
@@ -2073,9 +2079,10 @@ def prepare_term_segment(
                 references,
                 placeholder_prefix=placeholder_prefix,
                 placeholder_offset=placeholder_offset,
-            )
+            ),
+            has_dictionary_locks=has_dictionary_locks,
         )
-    return PreparedTerms(assembled_text, tuple(locks), tuple(references))
+    return PreparedTerms(assembled_text, tuple(locks), tuple(references), has_dictionary_locks)
 
 
 def prepare_protected_terms(

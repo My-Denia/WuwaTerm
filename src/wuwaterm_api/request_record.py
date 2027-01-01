@@ -208,12 +208,15 @@ def log_request_completed(
     vocabulary (see :mod:`wuwaterm.request_trace`), so it adds no exposure: a
     caller cannot put anything into it.
     """
-    LOGGER.info(
+    route = route_label(request)
+    quiet_probe = status_code == 200 and route in {"/healthz", "/metrics"}
+    log = LOGGER.debug if quiet_probe else LOGGER.info
+    log(
         "request complete request_id=%s method=%s route=%s status=%s "
         "duration_ms=%.1f device=%s%s",
         request_id,
         method_label(request),
-        route_label(request),
+        route,
         status_code,
         elapsed_seconds * 1000.0,
         log_principal(request),

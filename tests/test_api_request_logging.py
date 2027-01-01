@@ -836,6 +836,19 @@ def test_a_target_shortened_by_either_bound_says_so(tmp_path, sample_db):
     assert not whole_rec["route"].endswith("~") and "a" * 40 in whole_rec["route"]
 
 
+def test_only_successful_liveness_and_metrics_are_debug(tmp_path, sample_db):
+    app, _ = build_app(tmp_path, sample_db, metrics_enabled=True)
+    with captured_records() as captured:
+        assert get(app, "/healthz").status_code == 200
+        assert get(app, "/metrics").status_code == 200
+        assert get(app, "/readyz").status_code == 200
+        assert request(app, "DELETE", "/healthz").status_code == 405
+    assert [
+        record.levelno for record in captured.records
+        if record.getMessage().startswith(COMPLETION_PREFIX)
+    ] == [logging.DEBUG, logging.DEBUG, logging.INFO, logging.INFO]
+
+
 def test_an_unsupported_method_on_a_known_route_is_named_by_its_template(tmp_path, sample_db):
     app, _ = build_app(tmp_path, sample_db)
     response, record, _ = _capture_completion(lambda: request(app, "DELETE", "/healthz"))

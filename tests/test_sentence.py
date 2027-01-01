@@ -1367,7 +1367,6 @@ def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
     assert asyncio.run(translator.translate_async("New Echoes", to_chinese=False)) == "New Echoes"
     assert asyncio.run(translator.translate_async("新的声骸", to_chinese=False)) == "新的Echo"
 
-    from wuwaterm.application import _has_locked_terms
     from wuwaterm.sentence import exact_lockable_sources, select_term_spans
     from wuwaterm.term_matching import uninflected_english_surfaces
 
@@ -1379,7 +1378,8 @@ def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
     assert select_term_spans(text, lockable, text, 0, uninflected=uninflected) == []
     inflected = select_term_spans(text, lockable, text, 0, allow_plural_inflection=True, uninflected=uninflected)
     assert [s.source for s in inflected] == ["Resonators", "Terminals"] and [s.official[0] for s in inflected] == ["共鸣者", "终端"]
-    assert _has_locked_terms(translator, text) is False and _has_locked_terms(translator, "Resonators") is False and _has_locked_terms(translator, "Resonator") is True
+    assert not translator.lock_terms("Resonators").locks
+    assert translator.lock_terms("Resonator").locks
 
 
 def test_plural_trigger_table_via_select_term_spans():

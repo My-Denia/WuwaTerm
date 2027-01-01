@@ -80,11 +80,11 @@ class _FakeStreamTranslator:
 
         return preferred_exact_entry(service, prepared)
 
-    async def translate_async(self, text: str, **kwargs: Any) -> str:
+    async def translate_prepared_async(self, text: str, **kwargs: Any) -> tuple[str, bool]:
         self.calls.append(text)
         if self._handler is not None:
-            return await self._handler(text, **kwargs)
-        return f"ZH:{text}"
+            return await self._handler(text, **kwargs), False
+        return f"ZH:{text}", False
 
     async def aclose(self) -> None:
         return None

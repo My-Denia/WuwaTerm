@@ -93,10 +93,14 @@ does not need to change for that extension.
 still see that a device existed and when it was withdrawn. The request path
 re-checks liveness at three points after the initial verification snapshot:
 
-1. Admission: `record_use` stamps `last_used_at` with an UPDATE guarded by
-   `revoked_at IS NULL` and returns the affected row count. A count other
-   than 1 means the device was revoked (or removed) between verification and
-   admission; the request is rejected 401 rather than served on a snapshot.
+1. Admission: `record_use` checks the live row on every request. The first
+   admission per device stamps `last_used_at` with an UPDATE guarded by
+   `revoked_at IS NULL`. For 60 seconds after each successful commit, the same
+   store instance uses a read-only `is_active` lookup instead. Only the write
+   time is remembered, using a monotonic clock. The displayed last use is
+   approximate and a restart or another process can stamp it sooner.
+   Both paths return 1 for a live device and 0 for a revoked or removed
+   device, which is rejected with 401.
    The rate limiter runs before `record_use`, so a request that will be
    refused cannot drive an unbounded stream of writes into the store.
 2. Before the model call: a cheap `is_active` read, so a device revoked
@@ -133,8 +137,8 @@ request).
 The exact scope of that property: `mode=ro` protects the MAIN DATABASE FILE.
 Reading a WAL database still uses the `-shm` index and can recreate the
 `-shm`/`-wal` sidecars if the last writer removed them, so the directory must
-stay writable -- which it must be anyway, since `record_use` writes on every
-admitted request. The sidecars carry no schema and cannot resurrect a deleted
+stay writable for both reads and periodic usage stamps.
+The sidecars carry no schema and cannot resurrect a deleted
 store. WAL is also what lets a request-path read proceed while a concurrent
 `revoke()` writes.
 
@@ -179,7 +183,7 @@ key, because both are part of it;
 - a REJECTED credential is never remembered, so an unknown device id and a
 wrong secret still pay a full derivation every time; the anti-enumeration
 dummy derivation is untouched;
-- `record_use` is still the write that decides admission, so a revocation
+- `record_use` still checks the live row at admission, so a revocation
 committing between verification and admission is still caught.
 
 Measured on one host, same session, 80 rounds each, this change against
@@ -287,7 +291,7 @@ chat allowlist, and no Telegram identity confers API access.
   `MIN_SECRET_LENGTH`, scrypt parameters, `_verify` compensating derivation,
   the verified-credential cache (`VERIFIER_CACHE_MAX_ENTRIES`,
   `_secret_digest`, `_remembered_verifier`/`_remember_verifier`),
-  `record_use` rowcount, `is_active`, `revoke`,
+  `record_use` admission check, `is_active`, `revoke`,
   legacy-path guard, `_restrict_permissions`,
   `_connect_readonly`/`_connect_existing`
 - `src/wuwaterm_api/app.py` -- `authenticated_device`, `require_scope`,
@@ -311,6 +315,7 @@ chat allowlist, and no Telegram identity confers API access.
   `test_a_repeated_credential_is_verified_without_a_second_derivation`,
   `test_revocation_and_rotation_apply_immediately_after_a_cache_hit`,
   `test_record_use_reports_whether_a_live_row_was_stamped`,
+  `test_use_stamps_are_throttled_but_revocation_is_live`,
   `test_a_device_revoked_during_verification_is_refused`,
   `test_a_device_revoked_after_admission_is_refused_before_serving`,
   `test_a_missing_credential_store_is_never_created_by_a_request`,

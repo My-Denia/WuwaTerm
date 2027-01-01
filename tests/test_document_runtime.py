@@ -63,10 +63,10 @@ def test_document_switches_model_and_dictionary_between_units(tmp_path, monkeypa
         else:
             # The response is still open, but the first unit is finished.
             await asyncio.wait_for(retired.wait(), timeout=5)
-        return llm_config.model
+        return llm_config.model, False
 
     monkeypatch.setattr(old.translator, "aclose", record_close)
-    monkeypatch.setattr(SentenceTranslator, "translate_async", translate)
+    monkeypatch.setattr(SentenceTranslator, "translate_prepared_async", translate)
     try:
         result = post(app, PATH, {
             "source": "第一段。今汐最后一段。",

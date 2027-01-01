@@ -259,6 +259,7 @@ class LockedSentence:
     # default keeps every existing LockedSentence call site and every
     # deterministic restore bit-identical.
     references: tuple[TermReference, ...] = ()
+    has_dictionary_locks: bool | None = None
 
     def restore(self, translated: str, *, to_en: bool = True) -> str:
         result = translated
@@ -1075,7 +1076,9 @@ class SentenceTranslator:
         references = prepared.references
         if to_chinese is False:
             references = with_official_casing(references, bundle.lowercase_english)
-        return LockedSentence(prepared.locked_text, prepared.locks, references)
+        return LockedSentence(
+            prepared.locked_text, prepared.locks, references, prepared.has_dictionary_locks
+        )
 
     def _lock_protected_terms(
         self,
@@ -1245,6 +1248,29 @@ class SentenceTranslator:
             official = exact.zh if to_chinese else exact.en
             if official:
                 return official
+        translated, _ = await self.translate_prepared_async(
+            text, prepared=prepared, to_chinese=to_chinese, before_llm_call=before_llm_call,
+            propagate_errors=propagate_errors, context=context, execution_budget=execution_budget,
+            retrieval_mode=retrieval_mode, llm_config=llm_config, on_draft=on_draft, offload=offload,
+        )
+        return translated
+
+    async def translate_prepared_async(
+        self,
+        text: str,
+        *,
+        prepared: str,
+        to_chinese: bool,
+        before_llm_call: LlmCallGuard | None = None,
+        propagate_errors: bool = True,
+        context: TranslationContextProtocol | None = None,
+        execution_budget: OperationExecutionBudget | None = None,
+        retrieval_mode: str | None = None,
+        llm_config: LlmRuntimeConfig | None = None,
+        on_draft: Callable[[str], None] | None = None,
+        offload: Callable[..., Awaitable[Any]] | None = None,
+    ) -> tuple[str, bool | None]:
+        """Translate after dictionary lookup, returning the prepared text's lock signal."""
         effective_config = self._resolve_llm_config(llm_config)
         is_configured = (
             effective_config.is_configured()
@@ -1257,7 +1283,7 @@ class SentenceTranslator:
                 allow_plural_inflection=to_chinese,
                 allow_nfkc_spelling=True,
             )
-            return locked.restore(locked.locked_text, to_en=not to_chinese)
+            return locked.restore(locked.locked_text, to_en=not to_chinese), bool(locked.locks)
         # Preserve request-level vs bound llm_config distinction downstream so
         # constructor explicit timeout is never overridden by self._llm_config.
         request_cfg_kwargs: dict[str, Any] = (
@@ -1304,7 +1330,7 @@ class SentenceTranslator:
             translated = await request.send(
                 timeout_seconds=effective_timeout, **draft_kwargs
             )
-            return await self._finalize_translated_text(
+            result = await self._finalize_translated_text(
                 request,
                 text,
                 translated,
@@ -1312,13 +1338,16 @@ class SentenceTranslator:
                 budget=budget,
                 execution_budget=op_budget,
             )
+            # A rewritten speaker prefix or normalized spelling may match
+            # different terms than the original text sent to the model.
+            return result, unit.locked.has_dictionary_locks if text == prepared else None
         except LLMTranslationError as exc:
             if propagate_errors:
                 raise
             # Swallowed here by contract (caller gets the notice text), so
             # this is the only place the failure reason can reach the logs.
             log_llm_failure(safe_llm_failure_diagnostic(exc))
-            return exc.user_message
+            return exc.user_message, None
 
     def _segment_request(
         self,

@@ -285,28 +285,18 @@ using it.
 The Compose file declares two things for `wuwaterm-api` that the image must not
 carry, and it declares them there rather than in `deploy/Dockerfile` on purpose.
 
-The probe is a **liveness** check, not readiness:
-
-```yaml
-healthcheck:
-  test: [CMD-SHELL, python -c "… open('http://127.0.0.1:' + <port> + '/healthz') …"]
-  interval: 30s
-  timeout: 5s
-  retries: 3
-  start_period: 15s
-```
+The [Compose liveness probe](../deploy/docker-compose.yml) runs every 60 seconds
+with a 5-second timeout and a 15-second start period. Three consecutive failures
+mark the container unhealthy. Allow about three minutes for detection.
 
 It asks `GET /healthz`, never `GET /readyz`. `readyz` reads the terminology
 database and the credential store, so a `terms.db` rotation that leaves the
 dictionary unreadable for a few seconds would mark the container unhealthy and
 turn an ordinary update into what looks like a broken service. Readiness is the
 deploy gate and is asked once by the updater; health is a standing question and
-is asked by the daemon. The
-probe uses the image's own interpreter and the port the container was actually
-given (`WUWATERM_API_PORT`), so neither default is restated in the Compose file,
-and it opens the connection through an explicitly empty proxy handler: this
-service inherits the operator's `.env`, and a host that sets `HTTP_PROXY` would
-otherwise send a loopback probe through the proxy and fail it.
+is asked by the daemon. The runtime image's Bash opens a direct TCP connection
+to the configured loopback address and port, bypassing proxy settings and
+Python startup. Only an HTTP 200 status line passes.
 
 `deploy/Dockerfile` must not gain a `HEALTHCHECK` line: an image-level probe
 would also apply to the builder and to every `device` one-shot container that
@@ -505,9 +495,9 @@ export WUWATERM_STATE_ROOT=/opt/wuwaterm
 docker compose -f deploy/docker-compose.yml logs --since 30m wuwaterm-api
 ```
 
-At `INFO`, the default, every HTTP request produces exactly one **completion
-record**, one line, always the same fields, recognisable by the words `request
-complete`:
+Each HTTP request produces one **completion record**. The default `INFO` level
+shows all of them except HTTP 200 responses from `/healthz` and `/metrics`,
+which use `DEBUG`. Look for `request complete` in the log.
 
 ```
 2026-01-01 00:00:00,000 INFO wuwaterm_api request complete request_id=<32 hex> method=POST route=/v1/translations status=200 duration_ms=41.2 device=id:<8 hex>
@@ -588,11 +578,8 @@ A successful finish does not verify semantic completeness of the translation.
 
 A request can therefore produce several lines in total, and a collector must
 select on `request complete` rather than assume every line has that record's
-fields. Every
-request produces the completion record, including the unauthenticated
-`/healthz` and `/readyz` probes, so a monitor polling those is visible in the
-volume. Raising the level above `INFO` drops all of them — that is the trade
-that setting is for, and correlation goes with them.
+fields. All `/readyz` responses and unsuccessful probes remain visible at
+`INFO`. Request counters include probes regardless of the log level.
 
 ### What Each Model Call Produced
 
@@ -786,8 +773,7 @@ the traceback rather than after it: the exception passes through the recording
 middleware on its way to the handler that renders the `500`. The two are tied
 together by the same `request_id`.
 
-`WUWATERM_API_LOG_LEVEL` sets how much is written; `INFO` is the default and is
-the level these records are emitted at. `WARNING` keeps the failures and drops
+`WUWATERM_API_LOG_LEVEL` defaults to `INFO`. `WARNING` keeps warnings and drops
 the per-request records. Like the chat adapter's own `WUWATERM_LOG_LEVEL` it is
 applied as the process level, so it governs third-party loggers too — except the
 HTTP client library, which is held at `WARNING` **or at this level, whichever is
