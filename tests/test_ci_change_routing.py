@@ -138,26 +138,19 @@ def test_test_infrastructure_selects_the_contracts():
         assert {"web", "windows", "telegram"} <= _selected(result), path
 
 
-def test_web_workspace_selects_no_core_job():
+def test_web_workspace_selects_only_the_web_contract():
     result = routing.route(["web/app/page.tsx"])
-    assert result["mode"] == "none"
-    assert _selected(result) == set()
-
-
-def test_web_contract_data_is_covered_by_web_ci_without_core_wheel():
-    for path in ("web/contracts/backend-ref.txt", "web/contracts/windows-ref.txt", "web/contracts/manuscript-v8/SPEC.md"):
-        result = routing.route([path])
-        assert result["mode"] == "none", path
-        assert _selected(result) == set(), path
-
-
-def test_mixed_core_and_web_change_still_runs_web_contract():
-    result = routing.route(["web/lib/workbench-document-ops.ts", "src/wuwaterm_api/app.py"])
     assert result["mode"] == "changes"
-    assert {"native", "test", "lock", "web"} <= _selected(result)
+    assert _selected(result) == {"native", "web"}
 
 
-def test_web_documentation_keeps_only_the_docs_gate():
+def test_web_contract_data_still_selects_the_web_contract():
+    for path in ("web/contracts/backend-ref.txt", "web/contracts/windows-ref.txt"):
+        result = routing.route([path])
+        assert _selected(result) == {"native", "web"}, path
+
+
+def test_web_documentation_skips_the_web_contract():
     for path in (
         "web/README.md",
         "web/docs/self-hosting.md",
@@ -186,14 +179,14 @@ def test_web_workspace_and_web_ci_files_push_together():
         "web/app/page.tsx",
         ".github/workflows/web.yml",
     ])
-    assert result["mode"] == "none"
-    assert _selected(result) == set()
+    assert result["mode"] == "changes"
+    assert _selected(result) == {"native", "web"}
 
 
 def test_pure_web_push_routes_like_a_pull_request():
     result = routing.route_push(["web/app/page.tsx", "web/package-lock.json"])
-    assert result["mode"] == "none"
-    assert _selected(result) == set()
+    assert result["mode"] == "changes"
+    assert _selected(result) == {"native", "web"}
 
 
 def test_mixed_or_empty_push_keeps_everything():

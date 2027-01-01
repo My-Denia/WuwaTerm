@@ -9,7 +9,7 @@ import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
 import { encodeState } from '../lib/ownership-state.ts';
 import { pairSegments } from '../lib/segmentation.ts';
-import { editorKernel } from '../lib/structure-worker-client.ts';
+import { editorKernel, setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
 import { structurePlan, structureViews } from '../lib/structure-layer.ts';
 import { canonicalOf, createWorkbenchController } from '../lib/workbench-controller.ts';
 import { allowsSingleRequestTranslation } from '../lib/workbench-document-ops.ts';
@@ -77,6 +77,38 @@ test('allowsSingleRequestTranslation whitelists only unstructured short plain pr
   assert.equal(allowsSingleRequestTranslation({ ...base, target: 'Hand translation.', replace: true }), true);
   assert.equal(allowsSingleRequestTranslation({ ...base, target: 'Quick reply.', priorQuick: true }), true);
   assert.equal(allowsSingleRequestTranslation({ ...base, workspaceMode: 'quick', target: 'Old quick.' }), true);
+});
+
+test('reopened formatEnvelope-only structured manuscript keeps per-slot translation scopes when structuredFormat is unavailable', async t => {
+  const maker = createWorkbenchController({ initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION] });
+  t.after(() => maker.dispose());
+  assert.equal((await maker.importFile(fileFromText('lines.csv', 'id,zh,en\r\n1,今汐,\r\n2,声骸,\r\n'))).status, 'imported');
+  const saved = maker.save().content;
+
+  const scopes = [];
+  setSharedTextKernelClientOverride({
+    formatsParse: async () => ({ ok: false, reason: 'wasm_load_failed' }),
+  });
+  t.after(() => setSharedTextKernelClientOverride(null));
+
+  const reopened = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
+    streamPost: async (_path, body) => {
+      scopes.push(body.scope);
+      return documentResponse(body, text => text.replace('今汐', 'Jinhsi').replace('声骸', 'Echo'));
+    },
+  });
+  t.after(() => reopened.dispose());
+
+  assert.equal((await reopened.importFile(fileFromText('wuwaterm-manuscript.json', saved))).status, 'imported');
+  assert.equal(reopened.getSnapshot().structuredFormat, null);
+  assert.equal(reopened.getSnapshot().formatEnvelope?.kind, 'csv');
+
+  await reopened.translateInReview();
+  await waitDone(reopened);
+  assert.deepEqual(scopes, [[{ start: 0, end: 2 }, { start: 4, end: 6 }]]);
+  assert.equal(reopened.getSnapshot().run.phase, 'done');
+  assert.equal(reopened.getSnapshot().draft.target, 'Jinhsi\n\nEcho');
 });
 
 test('translated oversized paragraphs with unequal sentence counts and paragraph shifts pair with 0 needs_manual_split, while pasting without record still prompts', async () => {

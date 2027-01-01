@@ -95,15 +95,12 @@ sync from the old repository would have to re-apply them:
 The Web workflow classifies repository-root paths. A path under `web/` is a
 Web change, a path outside it is another component's change and runs no Web
 job, and an unknown path inside `web/` or an unreadable diff runs everything.
-Core CI does the mirror: non-documentation `web/**` changes and the Web CI
-files at the repository root select no Core job because the Web workflow runs
-Web build, checks, self-host, browser and contract validation itself, while Web
-documentation (Markdown outside `web/contracts/`, `LICENSE`, `licenses/`) keeps
-only Core's cheap docs gate. Any change outside `web/` (Core, `contracts/`,
-pins) still runs Core CI's `API to Web contract` against both the released Web
-pin and the same-commit `web/` workspace. A push to `main` keeps the full Core
-set unless every changed path is one of those Web paths. The release receipt
-still binds only a full Core run.
+Core CI does the mirror: `web/**` selects the Web contract, except Web
+documentation (Markdown, `LICENSE`, `licenses/`), which keeps only the cheap
+docs gate, and the Web CI files that live at the repository root, which select
+no Core job because the Web workflow covers them. A push to `main` keeps the
+full Core set unless every changed path is one of those Web paths. The release
+receipt still binds only a full Core run.
 
 ## Release boundary
 
