@@ -334,6 +334,9 @@ jobs:
           from wuwaterm.native_kernel import require_native_module
           assert require_native_module().SOURCE_COMMIT == os.environ["SOURCE_COMMIT"]
           PY
+      - name: Install Web locked runtime dependencies
+        working-directory: web
+        run: npm ci --omit=dev --ignore-scripts
       - run: npm run test:contract
         working-directory: web
         env:

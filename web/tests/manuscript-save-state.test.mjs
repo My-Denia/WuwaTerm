@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { canonicalDigest, canonicalDigestAsync, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
-import { sha256Hex, sha256HexAsync } from '../lib/sha256.js';
+import { sha256Hex, sha256HexAsync } from '../lib/review-report.js';
 import { canonicalOf, createWorkbenchController } from '../lib/workbench-controller.ts';
 import { candidate, fixture, freshApiReport } from './fixtures/manuscript.mjs';
 

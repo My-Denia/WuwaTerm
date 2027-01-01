@@ -6,7 +6,7 @@ import { segmentInputs } from './long-review.ts';
 import { documentOf, releaseDocument, setDocument } from './draft-ownership.ts';
 import { validFormatEnvelope } from './manuscript.js';
 import { Document } from './ownership.ts';
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './review-report.js';
 import type { Direction, Draft, FormatEnvelopeV6, LongState, ParagraphProtectionEntry } from './workbench-model.ts';
 import {
   StructuredFormatError,

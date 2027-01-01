@@ -1,4 +1,6 @@
 // @ts-check
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { offsets } from './text-offsets.js';
 /**
  * @typedef {import('./workbench-model.ts').Report} Report
@@ -8,16 +10,49 @@ import { offsets } from './text-offsets.js';
  */
 
 const ALL_PASSED = '全部通过';
+const UTF8_ENCODER = new TextEncoder();
+const HASH_CHUNK = new Uint8Array(65_536);
 
 /** @param {ArrayBuffer} bytes */
 function hexSha256(bytes) {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Synchronous lowercase hex SHA-256 of UTF-8 text or raw bytes, backed by `@noble/hashes`.
+ * Streams strings through a reusable 64 KiB chunk buffer via `TextEncoder.encodeInto` to avoid
+ * allocating a full-size UTF-8 copy on large manuscripts. Works identically in browsers
+ * (including non-HTTPS self-host), Node, and Workers.
+ * @param {string | Uint8Array} input
+ * @returns {string}
+ */
+export function sha256Hex(input) {
+  if (typeof input !== 'string') return bytesToHex(sha256(input));
+  const hash = sha256.create();
+  for (let pos = 0; pos < input.length;) {
+    const { read, written } = UTF8_ENCODER.encodeInto(pos === 0 ? input : input.slice(pos), HASH_CHUNK);
+    if (written > 0) hash.update(HASH_CHUNK.subarray(0, written));
+    pos += read;
+  }
+  return bytesToHex(hash.digest());
+}
+
+/**
+ * Asynchronous lowercase hex SHA-256 using native Web Crypto `crypto.subtle.digest`,
+ * falling back to synchronous `sha256Hex` when SubtleCrypto is absent (non-HTTPS browser).
+ * @param {string | Uint8Array} input
+ * @returns {Promise<string>}
+ */
+export async function sha256HexAsync(input) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return sha256Hex(input);
+  const bytes = typeof input === 'string' ? UTF8_ENCODER.encode(input) : input;
+  return hexSha256(await subtle.digest('SHA-256', /** @type {BufferSource} */ (bytes)));
+}
+
 /** @param {string} text @returns {Promise<string>} */
 export async function revisionOf(text) {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return hexSha256(digest);
+  return sha256HexAsync(text);
 }
 
 /**

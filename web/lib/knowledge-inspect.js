@@ -1,7 +1,20 @@
 // @ts-check
 // knowledge-inspect-v1 wire rules (Core PR #668).
 // Pure and browser-safe: zero runtime .ts imports; every length is counted in Unicode scalars (Array.from), as Core does.
-import { wireShape } from './wire-pick.js';
+import {
+  matches,
+  schemaKeys,
+  z,
+  zCount,
+  zFiniteNumber,
+  zHex64,
+  zNonBlankSafeText,
+  zNullableNoControl,
+  zNullableSafeText,
+  zRequestId,
+  zSafeNoControl,
+  zSafeText,
+} from './wire-schema.js';
 
 export const CAPABILITY_KNOWLEDGE_INSPECT = 'knowledge-inspect-v1';
 
@@ -37,135 +50,137 @@ export const KNOWLEDGE_INSPECT_LIMITS = Object.freeze({
   maxRelations: 16,
 });
 
-const CLIENT_REQUEST_KEYS = Object.freeze(['surface', 'direction', 'context_excerpt', 'include_examples', 'limit']);
+const REQUEST_SCHEMA = z.strictObject({
+  surface: zNonBlankSafeText(KNOWLEDGE_INSPECT_LIMITS.surface),
+  direction: z.optional(z.nullable(z.enum(KNOWLEDGE_INSPECT_DIRECTIONS))),
+  context_excerpt: z.optional(z.nullable(zSafeText(KNOWLEDGE_INSPECT_LIMITS.contextExcerpt))),
+  include_examples: z.optional(z.boolean()),
+  limit: z.optional(z.int().check(
+    z.gte(KNOWLEDGE_INSPECT_LIMITS.minExamples),
+    z.lte(KNOWLEDGE_INSPECT_LIMITS.maxExamples),
+  )),
+});
+
+const DICTIONARY_META_SCHEMA = z.strictObject({
+  revision: zHex64,
+  schema_version: zNullableNoControl(),
+  source_commit: zNullableNoControl(),
+  source_game_version: zNullableNoControl(),
+});
+
+const OFFICIAL_MATCH_SCHEMA = z.strictObject({
+  zh: zNonBlankSafeText(2_000),
+  en: zNonBlankSafeText(2_000),
+  ja: zNullableSafeText(2_000),
+  ko: zNullableSafeText(2_000),
+  category: zSafeNoControl(256),
+  dictionary: DICTIONARY_META_SCHEMA,
+});
+
+const DOSSIER_RELATION_SCHEMA = z.strictObject({
+  relation_type: zSafeNoControl(256),
+  target: zSafeText(512),
+  label_zh: zSafeText(512),
+  label_en: zSafeText(512),
+});
+
+const DOSSIER_SCHEMA = z.strictObject({
+  card_id: zSafeNoControl(512),
+  entity_id: zSafeNoControl(512),
+  entity_type: zSafeNoControl(256),
+  field_role: zSafeNoControl(256),
+  zh: zSafeText(512),
+  zh_hant: zSafeText(512),
+  en: zSafeText(512),
+  pronoun: zSafeText(128),
+  summary: zSafeText(1_000),
+  relations: z.array(DOSSIER_RELATION_SCHEMA).check(z.maxLength(KNOWLEDGE_INSPECT_LIMITS.maxDossierRelations)),
+});
+
+const SENSE_SCHEMA = z.strictObject({
+  surface: zSafeText(512),
+  en_norm: zSafeText(512),
+  field_role: zSafeNoControl(256),
+  key_family: zSafeNoControl(256),
+  occurrence_count: zCount,
+  is_multi_translation: z.boolean(),
+  is_multi_role: z.boolean(),
+});
+
+const PHRASE_SCHEMA = z.strictObject({
+  phrase_zh: zSafeText(512),
+  phrase_en: zSafeText(512),
+  support: zCount,
+  dice: zFiniteNumber,
+  pmi: zFiniteNumber,
+});
+
+const RELATION_SCHEMA = z.strictObject({
+  relation_type: zSafeNoControl(256),
+  direction: z.enum(KNOWLEDGE_INSPECT_RELATION_DIRECTIONS),
+  related_entity_id: zSafeNoControl(512),
+  related_zh: zSafeText(512),
+  related_en: zSafeText(512),
+  source_file: zSafeNoControl(1_024),
+});
+
+const DIALOGUE_INFO_SCHEMA = z.strictObject({
+  state_key: zSafeNoControl(256),
+  speaker_zh: zNullableSafeText(256),
+  speaker_en: zNullableSafeText(256),
+  previous_zh: zNullableSafeText(512),
+  previous_en: zNullableSafeText(512),
+  following_zh: zNullableSafeText(512),
+  following_en: zNullableSafeText(512),
+});
+
+const EXAMPLE_SCHEMA = z.strictObject({
+  text_key: zSafeNoControl(512),
+  zh: zSafeText(1_000),
+  en: zSafeText(1_000),
+  match_kind: z.enum(KNOWLEDGE_INSPECT_EXAMPLE_MATCH_KINDS),
+  dialogue: z.nullable(DIALOGUE_INFO_SCHEMA),
+});
+
+export const KNOWLEDGE_INSPECT_SCHEMA = z.strictObject({
+  request_id: zRequestId,
+  surface: zNonBlankSafeText(KNOWLEDGE_INSPECT_LIMITS.surface),
+  provenance: z.nullable(z.enum(KNOWLEDGE_INSPECT_PROVENANCES)),
+  provenance_reason: zSafeText(512),
+  knowledge_status: z.enum(KNOWLEDGE_INSPECT_STATUSES),
+  knowledge_revision: z.nullable(zHex64),
+  official: z.nullable(OFFICIAL_MATCH_SCHEMA),
+  dossiers: z.array(DOSSIER_SCHEMA).check(z.maxLength(KNOWLEDGE_INSPECT_LIMITS.maxDossiers)),
+  senses: z.array(SENSE_SCHEMA).check(z.maxLength(KNOWLEDGE_INSPECT_LIMITS.maxSenses)),
+  phrases: z.array(PHRASE_SCHEMA).check(z.maxLength(KNOWLEDGE_INSPECT_LIMITS.maxPhrases)),
+  relations: z.array(RELATION_SCHEMA).check(z.maxLength(KNOWLEDGE_INSPECT_LIMITS.maxRelations)),
+  examples: z.array(EXAMPLE_SCHEMA),
+  examples_available: z.boolean(),
+  truncated: z.boolean(),
+  truncated_reason: z.nullable(z.enum(KNOWLEDGE_INSPECT_TRUNCATED_REASONS)),
+}).check(z.refine((body) => (
+  (body.official === null || body.provenance === 'official_confirmed')
+  && (body.provenance !== null || (body.official === null && body.knowledge_status === 'unavailable'))
+  && (body.truncated ? body.truncated_reason !== null : body.truncated_reason === null)
+)));
 
 /** Property-name sets of the Core OpenAPI wire schemas for knowledge-inspect-v1. */
 export const KNOWLEDGE_INSPECT_WIRE_KEYS = Object.freeze({
-  KnowledgeInspectRequestBody: CLIENT_REQUEST_KEYS,
-  KnowledgeInspectResponseBody: Object.freeze([
-    'request_id',
-    'surface',
-    'provenance',
-    'provenance_reason',
-    'knowledge_status',
-    'knowledge_revision',
-    'official',
-    'dossiers',
-    'senses',
-    'phrases',
-    'relations',
-    'examples',
-    'examples_available',
-    'truncated',
-    'truncated_reason',
-  ]),
-  InspectDictionaryMetaBody: Object.freeze([
-    'revision',
-    'schema_version',
-    'source_commit',
-    'source_game_version',
-  ]),
-  InspectOfficialMatchBody: Object.freeze(['zh', 'en', 'ja', 'ko', 'category', 'dictionary']),
-  InspectDossierRelationBody: Object.freeze(['relation_type', 'target', 'label_zh', 'label_en']),
-  InspectDossierBody: Object.freeze([
-    'card_id',
-    'entity_id',
-    'entity_type',
-    'field_role',
-    'zh',
-    'zh_hant',
-    'en',
-    'pronoun',
-    'summary',
-    'relations',
-  ]),
-  InspectSenseBody: Object.freeze([
-    'surface',
-    'en_norm',
-    'field_role',
-    'key_family',
-    'occurrence_count',
-    'is_multi_translation',
-    'is_multi_role',
-  ]),
-  InspectPhraseBody: Object.freeze(['phrase_zh', 'phrase_en', 'support', 'dice', 'pmi']),
-  InspectRelationBody: Object.freeze([
-    'relation_type',
-    'direction',
-    'related_entity_id',
-    'related_zh',
-    'related_en',
-    'source_file',
-  ]),
-  InspectDialogueInfoBody: Object.freeze([
-    'state_key',
-    'speaker_zh',
-    'speaker_en',
-    'previous_zh',
-    'previous_en',
-    'following_zh',
-    'following_en',
-  ]),
-  InspectExampleBody: Object.freeze(['text_key', 'zh', 'en', 'match_kind', 'dialogue']),
+  KnowledgeInspectRequestBody: schemaKeys(REQUEST_SCHEMA),
+  KnowledgeInspectResponseBody: schemaKeys(KNOWLEDGE_INSPECT_SCHEMA),
+  InspectDictionaryMetaBody: schemaKeys(DICTIONARY_META_SCHEMA),
+  InspectOfficialMatchBody: schemaKeys(OFFICIAL_MATCH_SCHEMA),
+  InspectDossierRelationBody: schemaKeys(DOSSIER_RELATION_SCHEMA),
+  InspectDossierBody: schemaKeys(DOSSIER_SCHEMA),
+  InspectSenseBody: schemaKeys(SENSE_SCHEMA),
+  InspectPhraseBody: schemaKeys(PHRASE_SCHEMA),
+  InspectRelationBody: schemaKeys(RELATION_SCHEMA),
+  InspectDialogueInfoBody: schemaKeys(DIALOGUE_INFO_SCHEMA),
+  InspectExampleBody: schemaKeys(EXAMPLE_SCHEMA),
 });
-
-const K = KNOWLEDGE_INSPECT_WIRE_KEYS;
-
-export const KNOWLEDGE_INSPECT_SHAPE = wireShape(K.KnowledgeInspectResponseBody, {
-  official: wireShape(K.InspectOfficialMatchBody, { dictionary: wireShape(K.InspectDictionaryMetaBody) }),
-  dossiers: wireShape(K.InspectDossierBody, { relations: wireShape(K.InspectDossierRelationBody) }),
-  senses: wireShape(K.InspectSenseBody),
-  phrases: wireShape(K.InspectPhraseBody),
-  relations: wireShape(K.InspectRelationBody),
-  examples: wireShape(K.InspectExampleBody, { dialogue: wireShape(K.InspectDialogueInfoBody) }),
-});
-
-const HEX64 = /^[0-9a-f]{64}$/u;
-const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const CONTROL = /[\u0000-\u001f\u007f]/u;
-const TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
-
-/** @param {unknown} x @returns {x is Record<string, any>} */
-function plain(x) { return Boolean(x) && typeof x === 'object' && !Array.isArray(x); }
-/** @param {unknown} x @param {readonly string[]} keys @returns {x is Record<string, any>} */
-function exactKeys(x, keys) {
-  return plain(x) && Object.keys(x).length === keys.length && keys.every(key => Object.hasOwn(x, key));
-}
-/** @param {unknown} x @returns {x is number} */
-function nonNegInt(x) { return Number.isSafeInteger(x) && /** @type {number} */ (x) >= 0; }
-/** @param {string} x @returns {number} */
-function scalarCount(x) { return Array.from(x).length; }
-/** @param {unknown} x @returns {x is string} */
-function scalarString(x) { return typeof x === 'string' && !ISOLATED_SURROGATE.test(x); }
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function safeText(x, max) {
-  return scalarString(x) && !TEXT_CONTROL.test(x) && scalarCount(x) <= max;
-}
-/** @param {unknown} x @param {number} max @returns {x is string} */
-function safeNoControl(x, max) {
-  return scalarString(x) && !CONTROL.test(x) && scalarCount(x) <= max;
-}
-/** @param {unknown} x @param {number} [max] @returns {x is string | null} */
-function nullableSafeText(x, max = 512) {
-  return x === null || safeText(x, max);
-}
-/** @param {unknown} x @param {number} [max] @returns {x is string | null} */
-function nullableNoControl(x, max = 256) {
-  return x === null || (safeNoControl(x, max) && x.trim().length > 0);
-}
-/** @param {readonly string[]} list @param {unknown} value @returns {boolean} */
-function includesStr(list, value) { return typeof value === 'string' && list.includes(value); }
-/** @param {unknown} x @returns {x is string} */
-function requestId(x) {
-  return typeof x === 'string' && x.trim().length > 0 && x.length <= 256
-    && !ISOLATED_SURROGATE.test(x) && !CONTROL.test(x);
-}
 
 /**
  * Validate a client POST /api/knowledge/inspect request payload.
- * Accepts only `surface`, optional `direction` (`en` | `zh` | `null`), optional
- * `context_excerpt` (`string | null`, <= 400 scalars), optional `include_examples` (`boolean`),
- * and optional `limit` (1..5).
  * @param {unknown} value
  * @returns {value is {
  *   surface: string,
@@ -176,29 +191,7 @@ function requestId(x) {
  * }}
  */
 export function validKnowledgeInspectRequest(value) {
-  if (!plain(value)) return false;
-  const keys = Object.keys(value);
-  if (!Object.hasOwn(value, 'surface') || keys.some(key => !CLIENT_REQUEST_KEYS.includes(key))) return false;
-  if (!safeText(value.surface, KNOWLEDGE_INSPECT_LIMITS.surface) || value.surface.trim().length === 0) return false;
-  if (Object.hasOwn(value, 'direction') && value.direction !== undefined && value.direction !== null) {
-    if (!includesStr(KNOWLEDGE_INSPECT_DIRECTIONS, value.direction)) return false;
-  }
-  if (Object.hasOwn(value, 'context_excerpt') && value.context_excerpt !== undefined && value.context_excerpt !== null) {
-    if (!safeText(value.context_excerpt, KNOWLEDGE_INSPECT_LIMITS.contextExcerpt)) return false;
-  }
-  if (Object.hasOwn(value, 'include_examples') && value.include_examples !== undefined) {
-    if (typeof value.include_examples !== 'boolean') return false;
-  }
-  if (Object.hasOwn(value, 'limit') && value.limit !== undefined) {
-    if (
-      !Number.isSafeInteger(value.limit)
-      || value.limit < KNOWLEDGE_INSPECT_LIMITS.minExamples
-      || value.limit > KNOWLEDGE_INSPECT_LIMITS.maxExamples
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return matches(REQUEST_SCHEMA, value);
 }
 
 /**
@@ -221,107 +214,6 @@ export function buildUpstreamKnowledgeInspectBody(input) {
   return payload;
 }
 
-/** @param {unknown} value @returns {boolean} */
-function validDictionaryMeta(value) {
-  return exactKeys(value, K.InspectDictionaryMetaBody)
-    && typeof value.revision === 'string' && HEX64.test(value.revision)
-    && nullableNoControl(value.schema_version)
-    && nullableNoControl(value.source_commit)
-    && nullableNoControl(value.source_game_version);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validOfficialMatch(value) {
-  return exactKeys(value, K.InspectOfficialMatchBody)
-    && safeText(value.zh, 2_000) && value.zh.trim().length > 0
-    && safeText(value.en, 2_000) && value.en.trim().length > 0
-    && nullableSafeText(value.ja, 2_000)
-    && nullableSafeText(value.ko, 2_000)
-    && safeNoControl(value.category, 256)
-    && validDictionaryMeta(value.dictionary);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validDossierRelation(value) {
-  return exactKeys(value, K.InspectDossierRelationBody)
-    && safeNoControl(value.relation_type, 256)
-    && safeText(value.target, 512)
-    && safeText(value.label_zh, 512)
-    && safeText(value.label_en, 512);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validDossier(value) {
-  return exactKeys(value, K.InspectDossierBody)
-    && safeNoControl(value.card_id, 512)
-    && safeNoControl(value.entity_id, 512)
-    && safeNoControl(value.entity_type, 256)
-    && safeNoControl(value.field_role, 256)
-    && safeText(value.zh, 512)
-    && safeText(value.zh_hant, 512)
-    && safeText(value.en, 512)
-    && safeText(value.pronoun, 128)
-    && safeText(value.summary, 1_000)
-    && Array.isArray(value.relations)
-    && value.relations.length <= KNOWLEDGE_INSPECT_LIMITS.maxDossierRelations
-    && value.relations.every(validDossierRelation);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validSense(value) {
-  return exactKeys(value, K.InspectSenseBody)
-    && safeText(value.surface, 512)
-    && safeText(value.en_norm, 512)
-    && safeNoControl(value.field_role, 256)
-    && safeNoControl(value.key_family, 256)
-    && nonNegInt(value.occurrence_count)
-    && typeof value.is_multi_translation === 'boolean'
-    && typeof value.is_multi_role === 'boolean';
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validPhrase(value) {
-  return exactKeys(value, K.InspectPhraseBody)
-    && safeText(value.phrase_zh, 512)
-    && safeText(value.phrase_en, 512)
-    && nonNegInt(value.support)
-    && typeof value.dice === 'number' && Number.isFinite(value.dice)
-    && typeof value.pmi === 'number' && Number.isFinite(value.pmi);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validInspectRelation(value) {
-  return exactKeys(value, K.InspectRelationBody)
-    && safeNoControl(value.relation_type, 256)
-    && includesStr(KNOWLEDGE_INSPECT_RELATION_DIRECTIONS, value.direction)
-    && safeNoControl(value.related_entity_id, 512)
-    && safeText(value.related_zh, 512)
-    && safeText(value.related_en, 512)
-    && safeNoControl(value.source_file, 1_024);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validDialogueInfo(value) {
-  return exactKeys(value, K.InspectDialogueInfoBody)
-    && safeNoControl(value.state_key, 256)
-    && nullableSafeText(value.speaker_zh, 256)
-    && nullableSafeText(value.speaker_en, 256)
-    && nullableSafeText(value.previous_zh, 512)
-    && nullableSafeText(value.previous_en, 512)
-    && nullableSafeText(value.following_zh, 512)
-    && nullableSafeText(value.following_en, 512);
-}
-
-/** @param {unknown} value @returns {boolean} */
-function validExample(value) {
-  return exactKeys(value, K.InspectExampleBody)
-    && safeNoControl(value.text_key, 512)
-    && safeText(value.zh, 1_000)
-    && safeText(value.en, 1_000)
-    && includesStr(KNOWLEDGE_INSPECT_EXAMPLE_MATCH_KINDS, value.match_kind)
-    && (value.dialogue === null || validDialogueInfo(value.dialogue));
-}
-
 /**
  * Strictly validate a Core POST /v1/knowledge/inspect response.
  * @param {unknown} body
@@ -329,38 +221,7 @@ function validExample(value) {
  * @returns {body is import('./inspect-contract').InspectDisplay}
  */
 export function validKnowledgeInspectResponse(body, input) {
-  if (!exactKeys(body, K.KnowledgeInspectResponseBody)) return false;
-  if (!requestId(body.request_id)) return false;
-  if (!safeText(body.surface, KNOWLEDGE_INSPECT_LIMITS.surface) || body.surface.trim().length === 0) return false;
-  if (body.provenance !== null && !includesStr(KNOWLEDGE_INSPECT_PROVENANCES, body.provenance)) return false;
-  if (!safeText(body.provenance_reason, 512)) return false;
-  if (!includesStr(KNOWLEDGE_INSPECT_STATUSES, body.knowledge_status)) return false;
-  if (body.knowledge_revision !== null && (typeof body.knowledge_revision !== 'string' || !HEX64.test(body.knowledge_revision))) {
-    return false;
-  }
-  if (body.official !== null && !validOfficialMatch(body.official)) return false;
-  if (body.official !== null && body.provenance !== 'official_confirmed') return false;
-  if (body.provenance === null && (body.official !== null || body.knowledge_status !== 'unavailable')) return false;
-  if (!Array.isArray(body.dossiers) || body.dossiers.length > KNOWLEDGE_INSPECT_LIMITS.maxDossiers || !body.dossiers.every(validDossier)) {
-    return false;
-  }
-  if (!Array.isArray(body.senses) || body.senses.length > KNOWLEDGE_INSPECT_LIMITS.maxSenses || !body.senses.every(validSense)) {
-    return false;
-  }
-  if (!Array.isArray(body.phrases) || body.phrases.length > KNOWLEDGE_INSPECT_LIMITS.maxPhrases || !body.phrases.every(validPhrase)) {
-    return false;
-  }
-  if (!Array.isArray(body.relations) || body.relations.length > KNOWLEDGE_INSPECT_LIMITS.maxRelations || !body.relations.every(validInspectRelation)) {
-    return false;
-  }
+  if (!matches(KNOWLEDGE_INSPECT_SCHEMA, body)) return false;
   const maxExamples = input?.limit ?? KNOWLEDGE_INSPECT_LIMITS.maxExamples;
-  if (!Array.isArray(body.examples) || body.examples.length > maxExamples || !body.examples.every(validExample)) {
-    return false;
-  }
-  if (typeof body.examples_available !== 'boolean') return false;
-  if (typeof body.truncated !== 'boolean') return false;
-  if (body.truncated ? !includesStr(KNOWLEDGE_INSPECT_TRUNCATED_REASONS, body.truncated_reason) : body.truncated_reason !== null) {
-    return false;
-  }
-  return true;
+  return /** @type {any} */ (body).examples.length <= maxExamples;
 }

@@ -10,7 +10,7 @@ import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_M
 import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
 import { directionOf } from './direction.js';
-import { sha256Hex, sha256HexAsync } from './sha256.js';
+import { sha256Hex, sha256HexAsync } from './review-report.js';
 
 /**
  * @typedef {import('./workbench-model.ts').Alignment} Alignment
@@ -1020,30 +1020,16 @@ function writeWorkfile(input, limited, fromEditor) {
     value = valueFor(kept);
   }
   let content = JSON.stringify(value);
-  // A UTF-16 unit takes one to three bytes, so the string length alone settles every file that is not near the cap; a file that is
-  // near it is measured once, and that measurement carries the trimming.
+  // A UTF-16 unit takes one to three bytes, so the string length alone settles every file that is not near the cap.
   let capExceeded = false;
   if (content.length * 3 > MAX_V8_WORKFILE_BYTES) {
-    const totalBytes = utf8Bytes(content);
-    capExceeded = totalBytes > MAX_V8_WORKFILE_BYTES;
-    // Oldest snapshot first, while there is one. The file is `before`, then the semantic_history array, then `after`, so dropping a
-    // snapshot costs that snapshot's own bytes and one comma, where re-writing the file cost a 44 MiB stringify and encoding each time.
-    if (capExceeded && kept > 0) {
-      const entries = history.map((/** @type {any} */ entry) => JSON.stringify(entry) ?? 'null');
-      const entryBytes = entries.map(utf8Bytes);
-      // `[` + the entries + `]` with one comma between them: the exact UTF-8 length of JSON.stringify(history).
-      let bytes = 2 + Math.max(0, entries.length - 1);
-      for (const size of entryBytes) bytes += size;
-      const fixed = totalBytes - bytes;
-      let from = 0;
-      while (from < entries.length && fixed + bytes > MAX_V8_WORKFILE_BYTES) {
-        bytes -= entryBytes[from] + (entries.length - from > 1 ? 1 : 0);
-        from += 1;
-      }
-      capExceeded = fixed + bytes > MAX_V8_WORKFILE_BYTES;
-      kept = history.length - from;
+    capExceeded = utf8Bytes(content) > MAX_V8_WORKFILE_BYTES;
+    // Drop the oldest semantic snapshot first until the serialized workfile fits (MAX_SEMANTIC_HISTORY = 2).
+    while (capExceeded && kept > 0) {
+      kept -= 1;
       value = valueFor(kept);
-      content = `${JSON.stringify(before).slice(0, -1)},"semantic_history":[${entries.slice(from).join(',')}],${JSON.stringify(after).slice(1)}`;
+      content = JSON.stringify(value);
+      capExceeded = utf8Bytes(content) > MAX_V8_WORKFILE_BYTES;
     }
   }
   if (limited && capExceeded) throw fail('workfile_too_large');

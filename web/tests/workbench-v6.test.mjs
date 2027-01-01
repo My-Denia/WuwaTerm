@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
-import { sha256Hex } from '../lib/sha256.js';
 import {
-  fileProtection, formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope,
+  fileProtection, formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, textSha256 as sha256Hex,
 } from '../lib/workbench-protection.ts';
 import { Document } from '../lib/ownership.ts';
 import { followDraft, planOf, setDocument } from '../lib/draft-ownership.ts';

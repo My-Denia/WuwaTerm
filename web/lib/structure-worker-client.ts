@@ -5,7 +5,7 @@
 // Supports AbortSignal cancellation (discarding stale in-flight replies) and
 // background Worker warm-up so structured exports stay inside browser transient
 // user-activation windows. Zero React imports.
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './review-report.js';
 import { STRUCTURE_LIMITS } from './structure-check.js';
 import type {
   StructureKernelWorkerFailureReason,

@@ -8,7 +8,7 @@ import type { SegmentDraft } from './document-stream.ts';
 import {
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
-  PROMPT_REFERENCES_SHAPE,
+  PROMPT_REFERENCES_SCHEMA,
   validPromptReferences,
 } from './knowledge-query.js';
 import { reviewAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
@@ -35,7 +35,7 @@ import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
 import type { Delivery, translationNumber } from './translation-number.ts';
 import type { UiLanguage } from './ui-language.ts';
-import { pickWire } from './wire-pick.js';
+import { stripWire } from './wire-schema.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
 import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
@@ -707,7 +707,7 @@ export function resolvePromptReferences(
   rawPromptReferences: unknown,
   kind: PromptReferenceRecord['translationKind'],
 ): PromptReferencesData | null {
-  const references = pickWire(rawPromptReferences, PROMPT_REFERENCES_SHAPE);
+  const references = stripWire(PROMPT_REFERENCES_SCHEMA, rawPromptReferences);
   if (validPromptReferences(references)) return references as PromptReferencesData;
   if (rawPromptReferences === undefined && (kind === 'exact' || kind === 'fuzzy' || kind === 'noop')) {
     return emptyPromptReferencesData();

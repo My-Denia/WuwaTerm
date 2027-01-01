@@ -1,4 +1,4 @@
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './review-report.js';
 
 // Only aggregate admission windows belong here. No Request/headers/visitor keys.
 export const POOL_LIMITS = Object.freeze({

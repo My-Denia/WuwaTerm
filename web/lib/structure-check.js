@@ -3,7 +3,19 @@
 // the workbench uses: request batching, whole-text placement of findings and the rule by which a Layer 1 finding takes precedence
 // over a semantic (Layer 2) issue that describes the same break. Browser-safe; every length is in Unicode scalars, as Core counts.
 // Nothing here is stored: structure findings never enter a manuscript file (ADR 0022 "Deterministic and stateless").
-import { wireShape } from './wire-pick.js';
+import {
+  isUnique,
+  matches,
+  matchesSpan,
+  scalarCount,
+  schemaKeys,
+  z,
+  zCount,
+  zRequestId,
+  zScalarString,
+  zSegmentId,
+  zSpan,
+} from './wire-schema.js';
 
 export const CAPABILITY_STRUCTURE_CHECK = 'structure-check-v1';
 export const STRUCTURE_CHECK_VERSION = 'structure-check-v1';
@@ -26,36 +38,66 @@ export const STRUCTURE_LIMITS = Object.freeze({
   responseBytes: 262_144,
 });
 
+const REQUEST_SEGMENT_SCHEMA = z.strictObject({
+  segment_id: z.optional(z.nullable(zSegmentId)),
+  source: zScalarString(STRUCTURE_LIMITS.side),
+  target: zScalarString(STRUCTURE_LIMITS.side),
+});
+
+const REQUEST_SCHEMA = z.strictObject({
+  check_version: z.literal(STRUCTURE_CHECK_VERSION),
+  segments: z.array(REQUEST_SEGMENT_SCHEMA).check(z.minLength(1), z.maxLength(STRUCTURE_LIMITS.segments)),
+}).check(z.refine((body) => {
+  const ids = new Set();
+  let total = 0;
+  for (const segment of body.segments) {
+    total += scalarCount(segment.source) + scalarCount(segment.target);
+    if (segment.segment_id != null) {
+      if (ids.has(segment.segment_id)) return false;
+      ids.add(segment.segment_id);
+    }
+  }
+  return total <= STRUCTURE_LIMITS.total;
+}));
+
+const LAYOUT_SCHEMA = z.strictObject({
+  source_paragraphs: zCount,
+  target_paragraphs: zCount,
+  source_lines: zCount,
+  target_lines: zCount,
+});
+
+const FINDING_SCHEMA = z.strictObject({
+  rule_id: z.enum(STRUCTURE_RULES),
+  source_span: z.nullable(zSpan),
+  target_span: z.nullable(zSpan),
+});
+
+const SEGMENT_RESULT_SCHEMA = z.strictObject({
+  index: zCount,
+  segment_id: z.nullable(z.string()),
+  findings: z.array(FINDING_SCHEMA).check(z.maxLength(STRUCTURE_LIMITS.findings)),
+  omitted_findings: zCount,
+  layout: LAYOUT_SCHEMA,
+});
+
+export const STRUCTURE_CHECK_SCHEMA = z.strictObject({
+  request_id: zRequestId,
+  check_version: z.literal(STRUCTURE_CHECK_VERSION),
+  checks: z.array(z.enum(STRUCTURE_CHECKS)).check(z.refine(isUnique)),
+  segments: z.array(SEGMENT_RESULT_SCHEMA),
+});
+
 /** Every wire object's key set, named as Core's OpenAPI names it; the contract suite compares them with the pinned Core. */
 export const STRUCTURE_WIRE_KEYS = Object.freeze({
-  StructureCheckRequestBody: Object.freeze(['check_version', 'segments']),
-  StructureCheckSegmentBody: Object.freeze(['segment_id', 'source', 'target']),
-  StructureCheckResponseBody: Object.freeze(['request_id', 'check_version', 'checks', 'segments']),
-  StructureSegmentResultBody: Object.freeze(['index', 'segment_id', 'findings', 'omitted_findings', 'layout']),
-  StructureFindingBody: Object.freeze(['rule_id', 'source_span', 'target_span']),
-  StructureLayoutBody: Object.freeze(['source_paragraphs', 'target_paragraphs', 'source_lines', 'target_lines']),
-  StructureSpanBody: Object.freeze(['start', 'end', 'text']),
+  StructureCheckRequestBody: schemaKeys(REQUEST_SCHEMA),
+  StructureCheckSegmentBody: schemaKeys(REQUEST_SEGMENT_SCHEMA),
+  StructureCheckResponseBody: schemaKeys(STRUCTURE_CHECK_SCHEMA),
+  StructureSegmentResultBody: schemaKeys(SEGMENT_RESULT_SCHEMA),
+  StructureFindingBody: schemaKeys(FINDING_SCHEMA),
+  StructureLayoutBody: schemaKeys(LAYOUT_SCHEMA),
+  StructureSpanBody: schemaKeys(zSpan),
 });
-const K = STRUCTURE_WIRE_KEYS;
-const SPAN_SHAPE = wireShape(K.StructureSpanBody);
-export const STRUCTURE_CHECK_SHAPE = wireShape(K.StructureCheckResponseBody, {
-  segments: wireShape(K.StructureSegmentResultBody, {
-    findings: wireShape(K.StructureFindingBody, { source_span: SPAN_SHAPE, target_span: SPAN_SHAPE }),
-    layout: wireShape(K.StructureLayoutBody),
-  }),
-});
-const SEGMENT_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const CONTROL = /[\u0000-\u001f\u007f]/u;
-
-/** @param {unknown} x @returns {x is Record<string, any>} */
-const plain = x => !!x && typeof x === 'object' && !Array.isArray(x);
-/** @param {Record<string, unknown>} x @param {readonly string[]} keys */
-const exactKeys = (x, keys) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
-/** @param {unknown} x @returns {x is number} */
-const count = x => Number.isSafeInteger(x) && /** @type {number} */ (x) >= 0;
-/** @param {string} text */
-const scalarCount = text => Array.from(text).length;
 
 /**
  * A request the BFF forwards: exactly `check_version` and `segments`; 1 to 64 segments of `source`, `target` and an optional
@@ -65,36 +107,7 @@ const scalarCount = text => Array.from(text).length;
  * @returns {boolean}
  */
 export function validStructureCheckRequest(value) {
-  if (!plain(value) || !exactKeys(value, K.StructureCheckRequestBody) || value.check_version !== STRUCTURE_CHECK_VERSION) return false;
-  const segments = value.segments;
-  if (!Array.isArray(segments) || segments.length < 1 || segments.length > STRUCTURE_LIMITS.segments) return false;
-  const ids = new Set();
-  let total = 0;
-  for (const segment of segments) {
-    if (!plain(segment)) return false;
-    const keys = Object.hasOwn(segment, 'segment_id') ? K.StructureCheckSegmentBody : ['source', 'target'];
-    if (!exactKeys(segment, keys)) return false;
-    for (const side of [segment.source, segment.target]) {
-      if (typeof side !== 'string' || ISOLATED_SURROGATE.test(side)) return false;
-      const length = scalarCount(side);
-      if (length > STRUCTURE_LIMITS.side) return false;
-      total += length;
-    }
-    const id = segment.segment_id;
-    if (id !== undefined && id !== null) {
-      if (typeof id !== 'string' || !SEGMENT_ID.test(id) || ids.has(id)) return false;
-      ids.add(id);
-    }
-  }
-  return total <= STRUCTURE_LIMITS.total;
-}
-
-/** @param {unknown} span @param {readonly string[]} side @returns {boolean} */
-function validSpan(span, side) {
-  if (span === null) return true;
-  return plain(span) && exactKeys(span, K.StructureSpanBody) && count(span.start) && count(span.end)
-    && span.start < span.end && span.end <= side.length && typeof span.text === 'string'
-    && side.slice(span.start, span.end).join('') === span.text;
+  return matches(REQUEST_SCHEMA, value);
 }
 
 /**
@@ -106,24 +119,16 @@ function validSpan(span, side) {
  * @returns {boolean}
  */
 export function validStructureCheckResponse(body, input) {
-  if (!plain(body) || !exactKeys(body, K.StructureCheckResponseBody)) return false;
-  if (typeof body.request_id !== 'string' || !body.request_id.trim() || body.request_id.length > 256 || CONTROL.test(body.request_id)) return false;
-  if (body.check_version !== STRUCTURE_CHECK_VERSION || !Array.isArray(body.checks) || new Set(body.checks).size !== body.checks.length
-    || !body.checks.every(name => /** @type {readonly unknown[]} */ (STRUCTURE_CHECKS).includes(name))) return false;
-  if (!Array.isArray(body.segments) || body.segments.length !== input.segments.length) return false;
-  return body.segments.every((segment, index) => {
+  if (!matches(STRUCTURE_CHECK_SCHEMA, body)) return false;
+  const parsed = /** @type {any} */ (body);
+  if (parsed.segments.length !== input.segments.length) return false;
+  return parsed.segments.every((/** @type {any} */ segment, /** @type {number} */ index) => {
     const sent = input.segments[index];
-    if (!plain(segment) || !exactKeys(segment, K.StructureSegmentResultBody)) return false;
-    if (segment.index !== index || segment.segment_id !== (sent.segment_id ?? null) || !count(segment.omitted_findings)) return false;
-    const layout = segment.layout;
-    if (!plain(layout) || !exactKeys(layout, K.StructureLayoutBody)
-      || ![layout.source_paragraphs, layout.target_paragraphs, layout.source_lines, layout.target_lines].every(count)) return false;
-    if (!Array.isArray(segment.findings) || segment.findings.length > STRUCTURE_LIMITS.findings) return false;
+    if (segment.index !== index || segment.segment_id !== (sent.segment_id ?? null)) return false;
     const source = Array.from(sent.source);
     const target = Array.from(sent.target);
-    return segment.findings.every(finding => plain(finding) && exactKeys(finding, K.StructureFindingBody)
-      && /** @type {readonly unknown[]} */ (STRUCTURE_RULES).includes(finding.rule_id)
-      && validSpan(finding.source_span, source) && validSpan(finding.target_span, target));
+    return segment.findings.every((/** @type {any} */ finding) => matchesSpan(finding.source_span, source)
+      && matchesSpan(finding.target_span, target));
   });
 }
 

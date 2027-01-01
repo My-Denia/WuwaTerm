@@ -5,7 +5,19 @@
 // Nothing here is persisted: targeted scan results and repair previews stay in page memory only.
 import { revisionOf } from './review-report.js';
 import { reviewBatches, STRUCTURE_RULES } from './structure-check.js';
-import { wireShape } from './wire-pick.js';
+import {
+  isUnique,
+  matches,
+  matchesSpan,
+  scalarCount,
+  schemaKeys,
+  z,
+  zCount,
+  zHex64,
+  zRequestId,
+  zScalarString,
+  zSegmentId,
+} from './wire-schema.js';
 
 export const CAPABILITY_TARGETED_REVIEW = 'targeted-review-v1';
 export const CAPABILITY_TARGETED_REPAIR = 'targeted-repair-v1';
@@ -53,56 +65,99 @@ export const TARGETED_REPAIR_LIMITS = Object.freeze({
   responseBytes: 65_536,
 });
 
+const REVIEW_SEGMENT_SCHEMA = z.strictObject({
+  segment_id: z.optional(z.nullable(zSegmentId)),
+  source: zScalarString(TARGETED_REVIEW_LIMITS.side),
+  target: zScalarString(TARGETED_REVIEW_LIMITS.side),
+});
+
+const REVIEW_REQUEST_SCHEMA = z.strictObject({
+  targets_version: z.literal(TARGETED_REVIEW_VERSION),
+  direction: z.enum(['en', 'zh']),
+  segments: z.array(REVIEW_SEGMENT_SCHEMA).check(z.minLength(1), z.maxLength(TARGETED_REVIEW_LIMITS.segments)),
+}).check(z.refine((body) => {
+  const ids = new Set();
+  let total = 0;
+  for (const segment of body.segments) {
+    total += scalarCount(segment.source) + scalarCount(segment.target);
+    if (segment.segment_id != null) {
+      if (ids.has(segment.segment_id)) return false;
+      ids.add(segment.segment_id);
+    }
+  }
+  return total <= TARGETED_REVIEW_LIMITS.total;
+}));
+
+const REVIEW_TARGET_SCHEMA = z.strictObject({
+  index: zCount,
+  segment_id: z.nullable(z.string()),
+  priority: z.int(),
+  reasons: z.array(z.enum(TARGETED_REVIEW_REASONS)).check(z.minLength(1), z.refine(isUnique)),
+});
+
+export const TARGETED_REVIEW_SCHEMA = z.strictObject({
+  request_id: zRequestId,
+  targets_version: z.literal(TARGETED_REVIEW_VERSION),
+  reasons: z.array(z.enum(TARGETED_REVIEW_REASONS)).check(z.minLength(1), z.refine(isUnique)),
+  segments_checked: zCount,
+  targets: z.array(REVIEW_TARGET_SCHEMA),
+});
+
+const REPAIR_SPAN_SCHEMA = z.strictObject({
+  start: zCount,
+  end: zCount,
+  text: zScalarString(TARGETED_REPAIR_LIMITS.span),
+});
+
+const REPAIR_EDIT_SCHEMA = z.strictObject({
+  target_span: REPAIR_SPAN_SCHEMA,
+  replacement: zScalarString(TARGETED_REPAIR_LIMITS.replacement),
+});
+
+const REPAIR_REQUEST_SCHEMA = z.strictObject({
+  repair_version: z.literal(TARGETED_REPAIR_VERSION),
+  segment_id: z.optional(z.nullable(zSegmentId)),
+  source: zScalarString(TARGETED_REPAIR_LIMITS.side),
+  target: zScalarString(TARGETED_REPAIR_LIMITS.side),
+  direction: z.enum(['en', 'zh']),
+  edit: REPAIR_EDIT_SCHEMA,
+}).check(z.refine((body) => {
+  const targetChars = Array.from(body.target);
+  const { target_span: span, replacement } = body.edit;
+  return matchesSpan(span, targetChars, { allowEmpty: true, maxLen: TARGETED_REPAIR_LIMITS.span })
+    && targetChars.length - (span.end - span.start) + scalarCount(replacement) <= TARGETED_REPAIR_LIMITS.side;
+}));
+
+const STRUCTURE_DELTA_SCHEMA = z.strictObject({
+  resolved_rules: z.array(z.enum(STRUCTURE_RULES)).check(z.refine(isUnique)),
+  introduced_rules: z.array(z.enum(STRUCTURE_RULES)).check(z.refine(isUnique)),
+});
+
+export const TARGETED_REPAIR_SCHEMA = z.strictObject({
+  request_id: zRequestId,
+  repair_version: z.literal(TARGETED_REPAIR_VERSION),
+  segment_id: z.nullable(z.string()),
+  repaired_target: z.string(),
+  target_revision_before: zHex64,
+  target_revision_after: zHex64,
+  term_effect: z.enum(REPAIR_TERM_EFFECTS),
+  structure_delta: STRUCTURE_DELTA_SCHEMA,
+  attribution_cleared: z.boolean(),
+  safe_to_apply: z.boolean(),
+});
+
 /** Every wire object's key set, named as Core's OpenAPI names it; the contract suite checks parity. */
 export const TARGETED_WIRE_KEYS = Object.freeze({
-  TargetedReviewRequestBody: Object.freeze(['targets_version', 'direction', 'segments']),
-  TargetedReviewSegmentBody: Object.freeze(['segment_id', 'source', 'target']),
-  TargetedReviewResponseBody: Object.freeze(['request_id', 'targets_version', 'reasons', 'segments_checked', 'targets']),
-  TargetedReviewTargetBody: Object.freeze(['index', 'segment_id', 'priority', 'reasons']),
-  TargetedRepairPreviewRequestBody: Object.freeze(['repair_version', 'segment_id', 'source', 'target', 'direction', 'edit']),
-  TargetedRepairEditBody: Object.freeze(['target_span', 'replacement']),
-  TargetedRepairSpanBody: Object.freeze(['start', 'end', 'text']),
-  TargetedRepairPreviewResponseBody: Object.freeze([
-    'request_id',
-    'repair_version',
-    'segment_id',
-    'repaired_target',
-    'target_revision_before',
-    'target_revision_after',
-    'term_effect',
-    'structure_delta',
-    'attribution_cleared',
-    'safe_to_apply',
-  ]),
-  TargetedRepairStructureDeltaBody: Object.freeze(['resolved_rules', 'introduced_rules']),
+  TargetedReviewRequestBody: schemaKeys(REVIEW_REQUEST_SCHEMA),
+  TargetedReviewSegmentBody: schemaKeys(REVIEW_SEGMENT_SCHEMA),
+  TargetedReviewResponseBody: schemaKeys(TARGETED_REVIEW_SCHEMA),
+  TargetedReviewTargetBody: schemaKeys(REVIEW_TARGET_SCHEMA),
+  TargetedRepairPreviewRequestBody: schemaKeys(REPAIR_REQUEST_SCHEMA),
+  TargetedRepairEditBody: schemaKeys(REPAIR_EDIT_SCHEMA),
+  TargetedRepairSpanBody: schemaKeys(REPAIR_SPAN_SCHEMA),
+  TargetedRepairPreviewResponseBody: schemaKeys(TARGETED_REPAIR_SCHEMA),
+  TargetedRepairStructureDeltaBody: schemaKeys(STRUCTURE_DELTA_SCHEMA),
 });
-
-const K = TARGETED_WIRE_KEYS;
-export const TARGETED_REVIEW_SHAPE = wireShape(K.TargetedReviewResponseBody, { targets: wireShape(K.TargetedReviewTargetBody) });
-export const TARGETED_REPAIR_SHAPE = wireShape(K.TargetedRepairPreviewResponseBody, {
-  structure_delta: wireShape(K.TargetedRepairStructureDeltaBody),
-});
-const SEGMENT_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-const HEX64 = /^[0-9a-f]{64}$/u;
-const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const CONTROL = /[\u0000-\u001f\u007f]/u;
-
-/** @param {unknown} x @returns {x is Record<string, any>} */
-const plain = x => !!x && typeof x === 'object' && !Array.isArray(x);
-/** @param {Record<string, unknown>} x @param {readonly string[]} keys */
-const exactKeys = (x, keys) => Object.keys(x).length === keys.length && keys.every(k => Object.hasOwn(x, k));
-/** @param {unknown} x @returns {x is number} */
-const count = x => Number.isSafeInteger(x) && /** @type {number} */ (x) >= 0;
-/** @param {unknown} x @returns {x is string} */
-const scalarString = x => typeof x === 'string' && !ISOLATED_SURROGATE.test(x);
-/** @param {string} text */
-const scalarCount = text => Array.from(text).length;
-/** @param {unknown} x @returns {x is string} */
-const validRequestId = x => typeof x === 'string' && x.trim().length > 0 && x.length <= 256 && !ISOLATED_SURROGATE.test(x) && !CONTROL.test(x);
-/** @param {unknown} x @returns {boolean} */
-const validOptionalSegmentId = x => x === undefined || x === null || (typeof x === 'string' && SEGMENT_ID.test(x));
-/** @param {readonly string[]} list @param {unknown} value */
-const includesStr = (list, value) => typeof value === 'string' && list.includes(value);
 
 /**
  * Compute the exact repaired target string Core produces for a validated edit.
@@ -123,30 +178,7 @@ export function expectedRepairedTarget(target, edit) {
  * @returns {boolean}
  */
 export function validTargetedReviewRequest(value) {
-  if (!plain(value) || !exactKeys(value, K.TargetedReviewRequestBody)) return false;
-  if (value.targets_version !== TARGETED_REVIEW_VERSION) return false;
-  if (value.direction !== 'en' && value.direction !== 'zh') return false;
-  const segments = value.segments;
-  if (!Array.isArray(segments) || segments.length < 1 || segments.length > TARGETED_REVIEW_LIMITS.segments) return false;
-  const ids = new Set();
-  let total = 0;
-  for (const segment of segments) {
-    if (!plain(segment)) return false;
-    const keys = Object.hasOwn(segment, 'segment_id') ? K.TargetedReviewSegmentBody : ['source', 'target'];
-    if (!exactKeys(segment, keys)) return false;
-    for (const side of [segment.source, segment.target]) {
-      if (!scalarString(side)) return false;
-      const length = scalarCount(side);
-      if (length > TARGETED_REVIEW_LIMITS.side) return false;
-      total += length;
-    }
-    const id = segment.segment_id;
-    if (id !== undefined && id !== null) {
-      if (typeof id !== 'string' || !SEGMENT_ID.test(id) || ids.has(id)) return false;
-      ids.add(id);
-    }
-  }
-  return total <= TARGETED_REVIEW_LIMITS.total;
+  return matches(REVIEW_REQUEST_SCHEMA, value);
 }
 
 /**
@@ -156,26 +188,20 @@ export function validTargetedReviewRequest(value) {
  * @returns {boolean}
  */
 export function validTargetedReviewResponse(body, input) {
-  if (!plain(body) || !exactKeys(body, K.TargetedReviewResponseBody)) return false;
-  if (!validRequestId(body.request_id) || body.targets_version !== TARGETED_REVIEW_VERSION) return false;
-  if (!Array.isArray(body.reasons) || body.reasons.length === 0 || new Set(body.reasons).size !== body.reasons.length
-    || !body.reasons.every(reason => includesStr(TARGETED_REVIEW_REASONS, reason))) return false;
-  if (body.segments_checked !== input.segments.length) return false;
-  if (!Array.isArray(body.targets) || body.targets.length > input.segments.length) return false;
+  if (!matches(TARGETED_REVIEW_SCHEMA, body)) return false;
+  const parsed = /** @type {any} */ (body);
+  if (parsed.segments_checked !== input.segments.length || parsed.targets.length > input.segments.length) return false;
   const seen = new Set();
   let prevPriority = 0;
   let prevIndex = -1;
-  for (const target of body.targets) {
-    if (!plain(target) || !exactKeys(target, K.TargetedReviewTargetBody)) return false;
-    if (!count(target.index) || target.index >= input.segments.length || seen.has(target.index)) return false;
+  for (const target of parsed.targets) {
+    if (target.index >= input.segments.length || seen.has(target.index)) return false;
     seen.add(target.index);
     const sent = input.segments[target.index];
     if (target.segment_id !== (sent.segment_id ?? null)) return false;
-    if (!Array.isArray(target.reasons) || target.reasons.length === 0
-      || new Set(target.reasons).size !== target.reasons.length
-      || !target.reasons.every(reason => body.reasons.includes(reason))) return false;
-    const expectedPriority = 1 + body.reasons.indexOf(target.reasons[0]);
-    if (!Number.isSafeInteger(target.priority) || target.priority !== expectedPriority) return false;
+    if (!target.reasons.every((/** @type {string} */ reason) => parsed.reasons.includes(reason))) return false;
+    const expectedPriority = 1 + parsed.reasons.indexOf(target.reasons[0]);
+    if (target.priority !== expectedPriority) return false;
     if (target.priority < prevPriority || (target.priority === prevPriority && target.index <= prevIndex)) return false;
     prevPriority = target.priority;
     prevIndex = target.index;
@@ -203,29 +229,7 @@ export function targetedReviewBatches(items, direction, maxBytes = TARGETED_REVI
  * @returns {boolean}
  */
 export function validTargetedRepairRequest(value) {
-  if (!plain(value)) return false;
-  const keys = Object.hasOwn(value, 'segment_id')
-    ? K.TargetedRepairPreviewRequestBody
-    : ['repair_version', 'source', 'target', 'direction', 'edit'];
-  if (!exactKeys(value, keys)) return false;
-  if (value.repair_version !== TARGETED_REPAIR_VERSION) return false;
-  if (!validOptionalSegmentId(value.segment_id)) return false;
-  if (value.direction !== 'en' && value.direction !== 'zh') return false;
-  if (!scalarString(value.source) || !scalarString(value.target)) return false;
-  const sourceLen = scalarCount(value.source);
-  const targetChars = Array.from(value.target);
-  if (sourceLen > TARGETED_REPAIR_LIMITS.side || targetChars.length > TARGETED_REPAIR_LIMITS.side) return false;
-  const edit = value.edit;
-  if (!plain(edit) || !exactKeys(edit, K.TargetedRepairEditBody)) return false;
-  if (!scalarString(edit.replacement)) return false;
-  const replacementLen = scalarCount(edit.replacement);
-  if (replacementLen > TARGETED_REPAIR_LIMITS.replacement) return false;
-  const span = edit.target_span;
-  if (!plain(span) || !exactKeys(span, K.TargetedRepairSpanBody)) return false;
-  if (!count(span.start) || !count(span.end) || span.start > span.end || span.end > targetChars.length) return false;
-  if (span.end - span.start > TARGETED_REPAIR_LIMITS.span) return false;
-  if (!scalarString(span.text) || targetChars.slice(span.start, span.end).join('') !== span.text) return false;
-  return targetChars.length - (span.end - span.start) + replacementLen <= TARGETED_REPAIR_LIMITS.side;
+  return matches(REPAIR_REQUEST_SCHEMA, value);
 }
 
 /**
@@ -236,22 +240,13 @@ export function validTargetedRepairRequest(value) {
  * @returns {boolean}
  */
 export function validTargetedRepairResponse(body, input) {
-  if (!plain(body) || !exactKeys(body, K.TargetedRepairPreviewResponseBody)) return false;
-  if (!validRequestId(body.request_id) || body.repair_version !== TARGETED_REPAIR_VERSION) return false;
-  if (body.segment_id !== (input.segment_id ?? null)) return false;
-  if (typeof body.repaired_target !== 'string' || body.repaired_target !== expectedRepairedTarget(input.target, input.edit)) return false;
-  if (typeof body.target_revision_before !== 'string' || !HEX64.test(body.target_revision_before)) return false;
-  if (typeof body.target_revision_after !== 'string' || !HEX64.test(body.target_revision_after)) return false;
-  if (!includesStr(REPAIR_TERM_EFFECTS, body.term_effect)) return false;
-  const delta = body.structure_delta;
-  if (!plain(delta) || !exactKeys(delta, K.TargetedRepairStructureDeltaBody)) return false;
-  for (const list of [delta.resolved_rules, delta.introduced_rules]) {
-    if (!Array.isArray(list) || new Set(list).size !== list.length
-      || !list.every(rule => includesStr(STRUCTURE_RULES, rule))) return false;
-  }
-  if (typeof body.attribution_cleared !== 'boolean' || typeof body.safe_to_apply !== 'boolean') return false;
-  const expectedSafe = delta.introduced_rules.length === 0 && includesStr(SAFE_REPAIR_TERM_EFFECTS, body.term_effect);
-  return body.safe_to_apply === expectedSafe;
+  if (!matches(TARGETED_REPAIR_SCHEMA, body)) return false;
+  const parsed = /** @type {any} */ (body);
+  if (parsed.segment_id !== (input.segment_id ?? null)) return false;
+  if (parsed.repaired_target !== expectedRepairedTarget(input.target, input.edit)) return false;
+  const expectedSafe = parsed.structure_delta.introduced_rules.length === 0
+    && /** @type {readonly string[]} */ (SAFE_REPAIR_TERM_EFFECTS).includes(parsed.term_effect);
+  return parsed.safe_to_apply === expectedSafe;
 }
 
 /**
