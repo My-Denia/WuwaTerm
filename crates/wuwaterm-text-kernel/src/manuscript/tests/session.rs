@@ -2,6 +2,8 @@
 use super::{Document, Edit, ManuscriptSession, Side, read, trace};
 use serde_json::{Value, json};
 
+mod history;
+
 const KEY: &str = "11111111111111111111111111111111";
 
 fn opened(input: Value) -> (Document, ManuscriptSession) {

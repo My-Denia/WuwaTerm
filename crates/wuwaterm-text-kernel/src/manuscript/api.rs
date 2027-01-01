@@ -33,6 +33,7 @@ pub(super) enum Action {
     },
     BeginGroup,
     EndGroup,
+    MarkStep,
     StepUnit {
         side: Side,
         at: usize,

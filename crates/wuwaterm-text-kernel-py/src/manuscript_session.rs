@@ -172,6 +172,9 @@ impl ManuscriptSession {
     fn review_keys_for_ranges(&self, ranges: Vec<[Span; 2]>) -> Vec<Option<String>> {
         self.0.review_keys_for_ranges(&ranges)
     }
+    fn mark_step<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        step(py, Ok(self.0.mark_step()))
+    }
     fn undo<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         step(py, self.0.undo())
     }

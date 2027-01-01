@@ -27,6 +27,11 @@ pub struct ReviewDelta {
 #[derive(Debug, Serialize)]
 pub struct Step {
     pub step_id: u64,
+    pub tx_id: u64,
+    pub evicted_tx_ids: Vec<u64>,
+    pub truncated_tx_ids: Vec<u64>,
+    pub can_undo: bool,
+    pub can_redo: bool,
     pub delta: EditDelta,
     pub stats: UnitStats,
     pub info: ManuscriptInfo,
@@ -36,6 +41,20 @@ pub struct Step {
 }
 
 impl Edit {
+    fn is_keystroke(&self, doc: &Document) -> bool {
+        if self.transfer.is_some() || self.pasted || self.inferred {
+            return false;
+        }
+        match self.end.checked_sub(self.start) {
+            Some(0) => self.text.chars().count() == 1 && !self.text.contains(line_break),
+            Some(1) if self.text.is_empty() => doc
+                .body(self.side)
+                .get_char(self.start)
+                .is_some_and(|c| !line_break(c)),
+            _ => false,
+        }
+    }
+
     pub fn text(side: Side, start: usize, end: usize, text: String) -> Self {
         Self {
             side,
@@ -65,12 +84,46 @@ enum UndoEntry {
 struct Transaction {
     before: u64,
     after: u64,
+    // Empty for a decision. A typing run can cross ownership boundaries.
+    changes: Vec<Change>,
+    typing: bool,
+}
+
+#[derive(Clone)]
+struct Change {
     entry: UndoEntry,
     stats: UnitStats,
     // In reverse playback order so a streamed reply can append in place.
     splices: Vec<Splice>,
     delta: EditDelta,
-    typing: Option<(Side, usize)>,
+}
+
+impl Change {
+    // The end of the inverse splice is the current caret. Keep an exact
+    // replacement there, even when the old and new letters are identical.
+    fn extend_typing(&mut self, entry: &UndoEntry, delta: &EditDelta, edit: &Splice) -> bool {
+        if self.delta.structural_change || &self.delta != delta {
+            return false;
+        }
+        match (&self.entry, entry) {
+            (UndoEntry::Local { gap: a, .. }, UndoEntry::Local { gap: b, .. }) if a == b => {}
+            (UndoEntry::Snapshot(..), _) => {}
+            _ => return false,
+        }
+        let prior = &mut self.splices[0];
+        if edit.start != edit.end {
+            prior.end += 1;
+        } else if edit.start == prior.end {
+            prior.text.push_str(&edit.text);
+        } else {
+            prior.end -= 1;
+            if prior.end < prior.start {
+                prior.start = prior.end;
+                prior.text.insert_str(0, &edit.text);
+            }
+        }
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -163,7 +216,7 @@ impl ManuscriptSession {
     pub fn end_group(&mut self) -> Result<()> {
         let (start, ids) = self.group.take().ok_or("no open group")?;
         if self.step != start {
-            let last = self.journal.back_mut().unwrap();
+            let last = &mut self.journal.back_mut().unwrap().changes[0];
             let UndoEntry::Snapshot(before, _) = &last.entry else {
                 unreachable!()
             };
@@ -244,6 +297,8 @@ impl ManuscriptSession {
         splices: &mut [Splice],
         restore: Option<UnitStats>,
     ) {
+        self.info.take();
+        self.overview.take();
         let mut scratch =
             (splices.len() > 1).then(|| [self.doc.source.clone(), self.doc.target.clone()]);
         for e in splices.iter_mut().rev() {
@@ -316,6 +371,8 @@ impl ManuscriptSession {
         if edits.is_empty() {
             return Err(INVALID.into());
         }
+        let typing = self.group.is_none()
+            && matches!(edits.as_slice(), [e] if e.is_keystroke(&self.doc));
         let splices = edits
             .iter()
             .map(|e| Splice {
@@ -329,9 +386,6 @@ impl ManuscriptSession {
             && self.group.as_ref().is_none_or(|g| g.0 != self.step)
             && let Some((entry, delta)) = self.local(e)
         {
-            let typing =
-                (e.start == e.end && e.text.chars().count() == 1 && !e.text.contains(['\r', '\n']))
-                    .then_some((e.side, e.start));
             return Ok(self.commit(entry, splices, delta, typing, coalesce));
         }
         let mut doc = self.doc.materialized();
@@ -340,8 +394,8 @@ impl ManuscriptSession {
             UndoEntry::Snapshot(Box::new(doc), OnceLock::new()),
             splices,
             delta,
-            None,
-            false,
+            typing,
+            coalesce,
         ))
     }
 
@@ -350,58 +404,118 @@ impl ManuscriptSession {
         mut entry: UndoEntry,
         mut splices: Vec<Splice>,
         delta: EditDelta,
-        typing: Option<(Side, usize)>,
+        typing: bool,
         coalesce: bool,
     ) -> Step {
+        let join = typing
+            && coalesce
+            && self.redo.is_empty()
+            && self.journal.back().is_some_and(|last| {
+                if !last.typing {
+                    return false;
+                }
+                let prev = &last.changes.last().unwrap().splices[0];
+                let e = &splices[0];
+                prev.side == e.side && (prev.end == e.start || prev.end == e.end)
+            });
         let stats = self.stats;
         splices.reverse();
         self.exchange(&mut entry, &mut splices, None);
         let review = self.refresh_review(&delta, &splices, None);
-        let next = typing.map(|(s, p)| (s, p + 1));
-        if let Some((_, ids)) = &mut self.group {
+        if let Some((start, ids)) = &mut self.group {
             delta.record_ids(&self.doc, ids);
-        }
-        if self.group.as_ref().is_some_and(|g| g.0 != self.step) {
-            self.journal.back_mut().unwrap().splices.extend(splices);
-        } else if coalesce
-            && self.redo.is_empty()
-            && typing.is_some()
-            && let Some(last) = self.journal.back_mut()
-            && last.typing == typing
-            && last.delta.changed_units == delta.changed_units
-        {
-            last.splices[0].end += 1;
-            last.typing = next;
-        } else {
-            self.journal.push_back(Transaction {
-                before: self.step,
-                after: self.next,
-                entry,
-                stats,
-                splices,
-                delta: delta.clone(),
-                typing: next,
-            });
-            self.step = self.next;
-            self.next += 1;
-            if self.journal.len() > HISTORY {
-                self.journal.pop_front();
+            if *start != self.step {
+                let first = &mut self.journal.back_mut().unwrap().changes[0];
+                first.splices.extend(splices);
+                return self.finish(self.step, delta, review, vec![]);
             }
         }
-        self.redo.clear();
-        self.finish(delta, review, vec![])
+        let change = |entry, splices| Change {
+            entry,
+            stats,
+            splices,
+            delta: delta.clone(),
+        };
+        if !join {
+            return self.record(vec![change(entry, splices)], typing, delta, review);
+        }
+        let changes = &mut self.journal.back_mut().unwrap().changes;
+        let last = changes.last_mut().unwrap();
+        if !last.extend_typing(&entry, &delta, &splices[0]) {
+            changes.push(change(entry, splices));
+        }
+        self.finish(self.step, delta, review, vec![])
+    }
+
+    /// Reserve a transaction for client metadata without touching the manuscript.
+    pub fn mark_step(&mut self) -> Step {
+        let delta = EditDelta {
+            unit_count: self.stats.total,
+            ..Default::default()
+        };
+        let review = self.unchanged_review();
+        let mut changes = vec![];
+        if let Some((start, _)) = &self.group {
+            if *start != self.step {
+                return self.finish(self.step, delta, review, vec![]);
+            }
+            // Reserve the group's receipt before a legacy void write such
+            // as mark(). Subsequent edits use the normal group snapshot.
+            changes.push(Change {
+                entry: UndoEntry::Snapshot(Box::new(self.doc.clone()), OnceLock::new()),
+                stats: self.stats,
+                splices: vec![],
+                delta: delta.clone(),
+            });
+        }
+        self.record(changes, false, delta, review)
+    }
+
+    fn unchanged_review(&self) -> Option<ReviewDelta> {
+        self.review.as_ref().map(|t| ReviewDelta {
+            window_count: t.count(),
+            ..Default::default()
+        })
+    }
+
+    fn record(
+        &mut self,
+        changes: Vec<Change>,
+        typing: bool,
+        delta: EditDelta,
+        review: Option<ReviewDelta>,
+    ) -> Step {
+        self.journal.push_back(Transaction {
+            before: self.step,
+            after: self.next,
+            changes,
+            typing,
+        });
+        self.step = self.next;
+        self.next += 1;
+        let evicted =
+            (self.journal.len() > HISTORY).then(|| self.journal.pop_front().unwrap().after);
+        let truncated = self.redo.drain(..).rev().map(|r| r.after).collect();
+        let mut step = self.finish(self.step, delta, review, vec![]);
+        step.evicted_tx_ids.extend(evicted);
+        step.truncated_tx_ids = truncated;
+        step
     }
 
     fn finish(
-        &mut self,
+        &self,
+        tx_id: u64,
         delta: EditDelta,
         review: Option<ReviewDelta>,
         splices: Vec<Splice>,
     ) -> Step {
-        self.info.take();
-        self.overview.take();
         Step {
             step_id: self.step,
+            tx_id,
+            evicted_tx_ids: vec![],
+            truncated_tx_ids: vec![],
+            can_undo: !self.journal.is_empty(),
+            can_redo: !self.redo.is_empty(),
             stats: self.stats,
             info: self.info().clone(),
             delta,
@@ -438,36 +552,51 @@ impl ManuscriptSession {
             } else {
                 "unknown undo step"
             })?;
-            structural |= r.delta.structural_change;
-            reindex |= r.delta.removed_range.is_some() || r.delta.inserted_count != 0;
+            for c in &r.changes {
+                structural |= c.delta.structural_change;
+                reindex |= c.delta.removed_range.is_some() || c.delta.inserted_count != 0;
+            }
             at = dest(r);
         }
         let before = reindex.then(|| self.doc.units.clone());
         let mut touched = HashSet::new();
         let mut changed = vec![];
-        let mut splices = vec![];
-        let mut review = self.review.as_ref().map(|t| ReviewDelta {
-            window_count: t.count(),
-            ..Default::default()
-        });
+        let mut splices: Vec<Splice> = vec![];
+        let mut review = self.unchanged_review();
+        let mut tx_id = self.step;
         while self.step != id {
             let mut r = if forward {
                 self.redo.pop_back().unwrap()
             } else {
                 self.journal.pop_back().unwrap()
             };
-            if reindex && !forward {
-                r.delta.record_ids(&self.doc, &mut touched)
+            tx_id = r.after;
+            r.changes.reverse();
+            let start = splices.len();
+            for c in &mut r.changes {
+                if reindex && !forward {
+                    c.delta.record_ids(&self.doc, &mut touched)
+                }
+                // Editors expect a single deletion when undoing a continuous
+                // insertion, even if the first character created a unit.
+                if r.typing && !forward && splices.len() > start
+                    && let Some(prev) = splices.last_mut()
+                    && let [e] = c.splices.as_slice()
+                    && prev.text.is_empty() && e.text.is_empty() && e.end == prev.start
+                {
+                    prev.start = e.start;
+                } else {
+                    splices.extend(c.splices.iter().rev().cloned());
+                }
+                let stats = self.stats;
+                self.exchange(&mut c.entry, &mut c.splices, Some(c.stats));
+                c.stats = stats;
+                if reindex && forward {
+                    c.delta.record_ids(&self.doc, &mut touched)
+                }
+                review = self.refresh_review(&c.delta, &c.splices, review);
+                changed.extend_from_slice(&c.delta.changed_units);
             }
-            splices.extend(r.splices.iter().rev().cloned());
-            let stats = self.stats;
-            self.exchange(&mut r.entry, &mut r.splices, Some(r.stats));
-            r.stats = stats;
-            if reindex && forward {
-                r.delta.record_ids(&self.doc, &mut touched)
-            }
-            review = self.refresh_review(&r.delta, &r.splices, review);
-            changed.extend_from_slice(&r.delta.changed_units);
             if forward {
                 self.step = r.after;
                 self.journal.push_back(r)
@@ -488,7 +617,7 @@ impl ManuscriptSession {
                 ..Default::default()
             }
         };
-        Ok(self.finish(delta, review, splices))
+        Ok(self.finish(tx_id, delta, review, splices))
     }
 }
 
