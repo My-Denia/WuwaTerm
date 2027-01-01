@@ -4,9 +4,7 @@ Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both readers and both wr
 [`schema.json`](schema.json) is the machine-readable form of the structure,
 [`cases.json`](cases.json) indexes the shared fixtures in [`fixtures/`](fixtures/), and the TypeScript and Python types are
 generated from the schema by `npm run generate:contracts` (`lib/generated/termbase-contract.ts`,
-`contracts/generated/termbase_contract.py`). Regenerate the fixtures with
-`node scripts/build-termbase-v1-fixtures.mjs --write`; without `--write` the script only checks that the committed bytes are
-current. The format is specified by the Core repository's ADR 0021.
+`contracts/generated/termbase_contract.py`). The format is specified by the Core repository's ADR 0021.
 
 A termbase is a list of terms one person keeps for themself: community and guide wording, preferred renderings, and surfaces
 that stay untranslated. It is a reading aid. It is not part of the official dictionary and not part of a manuscript.
@@ -123,7 +121,9 @@ The Web page shows which entries occur in the current source text. The rule, so 
 
 ## Fixtures
 
-`cases.json` lists every valid and invalid fixture with its expected refusal code and the schema outcome. Four fixtures are
-too large to commit and are built from the descriptors under `generated` by `buildGenerated` in
-`scripts/build-termbase-v1-fixtures.mjs`: exactly 2,000 entries, a file of exactly 1,048,576 bytes, 2,001 entries, and a file
-of 1,048,577 bytes.
+`cases.json` and the files in `fixtures/` are frozen inputs shared by Web and Windows. Preserve the raw bytes, including
+malformed JSON and invalid UTF-8. The [Web contract test](../../tests/termbase-v1.test.mjs) checks the file list and a
+digest of the index and fixture bytes, then checks the reader and schema against the expected outcomes.
+
+The test builds four large cases in memory from the `generated` descriptors in `cases.json`. They cover 2,000 and
+2,001 entries and files padded with trailing spaces to 1,048,576 and 1,048,577 bytes.
