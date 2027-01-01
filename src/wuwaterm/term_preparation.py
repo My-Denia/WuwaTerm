@@ -1,18 +1,12 @@
-"""Prepare selected terms for translation without owning the model or database.
-
-Plain and protected text share span decisions and placeholder numbering. The
-caller supplies a dictionary snapshot and controls whether prepared plain text
-may use its admissible NFKC spellings.
-"""
+"""Prepare offline dictionary substitutions and mask withdrawn names."""
 
 from __future__ import annotations
 
 import secrets
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .normalize import has_cjk, match_view
-from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
+from .protected_text import PLACEHOLDER_PREFIX
 from .term_matching import GlossaryReference, TermSpan, TermSpanMatcher
 
 TermReference = GlossaryReference
@@ -73,23 +67,6 @@ def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
     return "".join(masked)
 
 
-def _substitute(
-    text: str, spans: Sequence[TermSpan], reference_only: frozenset[str],
-    prefix: str, locks: list[Lock],
-) -> str:
-    parts: list[str] = []
-    start = 0
-    for span in spans:
-        if _span_matches_surface_set(span, reference_only):
-            continue
-        placeholder = f"{prefix}{len(locks):04d}__"
-        parts.extend((text[start:span.start], placeholder))
-        locks.append((placeholder, *span.official))
-        start = span.end
-    parts.append(text[start:])
-    return "".join(parts)
-
-
 def prepare_term_segment(
     text: str, *, matcher: TermSpanMatcher, reference_only: frozenset[str],
     allow_plural_inflection: bool, nfkc_spellings: frozenset[str],
@@ -101,34 +78,14 @@ def prepare_term_segment(
         nfkc_spellings=nfkc_spellings,
     )
     locks: list[Lock] = []
-    result = _substitute(text, spans, reference_only, placeholder_prefix, locks)
-    return PreparedTerms(result, tuple(locks))
-
-
-def prepare_protected_terms(
-    protected: ProtectedText, *, matcher: TermSpanMatcher, reference_only: frozenset[str],
-    allow_plural_inflection: bool, nfkc_spellings: frozenset[str],
-    placeholder_prefix: str,
-) -> PreparedTerms:
-    """Scan visible runs together so word boundaries see through markup."""
-    context: list[str] = []
-    segments: list[tuple[str, int]] = []
-    offset = 0
-    for index, segment in enumerate(protected.visible_segments):
-        segments.append((segment, offset))
-        context.append(segment)
-        offset += len(segment)
-        if index < len(protected.structures):
-            visible = protected.structures[index].visible_context
-            context.append(visible)
-            offset += len(visible)
-    batches = matcher.select_spans_batch(
-        "".join(context), segments, allow_plural_inflection=allow_plural_inflection,
-        nfkc_spellings=nfkc_spellings,
-    )
-    locks: list[Lock] = []
-    replaced = tuple(
-        _substitute(segment, spans, reference_only, placeholder_prefix, locks)
-        for segment, spans in zip(protected.visible_segments, batches, strict=True)
-    )
-    return PreparedTerms(protected.for_model(replaced), tuple(locks))
+    parts: list[str] = []
+    start = 0
+    for span in spans:
+        if _span_matches_surface_set(span, reference_only):
+            continue
+        placeholder = f"{placeholder_prefix}{len(locks):04d}__"
+        parts.extend((text[start:span.start], placeholder))
+        locks.append((placeholder, *span.official))
+        start = span.end
+    parts.append(text[start:])
+    return PreparedTerms("".join(parts), tuple(locks))

@@ -16,7 +16,6 @@ import pytest
 
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_preparation import prepare_protected_terms
 
 
 def _fixed_llm_env(monkeypatch) -> None:
@@ -99,57 +98,51 @@ assert "wuwaterm.sentence" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
-def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db: Path) -> None:
-    from wuwaterm.term_matching import TermSpanMatcher, select_term_spans
+def test_protected_request_scans_the_complete_visible_text_once(monkeypatch, sample_db: Path) -> None:
+    from wuwaterm.term_matching import UnifiedLexiconScanner, select_term_spans
 
-    bundle = SentenceTranslator(sample_db)._lockable_bundle()
+    _fixed_llm_env(monkeypatch)
+    calls: list[dict] = []
+    translator = SentenceTranslator(sample_db, llm_transport=_echo_transport(calls))
     protected = ProtectedText(
         ("Echo ", "Camellya and Echoes ", "use 声骸 ", "in Black Shores"),
         (ProtectedStructure("<b>"), ProtectedStructure("</b>"), ProtectedStructure("&amp;", "&")),
     )
     expected_ctx = "Echo Camellya and Echoes use 声骸 &in Black Shores"
-    expected_segs = [("Echo ", 0), ("Camellya and Echoes ", 5), ("use 声骸 ", 25), ("in Black Shores", 33)]
-    baseline_matcher = TermSpanMatcher.build(
-        bundle.eligible_lockable,
-        nfkc_spellings=bundle.nfkc_spellings,
-        include_plural=True,
-        uninflected=bundle.matcher.uninflected,
-    )
-    expected_seg_spans = [
-        select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, uninflected=bundle.matcher.uninflected, matcher=baseline_matcher)
-        for seg, off in expected_segs
-    ]
-    batch_calls: list[tuple[str, list[tuple[str, int]]]] = []
-    real_native = bundle.matcher._native
+    scans = []
+    scan = UnifiedLexiconScanner.scan
 
-    class _NativeProxy:
-        def pattern_count(self) -> int:
-            return real_native.pattern_count()
+    def record(self, text, *, to_chinese):
+        scans.append((text, to_chinese))
+        return scan(self, text, to_chinese=to_chinese)
 
-        def state_count(self) -> int:
-            return real_native.state_count()
+    monkeypatch.setattr(UnifiedLexiconScanner, "scan", record)
 
-        def select_spans(self, *args, **kwargs):
-            raise AssertionError("unexpected per-segment select_spans")
+    async def run():
+        try:
+            return await translator.translate_protected_async(protected, to_chinese=True)
+        finally:
+            await translator.aclose()
 
-        def select_spans_batch(self, ctx, segs, allow_plural, want_nfkc, nfkc_filter):
-            batch_calls.append((ctx, list(segs)))
-            return real_native.select_spans_batch(ctx, segs, allow_plural, want_nfkc, nfkc_filter)
+    assert asyncio.run(run()).render() == protected.render()
+    assert scans == [(expected_ctx, True)]
+    (call,) = calls
+    system, user = call["messages"]
+    assert translation_source(user["content"]) == protected.for_model()
+    assert "Camellya -> 椿" in system["content"] and "Echo -> 声骸" in system["content"]
 
-    batched_matcher = TermSpanMatcher(
-        lockable=bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings,
-        include_plural=True, uninflected=bundle.matcher.uninflected, native=_NativeProxy(),
-    )
-    def _run(matcher: TermSpanMatcher):
-        return prepare_protected_terms(
-            protected, reference_only=bundle.reference_only_sources, allow_plural_inflection=True,
-            placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
-            matcher=matcher, nfkc_spellings=bundle.nfkc_spellings,
+    # The independent batch matcher still accepts visible offsets, including entities.
+    bundle = translator._lockable_bundle()
+    segments = [("Echo ", 0), ("Camellya and Echoes ", 5), ("use 声骸 ", 25), ("in Black Shores", 33)]
+    assert bundle.matcher.select_spans_batch(
+        expected_ctx, segments, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings,
+    ) == [
+        select_term_spans(
+            segment, bundle.eligible_lockable, expected_ctx, offset, allow_plural_inflection=True,
+            nfkc_spellings=bundle.nfkc_spellings, uninflected=bundle.matcher.uninflected,
         )
-
-    assert _run(batched_matcher) == _run(baseline_matcher)
-    assert batch_calls == [(expected_ctx, expected_segs)]
-    assert batched_matcher.select_spans_batch(expected_ctx, expected_segs, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings) == expected_seg_spans
+        for segment, offset in segments
+    ]
 
 
 def test_matcher_cache_lru_preserves_touched_entry_across_superset_scan(

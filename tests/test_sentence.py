@@ -77,6 +77,25 @@ def _locked_pairs(translator: SentenceTranslator, text: str) -> list[tuple[str, 
     return [(zh, en) for _placeholder, zh, en in translator.lock_terms(text).locks]
 
 
+def _protected_request(monkeypatch, translator, markup, *, to_chinese=False, replacement=None):
+    """Record one real protected request and simulate a model accepting or declining a term."""
+    enable_llm_env(monkeypatch)
+    protected = _protected_from_markup(markup)
+    calls = []
+
+    async def respond(text, locks, *, html_mode, references, **kwargs):
+        assert html_mode and locks == () and text == protected.for_model()
+        assert kwargs["to_chinese"] == to_chinese
+        calls.append([(ref.zh, ref.en) for ref in references])
+        return text.replace(*replacement) if replacement else text
+
+    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", respond)
+    result = asyncio.run(translator.translate_protected_async(protected, to_chinese=to_chinese))
+    assert result.structures == protected.structures
+    (pairs,) = calls
+    return pairs, result.render()
+
+
 def _identity_llm(monkeypatch):
     enable_llm_env(monkeypatch)
 
@@ -155,7 +174,6 @@ def test_llm_failure_diagnostic_fails_closed_without_stringifying_malformed_fiel
 
 def test_llm_translation_error_exposes_safe_diagnostic_without_leaking_inputs():
     secret = "Authorization=Bearer diagnostic-secret"
-    assert {"detail", "expected_count", "actual_count"}.issubset(inspect.signature(LLMTranslationError).parameters)
     error = LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=secret, detail=secret, expected_count=secret, actual_count=True)
     assert error.reason == secret
     assert (error.diagnostic.reason, error.diagnostic.detail, error.diagnostic.expected_count, error.diagnostic.actual_count) == (
@@ -795,7 +813,7 @@ def test_middle_dot_compound_is_never_a_name(single_name_db, text):
     translator = SentenceTranslator(single_name_db)
     locked = translator.lock_terms(text)
     assert locked.locks == () and locked.locked_text == text
-def test_single_character_speaker_html_and_integrity(single_name_db):
+def test_single_character_speaker_html_and_integrity(monkeypatch, single_name_db):
     translator = SentenceTranslator(single_name_db)
     locked = translator.lock_terms("椿：椿加入队伍。")
     assert locked.restore(locked.locked_text) == "Camellya: Camellya加入队伍。" and len(locked.locks) == 2
@@ -809,10 +827,10 @@ def test_single_character_speaker_html_and_integrity(single_name_db):
             l_one.restore(l_one.locked_text.replace(ph, ph * copies))
         assert (exc.value.reason, exc.value.diagnostic.actual_count) == ("invalid_response", copies)
 
-    prot = _protected_from_markup('<a href="https://example.invalid/椿">椿加入队伍。</a>')
-    l_prot = translator._lock_protected_terms(prot)
-    assert len(l_prot.locks) == 1
-    assert translator._restore_protected(prot, l_prot, l_prot.locked_text, to_en=True).render() == '<a href="https://example.invalid/椿">Camellya加入队伍。</a>'
+    html = '<a href="https://example.invalid/椿">椿加入队伍。</a>'
+    assert _protected_request(monkeypatch, translator, html, replacement=("椿", "Camellya")) == (
+        [("椿", "Camellya")], '<a href="https://example.invalid/椿">Camellya加入队伍。</a>'
+    )
 
 
 @pytest.mark.parametrize(
@@ -835,21 +853,15 @@ def test_single_character_speaker_html_and_integrity(single_name_db):
 )
 def test_html_single_character_visible_adjacency(monkeypatch, single_name_db, html_text, expected):
     translator = SentenceTranslator(single_name_db)
-    protected = _protected_from_markup(html_text)
-    # Dictionary-only substitution still respects visible adjacency.
-    locked = translator._lock_protected_terms(protected)
-    assert translator._restore_protected(protected, locked, locked.locked_text, to_en=True).render() == expected
-
-    # A model may decline the candidate, including beside an HTML entity.
-    _identity_llm(monkeypatch)
-    assert asyncio.run(translator.translate_protected_async(protected)).render() == html_text
+    locked = translator._lock_terms(_strip_markup(html_text))
+    assert locked.restore(locked.locked_text) == _strip_markup(expected)
+    # The model sees the candidate even when the dictionary would decline it.
+    assert _protected_request(monkeypatch, translator, html_text) == ([("椿", "Camellya")], html_text)
 
 
-def test_html_single_character_context_keeps_multichar_matching_segment_local(sample_db):
-    translator = SentenceTranslator(sample_db)
-    protected = _protected_from_markup("声<b>骸</b>")
-    locked = translator._lock_protected_terms(protected)
-    assert locked.locks == () and translator._restore_protected(protected, locked, locked.locked_text, to_en=True).render() == "声<b>骸</b>"
+def test_html_split_term_is_a_reference_without_replacing_either_segment(monkeypatch, sample_db):
+    html = "声<b>骸</b>"
+    assert _protected_request(monkeypatch, SentenceTranslator(sample_db), html) == ([("声骸", "Echo")], html)
 
 
 @pytest.mark.parametrize(
@@ -863,13 +875,13 @@ def test_html_single_character_context_keeps_multichar_matching_segment_local(sa
         ("香椿和<b>声骸</b>。", {"声骸"}), ("她有<b>声骸</b>。", {"声骸"}),
     ],
 )
-def test_html_cjk_boundaries_use_visible_context_across_tags_and_entities(sample_db, html, expected):
+def test_html_cjk_boundaries_use_visible_context_across_tags_and_entities(monkeypatch, sample_db, html, expected):
     translator = SentenceTranslator(sample_db)
-    protected = _protected_from_markup(html)
-    locked = translator._lock_protected_terms(protected)
-    assert {zh for _, zh, _ in locked.locks} == expected
-    assert {zh for _, zh, _ in translator.lock_terms(_strip_markup(html)).locks} == expected
-    assert protected.restore(locked.restore(locked.locked_text, to_en=False)).render() == html
+    visible = _strip_markup(html)
+    assert _locked_zh(translator, visible) == expected
+    pairs, rendered = _protected_request(monkeypatch, translator, html)
+    assert {zh for zh, _ in pairs} == {term for term in ("今汐", "声骸", "安可", "椿") if term in visible}
+    assert rendered == html
 
 
 def test_cross_word_cjk_terms_stay_unlocked_until_both_edges_are_ordinary_words(sample_db):
@@ -920,14 +932,12 @@ def test_encore_official_and_uppercase_names_still_lock(sample_db, name):
     assert locked.restore(locked.locked_text, to_en=True) == "Encore joins."
 
 
-def test_lowercase_encore_exact_speaker_and_html(sample_db):
+def test_lowercase_encore_exact_speaker_and_html(monkeypatch, sample_db):
     translator = SentenceTranslator(sample_db)
     assert translator.prepare_text("encore: hi") == "Encore: hi"
     assert _locked_pairs(translator, "encore: hi") == [("安可", "Encore")]
     html = '<a href="https://example.invalid/encore">The audience asked for an encore.</a>'
-    prot = _protected_from_markup(html)
-    locked_prot = translator._lock_protected_terms(prot, allow_plural_inflection=True)
-    assert locked_prot.locks == () and translator._restore_protected(prot, locked_prot, locked_prot.locked_text, to_en=False).render() == html
+    assert _protected_request(monkeypatch, translator, html, to_chinese=True) == ([("安可", "Encore")], html)
 
     add_terms(sample_db, [TermRecord("item", "fixture", "20", "20", "返场", "encore")])
     t2 = SentenceTranslator(sample_db)
@@ -956,7 +966,7 @@ def test_case_variant_refuses_invalid_shapes_and_non_resonators(case_variant_db,
     assert _locked_pairs(SentenceTranslator(case_variant_db), text) == []
 
 
-def test_case_variant_resolution_rules_unicode_html_and_atomic_db(case_variant_db):
+def test_case_variant_resolution_rules_unicode_html_and_atomic_db(monkeypatch, case_variant_db):
     translator = SentenceTranslator(case_variant_db)
     for text, expected in (
         ("velmira blade", [("维米拉", "Velmira")]),
@@ -974,16 +984,15 @@ def test_case_variant_resolution_rules_unicode_html_and_atomic_db(case_variant_d
     assert [(zh, en) for _, zh, en in locked_mix.locks] == [("维米拉", "Velmira")]
     assert locked_mix.restore(locked_mix.locked_text) == "我把Velmira练满了"
 
-    prot_attr = _protected_from_markup('<a href="https://example.invalid/velmira">velmira joins</a>')
-    l_attr = translator._lock_protected_terms(prot_attr)
-    assert [(zh, en) for _, zh, en in l_attr.locks] == [("维米拉", "Velmira")]
-    assert translator._restore_protected(prot_attr, l_attr, l_attr.locked_text, to_en=True).render() == '<a href="https://example.invalid/velmira">Velmira joins</a>'
-
-    l_fmt = translator._lock_protected_terms(_protected_from_markup("我和<b>velmira</b>组队"))
-    assert [(zh, en) for _, zh, en in l_fmt.locks] == [("维米拉", "Velmira")]
+    html = '<a href="https://example.invalid/velmira">velmira joins</a>'
+    assert _protected_request(monkeypatch, translator, html, to_chinese=True, replacement=("velmira", "维米拉")) == (
+        [("维米拉", "Velmira")], '<a href="https://example.invalid/velmira">维米拉 joins</a>'
+    )
+    formatted = "我和<b>velmira</b>组队"
+    assert _protected_request(monkeypatch, translator, formatted, to_chinese=True) == ([("维米拉", "Velmira")], formatted)
 
     for bad_html in ("<b>velmira</b>s join", "x<b>velmira</b> joins", "<b>élodie ruè</b>s wave"):
-        assert translator._lock_protected_terms(_protected_from_markup(bad_html)).locks == ()
+        assert _protected_request(monkeypatch, translator, bad_html, to_chinese=True) == ([], bad_html)
 
     add_terms(case_variant_db, [TermRecord("item", "fixture", "20", "20", "维米拉草", "Velmira")])
     t_dup = SentenceTranslator(case_variant_db)
@@ -1051,7 +1060,7 @@ def test_excluded_surface_does_not_lock_and_follows_atomic_replacement(
     assert _locked_pairs(translator, solo_text) == []
 
 
-def test_english_and_zh_exclusions_union_and_specific_behaviors(exclusion_db):
+def test_english_and_zh_exclusions_union_and_specific_behaviors(monkeypatch, exclusion_db):
     set_metadata_value(exclusion_db, EXCLUSIONS_KEY, exclusion_metadata_json([("Wren", 12, 0)]))
     set_metadata_value(exclusion_db, EXCLUSIONS_ZH_KEY, exclusion_metadata_json([("雷恩", 12, 0)]))
     translator = SentenceTranslator(exclusion_db)
@@ -1059,10 +1068,10 @@ def test_english_and_zh_exclusions_union_and_specific_behaviors(exclusion_db):
     assert _locked_pairs(translator, "Velmira met Wren") == [("维米拉", "Velmira")]
     assert _locked_pairs(translator, "维米拉见了雷恩") == [("维米拉", "Velmira")]
 
-    prot = _protected_from_markup('<a href="https://example.invalid/Wren/Velmira">Wren met Velmira</a>')
-    l_prot = translator._lock_protected_terms(prot)
-    assert [(zh, en) for _, zh, en in l_prot.locks] == [("维米拉", "Velmira")]
-    assert translator._restore_protected(prot, l_prot, l_prot.locked_text, to_en=False).render() == '<a href="https://example.invalid/Wren/Velmira">Wren met 维米拉</a>'
+    html = '<a href="https://example.invalid/Wren/Velmira">Wren met Velmira</a>'
+    assert _protected_request(monkeypatch, translator, html, to_chinese=True, replacement=("Velmira", "维米拉")) == (
+        [("维米拉", "Velmira")], '<a href="https://example.invalid/Wren/Velmira">Wren met 维米拉</a>'
+    )
 
     assert translator.prepare_text("wren: hi") == "Wren: hi" and translator.lock_terms("wren: hi").locks == ()
     set_metadata_value(exclusion_db, EXCLUSIONS_KEY, exclusion_metadata_json([]))
@@ -1304,23 +1313,21 @@ def test_select_term_spans_plural_opt_in_is_keyword_only():
 
 
 @pytest.mark.parametrize(
-    ("html_text", "allow_plural", "expected_locks", "expected_restore"),
+    ("html_text", "references", "replacement", "expected"),
     [
-        ("Use the <b>Echo</b>s now.", False, 0, "Use the <b>Echo</b>s now."),
-        ("Bring <b>Resonator</b>s.", True, 0, "Bring <b>Resonator</b>s."),
-        ("xx<b>Echo</b> joins.", False, 0, "xx<b>Echo</b> joins."),
-        ("<b>Echo</b> used.", False, 1, "<b>声骸</b> used."),
-        ("Echo <b>rests</b>.", False, 1, "声骸 <b>rests</b>."),
-        ("<b>Resonators</b> arrive.", True, 1, "<b>共鸣者</b> arrive."),
-        ("Echo &amp; rest.", False, 1, "声骸 &amp; rest."),
+        ("Use the <b>Echo</b>s now.", [], None, "Use the <b>Echo</b>s now."),
+        ("Bring <b>Resonator</b>s.", [("共鸣者", "Resonator")], None, "Bring <b>Resonator</b>s."),
+        ("xx<b>Echo</b> joins.", [], None, "xx<b>Echo</b> joins."),
+        ("<b>Echo</b> used.", [("声骸", "Echo")], ("Echo", "声骸"), "<b>声骸</b> used."),
+        ("Echo <b>rests</b>.", [("声骸", "Echo")], ("Echo", "声骸"), "声骸 <b>rests</b>."),
+        ("<b>Resonators</b> arrive.", [("共鸣者", "Resonator")], ("Resonators", "共鸣者"), "<b>共鸣者</b> arrive."),
+        ("Echo &amp; rest.", [("声骸", "Echo")], ("Echo", "声骸"), "声骸 &amp; rest."),
     ],
 )
-def test_html_tag_cannot_change_ascii_lock_eligibility_or_plural(plural_db, html_text, allow_plural, expected_locks, expected_restore):
-    translator = SentenceTranslator(plural_db)
-    protected = _protected_from_markup(html_text)
-    locked = translator._lock_protected_terms(protected, allow_plural_inflection=allow_plural)
-    assert len(locked.locks) == expected_locks
-    assert translator._restore_protected(protected, locked, locked.locked_text, to_en=False).render() == expected_restore
+def test_html_ascii_boundaries_and_plural_references(monkeypatch, plural_db, html_text, references, replacement, expected):
+    assert _protected_request(
+        monkeypatch, SentenceTranslator(plural_db), html_text, to_chinese=True, replacement=replacement
+    ) == (references, expected)
 
 
 # --------------------------------------------------------------------------
@@ -1364,7 +1371,7 @@ def test_prepared_fullwidth_title_and_nfkc_expansion(nfkc_surface_db, monkeypatc
     assert len(translator.lock_terms("Glimmer（Rare） 强化").locks) == 1
 
 
-def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surface_db):
+def test_canonical_spelling_dedupes_same_official_but_not_a_collision(monkeypatch, nfkc_surface_db):
     from wuwaterm.sentence import exact_lockable_sources, select_term_spans
 
     translator = SentenceTranslator(nfkc_surface_db)
@@ -1398,11 +1405,13 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
         source = "㈱  甲（乙）/甲﹙乙﹚/甲(乙)"
         _, plan = translator.plan_translation(source, to_chinese=False)
         assert plan is not None and plan.locked_text == source
-        protected = _protected_from_markup("<b>" + source + "</b>")
+        html = "<b>" + source + "</b>"
         expected = [("Alpha Item", "甲（乙）"), ("Gamma Item", "甲﹙乙﹚")]
         if canonical:
             expected.append(("Beta Item", "甲(乙)"))
-        hard = translator._lock_protected_terms(protected)
+        pairs, rendered = _protected_request(monkeypatch, translator, html)
+        assert rendered == html and {(en, zh) for zh, en in pairs} == set(expected)
+        hard = translator._lock_terms(source, allow_nfkc_spelling=True)
         assert [(en, zh) for _, zh, en in hard.locks] == expected
 
     t2 = SentenceTranslator(nfkc_surface_db)

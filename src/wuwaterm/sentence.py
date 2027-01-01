@@ -82,7 +82,6 @@ from .term_matching import (
 from .term_preparation import (
     TermReference as TermReference,
     new_placeholder_prefix,
-    prepare_protected_terms,
     prepare_term_segment,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
@@ -797,24 +796,6 @@ class SentenceTranslator:
         )
         return LockedSentence(prepared.locked_text, prepared.locks)
 
-    def _lock_protected_terms(
-        self,
-        protected: ProtectedText,
-        *,
-        allow_plural_inflection: bool = False,
-    ) -> LockedSentence:
-        """Select terms per visible segment with the complete visible context."""
-        bundle = self._lockable_bundle()
-        prepared = prepare_protected_terms(
-            protected,
-            reference_only=bundle.reference_only_sources,
-            allow_plural_inflection=allow_plural_inflection,
-            placeholder_prefix=new_placeholder_prefix(protected.for_model()),
-            matcher=bundle.matcher,
-            nfkc_spellings=bundle.nfkc_spellings,
-        )
-        return LockedSentence(prepared.locked_text, prepared.locks)
-
     @staticmethod
     def _collapse_blank_lines(answer: str) -> str:
         """Drop interior blank lines, keeping every non-empty line verbatim.
@@ -879,19 +860,6 @@ class SentenceTranslator:
         # Only the English target needs word separation: Chinese joins words
         # without spaces and its restore path already collapses stray ones.
         return restored.with_english_word_spacing() if to_english else restored
-
-    @staticmethod
-    def _restore_protected(
-        protected: ProtectedText,
-        locked: LockedSentence,
-        translated: str,
-        *,
-        to_en: bool,
-    ) -> ProtectedText:
-        restored_terms = locked.restore(translated, to_en=to_en)
-        return SentenceTranslator._restore_protected_structure(
-            protected, restored_terms, to_english=to_en
-        )
 
     async def translate_async(
         self,
@@ -1593,23 +1561,10 @@ class SentenceTranslator:
             effective_config = self._resolve_llm_config(llm_config)
             if effective_config is not None:
                 call_options["llm_config"] = effective_config
-            if op_budget is None:
-                return await _call_llm_async(
-                    locked_text,
-                    locks,
-                    html_mode=html_mode,
-                    to_chinese=to_chinese,
-                    timeout_seconds=attempt_timeout,
-                    client=client,
-                    references=references,
-                    context=context,
-                    policy=policy,
-                    prompt_suffix=prompt_suffix,
-                    provider_profile=self._provider_profile,
-                    attempt_kind=attempt_kind,
-                    **call_options,
-                )
-            with _maybe_activate_budget(op_budget), op_budget.call_attempt():
+            with (
+                _maybe_activate_budget(op_budget),
+                op_budget.call_attempt() if op_budget is not None else _nullcontext(),
+            ):
                 return await _call_llm_async(
                     locked_text,
                     locks,
@@ -1917,7 +1872,7 @@ class SentenceTranslator:
                         if own_rem is not None:
                             attempt_timeout = min(effective_timeout, max(0.05, own_rem))
                     with (
-                        _maybe_activate_budget(op_budget) if op_budget is not None else _nullcontext(),
+                        _maybe_activate_budget(op_budget),
                         op_budget.call_attempt() if op_budget is not None else _nullcontext(),
                         llm_transport.activate_call_metadata(
                             spec.call_metadata(effective_timeout_seconds=effective_timeout)
