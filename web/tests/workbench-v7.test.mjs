@@ -41,6 +41,20 @@ function saveViewOf(ctrl) {
   });
 }
 
+test('v8 round-trip keeps a cleared CSV translation empty on export', async () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const csv = 'id,zh,en\n1,今汐,Old\n';
+  assert.equal((await doc.importFile(fileOf('table.csv', csv))).status, 'imported');
+  assert.equal(doc.getSnapshot().draft.target, 'Old');
+  doc.editText('target', '');
+
+  const saved = doc.save();
+  assert.equal(JSON.parse(saved.content).format, WORKFILE_FORMAT_V8);
+  const reopened = createWorkbenchController({ initialMode: 'manuscript' });
+  assert.equal((await reopened.importFile(fileOf(saved.filename, saved.content))).status, 'imported');
+  assert.equal((await reopened.exportStructured())?.content, 'id,zh,en\n1,今汐,\n');
+});
+
 test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state, and entity profiles with lossless export', async () => {
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   const csv = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
