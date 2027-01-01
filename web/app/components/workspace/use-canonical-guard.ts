@@ -140,7 +140,9 @@ export function useCanonicalAndLeaveGuard(options: {
     const previousDigest = result ? { input: result.input, value: result.digest } : null;
     if (!current && localDraftSavedCanonical === null
       && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) return true;
-    const latest = current ? digest : canonicalDigest(computer.current!.computeSync(input));
+    const snapshot = current ? null : computer.current!.computeSync(input);
+    if (snapshot?.capExceeded) return true;
+    const latest = current ? digest : canonicalDigest(snapshot?.canonical);
     if (latest !== null && latest === localDraftSavedCanonical) return false;
     const view = manuscriptSaveView({ holdsWork, canonical: latest, importedCanonical, downloadedCanonical });
     return leaveGuardActive({ view, checkInFlight });

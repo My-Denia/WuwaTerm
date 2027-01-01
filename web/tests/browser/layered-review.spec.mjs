@@ -185,6 +185,18 @@ test('semantic omitted_issues is surfaced explicitly in the semantic panel inste
   await expect(notice).toBeVisible();
   await expect(notice).toHaveAttribute('data-omitted-issues', '4');
   await expect(notice).toContainText('4');
+
+  // Hiding the review temporarily drops the projection, not the user's fold.
+  const track = page.locator('details.semantic-track');
+  await page.evaluate(() => window.__unfoldReview.disconnect());
+  await track.locator('> summary').click();
+  const toggle = page.getByTestId('review-toggle');
+  await toggle.click();
+  await expect(page.locator('#workspace-inspector')).toBeHidden();
+  await toggle.click();
+  await expect(notice).toHaveAttribute('data-omitted-issues', '4');
+  await expect(track).toBeVisible();
+  await expect(track).not.toHaveAttribute('open', '');
 });
 
 test.describe('390px phone viewport', () => {

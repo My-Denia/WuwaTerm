@@ -452,6 +452,53 @@ test('a failed draft write keeps the last copy, guards leaving and waits for exp
   expect((await readStorage(page)).drafts.map(row => row.snippet)).toEqual(['下一次修订']);
 });
 
+test('deleting an unreadable recovery draft retries the same quota-blocked edit', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '旧稿');
+  await page.getByTestId('local-draft-toggle').check();
+  const saved = page.getByTestId('local-draft-status');
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  await page.reload();
+  await openManuscript(page, { review: false });
+  await expect(page.getByTestId('local-draft-recovery')).toContainText('旧稿');
+
+  await page.evaluate(() => {
+    const store = IDBObjectStore.prototype;
+    const { put, get, delete: remove } = store;
+    window.writeCount = 0;
+    store.put = function (...args) {
+      if (this.name === 'drafts' && ++window.writeCount === 1) throw new DOMException('full', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+    store.get = function (...args) {
+      if (this.name === 'drafts') throw new DOMException('unreadable', 'UnknownError');
+      return get.apply(this, args);
+    };
+    store.delete = function (...args) {
+      if (this.name !== 'drafts') return remove.apply(this, args);
+      store.delete = remove;
+      throw new DOMException('busy', 'UnknownError');
+    };
+  });
+  await fillEditor(page, '#review-source', '未改动的修订');
+  const error = page.getByTestId('local-draft-error');
+  const retry = page.getByRole('button', { name: '重试暂存' });
+  await expect(error).toContainText('浏览器空间已满');
+  await page.getByTestId('local-draft-restore-btn').click();
+  await expect(error).toContainText('这份草稿打不开');
+  await expect(retry).toBeVisible();
+  const remove = page.getByTestId('local-draft-delete-item-btn');
+  await remove.click();
+  await expect(error).toContainText('没删掉');
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => window.writeCount)).toBe(1);
+  await remove.click();
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  await expect(error).toHaveCount(0);
+  expect(await page.evaluate(() => window.writeCount)).toBe(2);
+  expect((await readStorage(page)).drafts.map(row => JSON.parse(row.text).source)).toEqual(['未改动的修订']);
+});
+
 test('over-cap Worker replies protect the previous draft and expire after undo', async ({ page }) => {
   await openTab(page);
   await fillEditor(page, '#review-source', '原文');

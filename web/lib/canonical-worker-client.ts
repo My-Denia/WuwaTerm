@@ -57,8 +57,8 @@ export type CanonicalResult = {
 export type CanonicalComputer = {
   /** Compute canonical manuscript and its 64-character SHA-256 digest asynchronously. */
   computeResult(input: CanonicalInput, options?: { includeCanonical?: boolean }): Promise<CanonicalResult>;
-  /** Compute canonical manuscript synchronously (for save/leave-guard confirmation). */
-  computeSync(input: CanonicalInput): string | null;
+  /** Navigation can precede the Worker. Keep the restore limit with the comparison bytes. */
+  computeSync: typeof runSync;
   /** Terminate any backing Worker and cancel pending waiters cleanly. */
   dispose(): void;
 };
@@ -229,9 +229,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
 
   return {
     computeResult,
-    computeSync(input: CanonicalInput): string | null {
-      return runSync(input)?.canonical ?? null;
-    },
+    computeSync: runSync,
     dispose(): void {
       disposed = true;
       inFlightFull = null;

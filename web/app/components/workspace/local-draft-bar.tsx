@@ -3,7 +3,7 @@
 import { formatDraftTimestamp, type LocalDraftSummary } from '../../../lib/local-draft';
 import { fill, msg } from '../../../lib/messages';
 import type { UiLanguage } from '../../../lib/ui-language';
-import type { LocalDraftControls, LocalDraftStatus } from './use-local-draft';
+import type { LocalDraftControls, LocalDraftStatus, RecoveryError } from './use-local-draft';
 
 const VISIBLE_RECOVERY_LIMIT = 3;
 
@@ -63,9 +63,9 @@ export function LocalDraftBar({
   localDraft: LocalDraftControls;
 }) {
   const ld = msg(lang).localDraft;
-  const { supported, enabled, status, savedAt, recoverable } = localDraft;
+  const { supported, enabled, status, recoveryError, savedAt, recoverable } = localDraft;
 
-  const errorLines: Partial<Record<LocalDraftStatus, string>> = {
+  const errorLines: Partial<Record<LocalDraftStatus | RecoveryError, string>> = {
     quota: ld.errorQuota,
     too_large: ld.errorTooLarge,
     failed: ld.errorFailed,
@@ -74,7 +74,7 @@ export function LocalDraftBar({
     restore_failed: ld.errorRestoreFailed,
     restore_missing: ld.errorRestoreMissing,
   };
-  const errorLine = errorLines[status] ?? '';
+  const errorLine = [errorLines[status], recoveryError && errorLines[recoveryError]].filter(Boolean).join(' ');
 
   if (quick && recoverable.length === 0 && !errorLine) return null;
 

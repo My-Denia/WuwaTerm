@@ -458,7 +458,7 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
 
   // Small draft must NOT spawn a Worker (zero static worker network fetch in quick mode).
   const expectedSmall = canonicalOf(smallInput.draft, smallInput.choices, smallInput.reports, smallInput.semantic, smallInput.basis);
-  assert.equal(computer.computeSync(smallInput), expectedSmall);
+  assert.deepEqual(computer.computeSync(smallInput), { canonical: expectedSmall, capExceeded: false });
   assert.equal((await computer.computeResult(smallInput)).canonical, expectedSmall);
   assert.equal(spawned, 0);
   assert.equal(posted, 0);

@@ -367,7 +367,7 @@ export function SemanticWorkbench(props: Props) {
     return [shown, all] as const;
   }, [views, segmentFilter]);
   // Counted before the structure-check cover and the filters, which move what is listed without bringing anything new.
-  const [aiOpen, setAiOpen] = useUnfoldOnGrowth(deferredSemantic.placed.length + omittedInAll, !isDeferred, resetSignal);
+  const [aiOpen, setAiOpen] = useUnfoldOnGrowth(deferredSemantic.placed.length + omittedInAll, panelActive && !isDeferred, resetSignal);
   const choice = active && choiceState.id === active.placed.id ? choiceState.value : 'suggestion';
   const setChoice = (value: 'suggestion' | 'alternative') => setChoiceState({ id: active?.placed.id ?? null, value });
   useEffect(() => {
