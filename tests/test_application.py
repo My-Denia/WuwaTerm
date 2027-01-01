@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import dataclasses
-import inspect
 import logging
 import re
 import sqlite3
@@ -285,7 +284,6 @@ def test_llm_failure_diagnostics_redaction_and_precedence(monkeypatch, caplog, s
     service, translator = build_pair(sample_db)
     enable_mock_llm(monkeypatch, [], lambda *_args: "unused")
     secret = "provider=https://llm.invalid/token=diagnostic-secret"
-    assert {"detail", "expected_count", "actual_count"}.issubset(inspect.signature(LLMTranslationError).parameters)
 
     async def fail_secret(*_args, **_kwargs):
         raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=secret, detail="empty_output", expected_count=secret, actual_count=True)

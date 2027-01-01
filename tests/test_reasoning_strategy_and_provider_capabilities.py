@@ -298,17 +298,26 @@ def test_invalid_provider_profile_env_falls_back_safely_without_leaking_value(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("cancel_reason", "timeout_race"), [("user_cancelled", False), ("client_disconnected", True)])
+@pytest.mark.parametrize(("cancel_reason", "race"), [
+    ("user_cancelled", "success"), ("client_disconnected", "timeout"), ("user_cancelled", "status"),
+])
 def test_cooperative_cancel_race_with_response_and_timeout_always_records_cancelled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_reason: str, timeout_race: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_reason: str, race: str
 ) -> None:
-    """Finding 2: cooperative cancel racing with HTTP 200 or ReadTimeout never returns ok/timeout."""
+    """Cooperative cancellation wins even after the response has arrived."""
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "disabled")
     budget = OperationExecutionBudget.for_segments(1)
 
+    class CancelOnStatus(httpx.Response):
+        def raise_for_status(self):
+            budget.cancel(cancel_reason)
+            return super().raise_for_status()
+
     def race_responder(req: httpx.Request, _body: dict[str, Any], _idx: int):
+        if race == "status":
+            return CancelOnStatus(503)
         budget.cancel(cancel_reason)
-        if timeout_race:
+        if race == "timeout":
             raise httpx.ReadTimeout("raced timeout", request=req)
         return "MUST NOT BE RETURNED"
 
@@ -321,7 +330,10 @@ def test_cooperative_cancel_race_with_response_and_timeout_always_records_cancel
         return caught.value
 
     caught_err, records, _ = _run_with_translator(translator, run)
-    assert caught_err.reason == "cancelled" and len(records) == 1
+    assert caught_err.reason == "cancelled" and len(records) == llm.calls == 1
+    if race == "status":
+        assert records[0].status_code == 503
+        assert isinstance(caught_err.__cause__, httpx.HTTPStatusError)
     assert (records[0].outcome, records[0].cancelled, records[0].cancel_reason) == ("cancelled", True, cancel_reason)
 
 

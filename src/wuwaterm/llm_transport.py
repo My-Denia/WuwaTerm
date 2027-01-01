@@ -1277,8 +1277,18 @@ async def _post_chat_completion_once(
     )
     outcome: CallOutcome = "request"
     status_code: int | None = None
-    cancelled = False
-    cancel_reason: str | None = None
+
+    def check_cancelled(cause: Exception | None = None) -> None:
+        nonlocal outcome
+        if active_budget is None or not active_budget.is_cancelled:
+            return
+        outcome = "cancelled"
+        if isinstance(cause, LLMTranslationError) and cause.reason == "cancelled":
+            return  # The caller re-raises it with its original traceback.
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+        ) from cause
+
     started = time.monotonic()
     # One stage mark per attempt, so a request timed out inside this window
     # reports ``llm_post`` (with the elapsed part of the POST included) rather
@@ -1323,16 +1333,7 @@ async def _post_chat_completion_once(
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            if active_budget is not None and active_budget.is_cancelled:
-                outcome = "cancelled"
-                cancelled = True
-                cancel_reason = _safe_cancel_reason(
-                    getattr(active_budget, "cancel_reason", None)
-                )
-                request_trace.note_cancelled()
-                raise LLMTranslationError(
-                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-                ) from exc
+            check_cancelled(exc)
             outcome = "http_error"
             raise llm_error_from_response(
                 exc.response, sent_payload=payload
@@ -1342,16 +1343,7 @@ async def _post_chat_completion_once(
         prompt_tokens, cached_prompt_tokens, cache_creation_tokens = _prompt_accounting(data)
         completion_tokens, reasoning_tokens, output_chars = _output_accounting(data)
         content = extract_llm_content(data)
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            )
+        check_cancelled()
         outcome = "ok"
         return content
     except asyncio.CancelledError:
@@ -1361,64 +1353,24 @@ async def _post_chat_completion_once(
             outcome = "timeout"
         else:
             outcome = "cancelled"
-            cancelled = True
-            request_trace.note_cancelled()
         raise
     except LLMTranslationError as exc:
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            if exc.reason == "cancelled":
-                raise
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from exc
+        check_cancelled(exc)
         raise
     except httpx.TimeoutException as exc:
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from exc
+        check_cancelled(exc)
         outcome = "timeout"
         raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout"
         ) from exc
     except httpx.ConnectError as exc:
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from exc
+        check_cancelled(exc)
         outcome = "connect"
         raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE, reason="connect"
         ) from exc
     except httpx.RequestError as exc:
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from exc
+        check_cancelled(exc)
         outcome = "request"
         raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE,
@@ -1426,16 +1378,7 @@ async def _post_chat_completion_once(
             detail="upstream_error" if isinstance(exc, _UpstreamStreamError) else "unspecified",
         ) from None
     except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
-        if active_budget is not None and active_budget.is_cancelled:
-            outcome = "cancelled"
-            cancelled = True
-            cancel_reason = _safe_cancel_reason(
-                getattr(active_budget, "cancel_reason", None)
-            )
-            request_trace.note_cancelled()
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-            ) from exc
+        check_cancelled(exc)
         # Response ENVELOPE failure (malformed JSON, wrong schema): a gateway
         # or schema outage, not model content drift. Distinct from
         # "invalid_response" (blank output / broken placeholders) so the HTML
@@ -1446,6 +1389,11 @@ async def _post_chat_completion_once(
             TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_api_response"
         ) from exc
     finally:
+        cancelled = outcome == "cancelled"
+        cancel_reason = None
+        if cancelled:
+            request_trace.note_cancelled()
+            cancel_reason = _safe_cancel_reason(getattr(active_budget, "cancel_reason", None))
         request_trace.note_llm_outcome(outcome)
         request_trace.end_llm_post()
         elapsed_ms = int((time.monotonic() - started) * 1000)
