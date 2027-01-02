@@ -1175,6 +1175,87 @@ def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
 def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     tmp_path, monkeypatch
 ) -> None:
+    """Two >10,000-char docs sharing unit 0 core='今天安娜' must not share a cache entry
+    when Doc A has standalone 安娜 while Doc B cuts 安娜 inside 安娜贝尔 (even when
+    standalone 安娜 appears later in Doc B), and Doc B must never upgrade 安娜 into
+    <high_confidence_terms>."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
+        ],
+    )
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
+    # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share core="今天安娜" in
+    # scope (0, 4): Doc A has standalone 安娜 at [2:4]; Doc B cuts 安娜 inside 安娜贝尔.
+    doc_anna = f"今天安娜。\n\n{filler}\n\n今汐也在现场。"
+    doc_annabelle = f"今天安娜贝尔。\n\n{filler}\n\n安娜和今汐也在现场。"
+    seen_users: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_users.append(json.loads(req.content)["messages"][1]["content"])
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
+        )
+
+    async def run_first(source: str) -> CompletedSegment:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, scope=((0, 4),), include_prompt_references=True,
+                document_memory=True, max_units=1,
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        assert len(segs) == 1
+        return segs[0]
+
+    try:
+        seg_a = asyncio.run(run_first(doc_anna))
+        seg_b = asyncio.run(run_first(doc_annabelle))
+        seg_a_cached = asyncio.run(run_first(doc_anna))
+    finally:
+        service.close()
+
+    assert len(seen_users) == 2
+    high_a = seen_users[0].split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
+    assert "安娜 -> Anna [共鸣者]" in high_a
+    high_b = seen_users[1].split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
+    amb_b = seen_users[1].split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
+    assert "安娜 -> Anna" not in high_b
+    assert "安娜 -> Anna [共鸣者]" in amb_b
+    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_a.result.outcome.dictionary_miss is False
+    assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_b.result.outcome.dictionary_miss is True
+    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_a_cached.result.outcome.dictionary_miss is False
+
+
+def test_pinned_prefix_cache_separates_camellya_vs_ordinary_compound_unit_projection(
+    tmp_path, monkeypatch
+) -> None:
     """Two >10,000-char docs with the exact same full-document glossary (both mention
     standalone 椿 later) must not share a cache entry when unit 0's projected
     references differ (欢迎椿 name_mention vs 椿 inside ordinary compound 椿树),
@@ -1195,9 +1276,6 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     service = build_term_service(db_path)
     cache = TranslationCache()
     filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
-    # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share the exact same
-    # full-document glossary {椿, 今汐}, while scope (0, 3) has core="欢迎椿" in both:
-    # Doc A has standalone 欢迎椿。 at [2:3]; Doc B has 椿 inside ordinary compound 椿树.
     doc_camellya = f"欢迎椿。\n\n{filler}\n\n今汐也在现场。"
     doc_tree = f"欢迎椿树。\n\n{filler}\n\n欢迎椿和今汐也在现场。"
     calls = 0
@@ -1249,20 +1327,31 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     assert seg_a_cached.result.outcome.dictionary_miss is False
 
 
-def test_batch_cache_replay_preserves_projected_dictionary_miss(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("zh", "en", "lead_tail", "after_cut"),
+    [
+        ("安娜", "Anna", "我见到安娜", "贝尔。安娜。"),
+        ("心", "Hsin", "欢迎心", "情很好。欢迎心。"),
+    ],
+    ids=["anna_annabelle_cut", "hsin_ordinary_compound_cut"],
+)
+def test_batch_cache_replay_preserves_projected_dictionary_miss(
+    tmp_path, monkeypatch, zh, en, lead_tail, after_cut
+) -> None:
     """Batch cache replay must pass the document-projected has_dictionary_refs so a short
-    unit cut inside ordinary compound 心情 keeps dictionary_miss=True instead of rescanning detached text."""
+    unit cut inside 安娜贝尔 or ordinary compound 心情 keeps dictionary_miss=True instead
+    of rescanning detached text."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
     from wuwaterm.translation_cache import TranslationCache
 
     enable_llm_env(monkeypatch)
     db_path = tmp_path / "terms.db"
-    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "心", "Hsin")])
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", zh, en)])
     service = build_term_service(db_path)
     cache = TranslationCache()
-    lead = "山" * 1799 + "\n\n欢迎心"
-    source = lead + "情很好。欢迎心。" + "水" * 9200
+    lead = "山" * 1799 + f"\n\n{lead_tail}"
+    source = lead + after_cut + "水" * 9200
     calls = 0
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1410,9 +1499,10 @@ def test_unpinned_batch_cache_replay_preserves_kb_title_dictionary_miss(
 def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambiguity(
     tmp_path, monkeypatch
 ) -> None:
-    """In a >10,000-char pinned-prefix doc under max_units=1, Unit 0's ambiguous hit
-    (椿姐) must still emit its prompt-references-v1 receipt and keep dictionary_miss=True
-    even when a later unit upgrades 椿 to ambiguous=False (欢迎椿来到) in the shared glossary."""
+    """In a >10,000-char pinned-prefix doc under max_units=1, a later unambiguous hit
+    (欢迎椿来到港口) must NEVER upgrade Unit 0's ambiguous hit (椿姐) into
+    <high_confidence_terms>; both units share the conservatively demoted
+    <ambiguous_candidates> prefix while preserving accurate receipts and dictionary_miss."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
 
@@ -1421,8 +1511,10 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
     make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "椿", "Camellya")])
     service = build_term_service(db_path)
     filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
-    source = f"先聊聊椿姐吧。\n\n{filler}\n\n欢迎椿来到港口。"
+    tail = "欢迎椿来到港口"
+    source = f"先聊聊椿姐吧。\n\n{filler}\n\n{tail}。"
     assert len(source) > WHOLE_DOC_BATCH_CHAR_LIMIT
+    tail_start = source.index(tail)
     seen_users: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1431,7 +1523,7 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
             200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
         )
 
-    async def run_first() -> list[CompletedSegment]:
+    async def run_scope(span: tuple[int, int]) -> list[CompletedSegment]:
         tr = SentenceTranslator(
             db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
         )
@@ -1443,7 +1535,7 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
         segs: list[CompletedSegment] = []
         try:
             req = DocumentRequest(
-                source, False, scope=((0, 6),), include_prompt_references=True,
+                source, False, scope=(span,), include_prompt_references=True,
                 document_memory=True, max_units=1,
             )
             async with aclosing(document_events(req, acquire)) as evs:
@@ -1455,11 +1547,160 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
         return segs
 
     try:
-        segs = asyncio.run(run_first())
+        segs_head = asyncio.run(run_scope((0, 6)))
+        segs_tail = asyncio.run(run_scope((tail_start, tail_start + len(tail))))
     finally:
         service.close()
 
-    assert len(segs) == 1 and len(seen_users) == 1
-    assert "<high_confidence_terms>\n椿 -> Camellya [共鸣者]\n</high_confidence_terms>" in seen_users[0]
-    assert [i["source"] for i in (segs[0].result.prompt_references or {}).get("items", ())] == ["椿"]
-    assert segs[0].result.outcome.dictionary_miss is True
+    assert len(segs_head) == 1 and len(segs_tail) == 1 and len(seen_users) == 2
+    for user_msg in seen_users:
+        assert "<high_confidence_terms>" not in user_msg
+        assert "[Context signal: 0 exclusive Wuthering Waves terms detected" in user_msg
+        amb_block = user_msg.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
+        assert "椿 -> Camellya [共鸣者]" in amb_block
+    assert [i["source"] for i in (segs_head[0].result.prompt_references or {}).get("items", ())] == ["椿"]
+    assert segs_head[0].result.outcome.dictionary_miss is True
+    assert [i["source"] for i in (segs_tail[0].result.prompt_references or {}).get("items", ())] == ["椿"]
+    assert segs_tail[0].result.outcome.dictionary_miss is False
+
+
+@pytest.mark.parametrize(
+    ("head_text", "short_query"),
+    [
+        ("natural echo", False),
+        ("natural-echo", True),
+        ("Echo filled the quiet cave.", False),
+    ],
+    ids=["lowercase_natural_echo_vs_Echo", "short_lowercase_echo_vs_Echo", "sentence_start_Echo_vs_mid_Echo"],
+)
+def test_pinned_prefix_english_homograph_demotes_across_units_and_keeps_receipts(
+    tmp_path, monkeypatch, head_text, short_query
+) -> None:
+    """In >10,000-char en->zh docs where Unit 0 has lowercase 'echo' or sentence-start
+    'Echo' and a later unit has mid-sentence 'Echo', the shared prefix must conservatively
+    demote Echo to <ambiguous_candidates> (never <high_confidence_terms>), while both
+    single-unit and batch paths keep accurate receipts and dictionary_miss."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(db_path, records=[TermRecord("core_term", "fixture", "1", "1", "声骸", "Echo")])
+    service = build_term_service(db_path)
+    filler = "\n\n".join(
+        f"Section {i}: " + ("Calm winds drifted across the harbor lantern pier. " * 20)
+        for i in range(1, 13)
+    )
+    tail = "Equip your Echo now."
+    source = f"{head_text}\n\n{filler}\n\n{tail}"
+    assert len(source) > WHOLE_DOC_BATCH_CHAR_LIMIT
+    tail_start = source.index(tail)
+    seen_users: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen_users.append(body["messages"][1]["content"])
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "已翻译。"}, "finish_reason": "stop"}]}
+        )
+
+    async def run_scope(span: tuple[int, int]) -> CompletedSegment:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, True, scope=(span,), include_prompt_references=True,
+                document_memory=True, max_units=1,
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        assert len(segs) == 1
+        return segs[0]
+
+    try:
+        head_seg = asyncio.run(run_scope((0, len(head_text))))
+        tail_seg = asyncio.run(run_scope((tail_start, tail_start + len(tail))))
+        tr_check = SentenceTranslator(db_path, service=service)
+        analysis, rev, _ = tr_check.prepare_document_prefix(source, to_chinese=True)
+        head_unit = tr_check._prepare_unit(
+            head_text, to_chinese=True, pinned_analysis=analysis, pinned_revision=rev, unit_span=(0, len(head_text))
+        )
+        tail_unit = tr_check._prepare_unit(
+            tail, to_chinese=True, pinned_analysis=analysis, pinned_revision=rev, unit_span=(tail_start, tail_start + len(tail))
+        )
+    finally:
+        service.close()
+
+    assert len(seen_users) == 2
+    assert seen_users[0].split("</reference>")[0] == seen_users[1].split("</reference>")[0]
+    for user_msg in seen_users:
+        assert "<high_confidence_terms>" not in user_msg
+        assert "[Context signal: 0 exclusive Wuthering Waves terms detected" in user_msg
+        amb_block = user_msg.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
+        assert "Echo -> 声骸 [游戏专词]" in amb_block
+    assert [i["source"] for i in (head_seg.result.prompt_references or {}).get("items", ())] == ["Echo"]
+    assert [i["source"] for i in (tail_seg.result.prompt_references or {}).get("items", ())] == ["Echo"]
+    assert head_unit.has_dictionary_refs is False
+    assert tail_unit.has_dictionary_refs is True
+    if short_query:
+        assert head_seg.result.outcome.dictionary_miss is True
+
+
+def test_match_receipt_items_enforces_tier_note_trust_and_case_isolation() -> None:
+    """_match_receipt_items must never match an ambiguous local reference to a
+    high-confidence plan reference, must honor conservative demotion, and must
+    separate distinct notes, trust tiers, and categories."""
+    from wuwaterm.sentence import _match_receipt_items
+    from wuwaterm.term_matching import GlossaryReference
+    from wuwaterm.translation_plan import glossary_record
+
+    high_cam = GlossaryReference("椿", "椿", "Camellya", "resonator", "共鸣者", ambiguous=False)
+    amb_cam = GlossaryReference("椿", "椿", "Camellya", "resonator", "共鸣者", ambiguous=True)
+    high_echo = GlossaryReference("Echo", "声骸", "Echo", "core_term", "游戏专词", ambiguous=False)
+    amb_echo = GlossaryReference("Echo", "声骸", "Echo", "core_term", "游戏专词", ambiguous=True)
+    low_echo = GlossaryReference("echo", "声骸", "Echo", "core_term", "游戏专词", ambiguous=True)
+    amb_cafe = GlossaryReference("Café", "咖啡馆", "Café", "location", "鸣潮地点", ambiguous=True)
+    low_nfd_cafe = GlossaryReference("cafe\u0301", "咖啡馆", "Café", "location", "鸣潮地点", ambiguous=True)
+    kb_official = GlossaryReference(
+        "Meta", "梅塔", "Meta", "mentioned_npc", "角色/说话人",
+        entity_id="fact_npc:梅塔:Meta", trust_tier="official_derived", ambiguous=True, note="官方中文代词用「祂」",
+    )
+    kb_other_note = GlossaryReference(
+        "Meta", "梅塔", "Meta", "mentioned_npc", "角色/说话人",
+        entity_id="fact_npc:梅塔:Meta", trust_tier="official_derived", ambiguous=True, note="",
+    )
+    kb_other_tier = GlossaryReference(
+        "Meta", "梅塔", "Meta", "mentioned_npc", "角色/说话人",
+        entity_id="fact_npc:梅塔:Meta", trust_tier="community_curated", ambiguous=True, note="官方中文代词用「祂」",
+    )
+
+    # 1. Ambiguous local ref MUST NOT match high-confidence plan ref (exact or folded case).
+    assert _match_receipt_items([high_cam], [glossary_record(high_cam)], [amb_cam]) == set()
+    assert _match_receipt_items([high_echo], [glossary_record(high_echo)], [amb_echo]) == set()
+    assert _match_receipt_items([high_echo], [glossary_record(high_echo)], [low_echo]) == set()
+
+    # 2. Locally high-confidence ref matches conservatively demoted ambiguous plan ref.
+    assert _match_receipt_items([amb_cam], [glossary_record(amb_cam)], [high_cam]) == {glossary_record(amb_cam)}
+    assert _match_receipt_items([amb_echo], [glossary_record(amb_echo)], [high_echo]) == {glossary_record(amb_echo)}
+
+    # 3. Lowercase (including NFD) local ref matches canonical cased ambiguous plan ref.
+    assert _match_receipt_items([amb_echo], [glossary_record(amb_echo)], [low_echo]) == {glossary_record(amb_echo)}
+    assert _match_receipt_items([amb_cafe], [glossary_record(amb_cafe)], [low_nfd_cafe]) == {glossary_record(amb_cafe)}
+
+    # 4. Different note or trust_tier never cross-match.
+    assert _match_receipt_items([kb_official], [glossary_record(kb_official)], [kb_other_note]) == set()
+    assert _match_receipt_items([kb_official], [glossary_record(kb_official)], [kb_other_tier]) == set()
+    assert _match_receipt_items([kb_official], [glossary_record(kb_official)], [kb_official]) == {
+        glossary_record(kb_official)
+    }
