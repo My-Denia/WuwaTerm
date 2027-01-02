@@ -33,6 +33,12 @@ from wuwaterm.db import connect
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.models import TermRecord
+from wuwaterm.prompt_references import (
+    PromptReferenceCollector,
+    PromptReferenceRecord,
+    PromptReferencesSnapshot,
+    RenderedPromptReferences,
+)
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_cache import (
     TranslationCache,
@@ -186,6 +192,28 @@ def test_lru_eviction_by_entries_and_4mib_byte_cap_and_oversized_entry_skip() ->
     assert stats["evictions"] > 0
     assert cache_default.get("item-0") is None
     assert cache_default.get("item-29") is not None
+
+
+def test_large_prompt_references_consume_cache_byte_budget() -> None:
+    def snapshot(size: int) -> PromptReferencesSnapshot:
+        collector = PromptReferenceCollector()
+        record = PromptReferenceRecord(
+            kind="dictionary_reference", source="dictionary", zh="声骸", en="Echo",
+            gloss="鸣" * size,
+        )
+        collector.begin_call(
+            attempt_kind="initial", rendered=RenderedPromptReferences(items=(record,))
+        )
+        return collector.snapshot()
+
+    # Isolate the total 4 MiB budget from the smaller per-entry limit.
+    cache = TranslationCache(max_entry_bytes=8 * 1024 * 1024)
+    assert cache.put("old", text="a", to_chinese=False, prompt_references=snapshot(1_100_000))
+    assert cache.put("new", text="b", to_chinese=False, group_references=(snapshot(1_100_000),))
+    assert cache.get("old") is None
+    assert cache.stats()["evictions"] == 1
+    assert not cache.put("huge", text="c", to_chinese=False, prompt_references=snapshot(2_200_000))
+    assert cache.get("new") is not None
 
 
 def test_prompt_references_replay_matches_initial_response(
