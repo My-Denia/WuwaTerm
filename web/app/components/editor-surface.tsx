@@ -4,14 +4,14 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayou
 import { cutText, cutType, offsets, pastedArticle, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
 import type { ManuscriptSessionHandle } from '../../lib/ownership';
-type Manuscript = { source: string; target: string; session: ManuscriptSessionHandle; info: { linked: boolean } };
+type Manuscript = { session: ManuscriptSessionHandle; info: { linked: boolean } };
 import { scalarOffset, type LineEnding, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import { useWorkbenchSelector } from '../../lib/use-workbench-selector';
 import type { WorkbenchSnapshot } from '../../lib/workbench-controller';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
 
-export type ReadingPosition = { text: string; range: [number, number]; fraction: number };
+export type ReadingPosition = { info: object; session: ManuscriptSessionHandle; range: [number, number]; fraction: number };
 
 /**
  * The thin seam between the workspace and one text editor. The workspace speaks in document terms (scalar spans of the LF

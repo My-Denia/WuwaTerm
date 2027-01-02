@@ -11,7 +11,7 @@ import {
   type OfficialTermIndex,
 } from '../../../lib/consistency-lqa';
 import { directionOf } from '../../../lib/direction.js';
-import { hasSourceContent, hasTargetContent, hasTargetText, sourceChars, targetChars } from '../../../lib/draft-ownership';
+import { hasSourceContent, hasTargetContent, sourceChars, targetChars } from '../../../lib/draft-ownership';
 import { isLong, sessionReviewFeatures } from '../../../lib/long-review';
 import { compareReports, type reconcileChoices } from '../../../lib/manuscript.js';
 import { fill, msg } from '../../../lib/messages';
@@ -39,7 +39,7 @@ import {
   type SegmentRowSnapshotStamp,
   type SegmentStatusRow,
 } from '../../../lib/workbench-segment-filter';
-import { hasNonTypingReviewChange } from '../../../lib/workbench-selector';
+import { hasNonTypingReviewChange, type ConsistencyScanState } from '../../../lib/workbench-selector';
 import { isRunActive } from '../../../lib/workbench-store';
 import {
   ConcordancePanel,
@@ -52,7 +52,7 @@ import { MyMemory, type TmDictionaryStatusView, type TmPersistenceAdapter } from
 import { MyTerms, type MyTermsPersisted, type TermbaseDraftSeed, type TermbaseExternalFeedback } from '../my-terms';
 import { QuickTermLookup, type TermSeed, type QuickTermLookupPersisted, type QuickTermLookupRequestManager } from '../quick-term-lookup';
 import { ConsistencyLqaLayer, StructureLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
-import { SemanticWorkbench, type ManualAttentionDetail } from '../semantic-workbench';
+import { SemanticWorkbench } from '../semantic-workbench';
 import { useUiLanguage } from '../ui-language-context';
 import { ConsistencyPreview } from './consistency-preview';
 import { EntityProfilesCard } from './entity-profiles-card';
@@ -60,11 +60,7 @@ import { SegmentFilterBar } from './segment-filter-bar';
 import type { TmCursorStore } from './use-tm-workspace';
 import { WorkspaceTermTrack } from './workspace-term-track';
 
-export type ConsistencyScanState = null | (SegmentRowSnapshotStamp & {
-  scanRetry: number;
-  termbaseEntries: readonly TermbaseEntry[];
-  lookupMatches: OfficialTermIndex['terms'];
-} & ({ status: 'ready'; result: ConsistencyScanResult } | { status: 'error' }));
+export type { ConsistencyScanState };
 
 const EMPTY_CONSISTENCY: ConsistencyScanResult = { issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0 };
 const EMPTY_FINDINGS: Finding[] = [];
@@ -350,7 +346,6 @@ type InspectorProps = {
   open: boolean;
   /** Set while closed: the review's own keys open the panel before moving. */
   onReveal?: () => void;
-  onAttentionChange: (manualSplits: number, openPlaces: number, manualDetail?: ManualAttentionDetail) => void;
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
   reviewBadgeCount: number;
   validInput: boolean;
@@ -389,7 +384,6 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
   onOpenPreview,
   onClosePreview,
   onReveal,
-  onAttentionChange,
   validInput,
   reviewsClosed,
   consistencyState,
@@ -414,11 +408,10 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
 }) {
   const m = msg(lang);
   const snapshot = useSettledSlice(doc, s => s, {
-    delay: active ? 200 : 250,
-    deps: [active],
+    active,
     flushRef,
     immediate: hasNonTypingReviewChange,
-    shouldDebounce: (p, n) => n.draft !== p.draft && (active || n.semantic.placed.length > 0 || hasTargetText(n.draft)),
+    shouldDebounce: (p, n) => n.draft !== p.draft,
   });
   const { draft, choices, imported, reports, phase, translating, documentEpoch, sourceRevision, targetRevision } = snapshot;
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
@@ -484,16 +477,16 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
   }, []);
 
   const { reconciled, ready, current } = useMemo(
-    () => (latest || choices.length ? reviewSelection({ draft, choices, reports, imported, phase })
+    () => (active && (latest || choices.length) ? reviewSelection({ draft, choices, reports, imported, phase })
       : { reconciled: EMPTY_RECONCILED, ready: [], current: false }),
-    [draft, choices, reports, latest, imported, phase],
+    [active, draft, choices, reports, latest, imported, phase],
   );
   const summaryParts = useMemo(() => (judged ? summarizeReviewParts(judged.report) : null), [judged]);
   const comparison = useMemo(() => (latest && previous ? compareReports(previous, latest) : null), [previous, latest]);
   const direction = directionOf(draft);
   const sourceLength = sourceChars(draft);
   const targetLength = targetChars(draft);
-  const sourceCompatible = !!latest?.trusted && latest.direction === direction && latest.source === draft.source;
+  const sourceCompatible = active && !!latest?.trusted && latest.direction === direction && latest.source === draft.source;
 
   const hasConsistencyContent = hasSourceContent(draft) && hasTargetContent(draft);
   const consistencyMatches = consistencyState !== null
@@ -548,7 +541,7 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
 
   const termTrack = useCallback((longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
     lang={lang} doc={doc} latest={latest} judged={judged} summaryParts={summaryParts} comparison={comparison}
-    current={current} source={draft.source} target={draft.target}
+    current={current} source={active ? draft.source : ''} target={active ? draft.target : ''}
     direction={direction}
     sourceLength={sourceLength} targetLength={targetLength}
     sourceCompatible={sourceCompatible} phase={phase} verdictFilter={verdictFilter} onVerdictFilterChange={handleVerdictFilterChange}
@@ -559,7 +552,7 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
     checkDisabled={!validInput || phase === 'loading' || translating || reviewsClosed}
     onCheck={withChoices => void doc.check(withChoices, { reviewsClosed })}
   />, [
-    lang, doc, latest, judged, summaryParts, comparison, current,
+    lang, doc, active, latest, judged, summaryParts, comparison, current,
     draft, direction, sourceLength, targetLength, sourceCompatible, phase,
     verdictFilter, handleVerdictFilterChange, visibleFindings, findingCounts, activeFindingId, activeVisibleIndex,
     selectFinding, onJumpTo, onOpenRevision, tools.termbaseEntries, onPromoteToTermbase,
@@ -630,7 +623,6 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
       )}
       onTranslateSegment={onTranslateSegment}
       onReveal={onReveal}
-      onAttentionChange={onAttentionChange}
       termbaseEntries={tools.termbaseEntries}
       onPromoteToTermbase={onPromoteToTermbase}
       onActiveSemanticChange={onActiveSemanticChange}

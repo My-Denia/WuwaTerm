@@ -320,7 +320,8 @@ export function editText(
     : session.editBatch(edits);
   if (side === 'source' && beforeHasSource && !unchangedText && state.workspaceMode === 'manuscript'
     && (!step.stats.source_non_ws_chars || replacedSource)) next.direction = null;
-  project(next, session, step, projection(from).restoredProtection);
+  const targetBoundary = side === 'target' && edits.some(item => item.end > item.start || item.text.includes('\n'));
+  project(next, session, step, projection(from).restoredProtection, false, targetBoundary);
   if (fastDirect && nextDepth >= MAX_LAZY_DEPTH) {
     next[side] = session.readText(side);
     delete lazyCells.get(next)?.[side];

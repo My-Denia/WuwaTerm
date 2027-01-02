@@ -23,7 +23,7 @@ import { PromptReferencesPanel } from './prompt-references-panel';
 import { RepairAction } from './review-layers';
 import { RunActions, RunProgress } from './run-status';
 import { checkedThisSession, isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
-import { pairShape, singleBreaks, splitLayout } from '../../lib/manual-split.ts';
+import { manualSplitDetail, pairShape, singleBreaks, splitLayout, type ManualAttentionDetail } from '../../lib/manual-split.ts';
 import { categoryLabel, categoryList, labelJoiner } from '../../lib/dictionary-labels';
 import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
 import { compactScalarContext } from '../../lib/review-navigation.js';
@@ -65,10 +65,7 @@ type TermFinding = { id: string; verdict: string; source_span: Span; target_span
 type TermGroup = import('../../lib/long-review.ts').TermGroup;
 type Occurrence = import('../../lib/long-review.ts').Occurrence;
 type ContextSnippet = import('../../lib/long-review.ts').Snippet;
-export type ManualAttentionDetail =
-  | { kind: 'counts'; sp: number; tp: number }
-  | { kind: 'order'; n: number }
-  | null;
+export type { ManualAttentionDetail };
 
 type Props = {
   doc: WorkbenchController;
@@ -86,8 +83,6 @@ type Props = {
   onTranslateSegment: (view: PairView) => void;
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;
-  /** What waits in the panel: parts to split by hand, and outstanding semantic issues. */
-  onAttentionChange: (manualSplits: number, openPlaces: number, manualDetail?: ManualAttentionDetail) => void;
   termbaseEntries: readonly TermbaseEntry[];
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
   onActiveSemanticChange?: (placedId: string | null) => void;
@@ -175,7 +170,7 @@ function Snippet({ text, span, missing }: { text: string; span: Span | null; mis
 }
 
 export function SemanticWorkbench(props: Props) {
-  const { doc, snapshot, lang, pool, locate, termbaseEntries, onPromoteToTermbase, onActiveSemanticChange, onTranslateSegment, onReveal, onAttentionChange, active: panelActive = true } = props;
+  const { doc, snapshot, lang, pool, locate, termbaseEntries, onPromoteToTermbase, onActiveSemanticChange, onTranslateSegment, onReveal, active: panelActive = true } = props;
   const { draft, semantic, capabilities, basis, resetSignal, run, now, pairTranslating, lastSemanticAction, structure, tmReceipt } = snapshot;
   const s = semanticMsg(lang);
   const m = msg(lang);
@@ -235,7 +230,8 @@ export function SemanticWorkbench(props: Props) {
   const deferredFeatures = deferred.features;
   const deferredStructure = deferred.structure;
   const deferredSegmentPromptRefs = deferred.segmentPromptReferences;
-  const { source: deferredSource, target: deferredTarget } = deferredDraft;
+  const deferredSource = panelActive ? deferredDraft.source : '';
+  const deferredTarget = panelActive ? deferredDraft.target : '';
   const deferredDirection = directionOf(deferredDraft);
 
   const projection = useMemo(
@@ -338,7 +334,7 @@ export function SemanticWorkbench(props: Props) {
   );
   const rows = placedRows.filter(r => !r.covered);
   const coveredCount = placedRows.length - rows.length;
-  const { high, medium, pending } = layerTwoCounts(placedRows);
+  const { high, medium } = layerTwoCounts(placedRows);
   const statusMatch = (status: string, filter: typeof statusFilter) => filter === 'all'
     || (filter === 'handled' ? isHandled(status) : filter === 'reconfirm' ? status === 'needs_reconfirmation' || status === 'previously_applied' : !isHandled(status));
   const filtered = rows.filter(r => statusMatch(r.status, statusFilter)
@@ -611,29 +607,10 @@ export function SemanticWorkbench(props: Props) {
     () => (panelActive && long ? filterTermGroups(termGroups, groupFilter, { segment: selectedSegment, expanded: openGroups }) : EMPTY_FILTERED_GROUPS),
     [panelActive, long, termGroups, groupFilter, selectedSegment, openGroups],
   );
-  // Hidden panels still feed the review button and mismatch notice. Only
-  // the pairing status and reason are needed, without per-segment results.
-  const manualPairs = useMemo(() => {
-    if (translationUnfinished) return [];
-    return panelActive ? manualViews
-      : segmentInputs(deferredDraft).items.filter(item => item.pair.status === 'needs_manual_split');
-  }, [panelActive, manualViews, translationUnfinished, deferredDraft]);
-  const manualSplits = manualPairs.length;
-  const manualDetail = useMemo<ManualAttentionDetail>(() => {
-    if (manualSplits === 0) return null;
-    const orderCrossedCount = manualPairs.filter(v => v.manualReason === 'order_crossed').length;
-    if (orderCrossedCount > 0 && orderCrossedCount === manualPairs.length) {
-      return { kind: 'order', n: orderCrossedCount };
-    }
-    if (manualPairs.length === 1) {
-      const sh = pairShape(deferredSource, deferredTarget, manualPairs[0]!.pair);
-      if (sh.sourceParagraphs !== sh.targetParagraphs) {
-        return { kind: 'counts', sp: sh.sourceParagraphs, tp: sh.targetParagraphs };
-      }
-    }
-    return null;
-  }, [manualSplits, manualPairs, deferredSource, deferredTarget]);
-  useEffect(() => { if (!isDeferred) onAttentionChange(manualSplits, pending, manualDetail); }, [isDeferred, manualSplits, pending, manualDetail, onAttentionChange]);
+  const manualDetail = useMemo(
+    () => (panelActive && !translationUnfinished ? manualSplitDetail(deferredDraft, manualViews) : null),
+    [panelActive, translationUnfinished, deferredDraft, manualViews],
+  );
   const places = useMemo(() => {
     const list = filteredGroups.flatMap(g => g.occurrences);
     return termView === 'groups' ? list : list.sort((a, b) => a.docSource.start - b.docSource.start);

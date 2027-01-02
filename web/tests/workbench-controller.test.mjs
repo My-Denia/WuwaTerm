@@ -16,7 +16,11 @@ import { fileURLToPath } from 'node:url';
 
 import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
 import {
+  computeReviewAttention,
   hasNonTypingReviewChange,
+  hasPairingOverviewChange,
+  pairingOverviewSummary,
+  selectDocumentPromptReference,
   selectEditorPaneSnapshot,
   selectInspectorState,
   selectTranslateRun,
@@ -3064,4 +3068,149 @@ test('5,000 cross-side CM6 edits never nest unedited-side lazy getters or overfl
 
   doc.dispose();
   alt.dispose();
+});
+
+test('selectDocumentPromptReference checks revisions with zero draft.source/target reads', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  doc.editText('source', '今汐守望今州。');
+  doc.editText('target', 'Jinhsi watches Jinzhou.');
+  const live = doc.getSnapshot();
+  let draftReads = 0;
+  const guardedDraft = {
+    direction: live.draft.direction,
+    alignments: live.draft.alignments,
+    get source() { draftReads += 1; return '今汐守望今州。'; },
+    get target() { draftReads += 1; return 'Jinhsi watches Jinzhou.'; },
+  };
+  const docRef = {
+    scope: 'document',
+    segmentIndex: null,
+    entryKind: 'single',
+    translationKind: 'llm',
+    sourceText: '今汐守望今州。',
+    targetText: 'Jinhsi watches Jinzhou.',
+    sourceRevision: live.sourceRevision,
+    targetRevision: live.targetRevision,
+    references: { calls: [], items: [], knowledge_revisions: [], truncated: false },
+    requestId: 'req-1',
+  };
+  const current = selectDocumentPromptReference({ ...live, draft: guardedDraft, documentPromptReference: docRef });
+  assert.deepEqual(current, { docRef, stale: false });
+  assert.equal(draftReads, 0, 'matching revisions must not materialize draft.source or draft.target');
+
+  const stale = selectDocumentPromptReference({
+    ...live,
+    draft: guardedDraft,
+    targetRevision: live.targetRevision + 1,
+    documentPromptReference: docRef,
+  });
+  assert.deepEqual(stale, { docRef, stale: true });
+  assert.equal(draftReads, 0, 'mismatched revisions must not materialize draft.source or draft.target');
+  doc.dispose();
+});
+
+test('collapsed Pairing overview skips session.overview during typing and refreshes on structural or stale transitions', async () => {
+  const route = documentRoute(text => `EN(${text.slice(0, 8)})`);
+  const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost: route.streamPost, onPoolRefresh: () => {} });
+  doc.editText('source', '第一段。\n\n第二段。\n\n第三段。');
+  await doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+
+  const { session } = projection(doc.getSnapshot().draft);
+  let overviewCalls = 0;
+  const origOverview = session.overview.bind(session);
+  session.overview = () => { overviewCalls += 1; return origOverview(); };
+
+  let prev = doc.getSnapshot();
+  assert.deepEqual(pairingOverviewSummary(prev.draft), { proposed: 0, unresolved: 0, omitted: 0 });
+  assert.equal(overviewCalls, 0, 'fully linked clean draft resolves overview from stats without calling session.overview');
+
+  // Continuous typing inside a linked target paragraph must not trigger overview refresh.
+  for (let i = 0; i < 8; i += 1) {
+    doc.editText('target', { ranges: [{ from: 3 + i, to: 3 + i, insert: 'a' }] });
+    const next = doc.getSnapshot();
+    assert.equal(hasPairingOverviewChange(prev, next), false, `linked target keystroke ${i} must not trigger overview`);
+    prev = next;
+  }
+  assert.equal(overviewCalls, 0);
+
+  // Confirming and then editing source makes the unit stale once; subsequent keystrokes in that stale unit stay silent.
+  const confirmed = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  confirmed.editText('source', '第一段。\n\n第二段。\n\n第三段。');
+  confirmed.editText('target', 'First.\n\nSecond.\n\nThird.');
+  assert.equal(confirmed.confirmOrder(confirmed.getSnapshot().draft), true);
+  const confirmedSession = projection(confirmed.getSnapshot().draft).session;
+  let confirmedOverviewCalls = 0;
+  const origConfirmedOverview = confirmedSession.overview.bind(confirmedSession);
+  confirmedSession.overview = () => { confirmedOverviewCalls += 1; return origConfirmedOverview(); };
+  prev = confirmed.getSnapshot();
+  confirmed.editText('source', { ranges: [{ from: 1, to: 1, insert: '甲' }] });
+  let next = confirmed.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), true, 'transitioning a confirmed unit to stale must refresh overview');
+  assert.equal(pairingOverviewSummary(next.draft).unresolved, 1);
+  const callsAfterStale = confirmedOverviewCalls;
+  prev = next;
+
+  confirmed.editText('source', { ranges: [{ from: 2, to: 2, insert: '乙' }] });
+  next = confirmed.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), false, 'further typing inside an already-stale linked unit must not re-scan overview');
+  assert.equal(confirmedOverviewCalls, callsAfterStale);
+  confirmed.dispose();
+
+  // Unlinked document: first char in target updates overview, further non-newline typing stays silent, pasting blank lines refreshes.
+  const unlinked = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  unlinked.editText('source', '甲。\n\n乙。\n\n丙。');
+  prev = unlinked.getSnapshot();
+  unlinked.editText('target', { ranges: [{ from: 0, to: 0, insert: 'O' }] });
+  next = unlinked.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), true, 'empty->non-empty unlinked target must refresh');
+  assert.equal(pairingOverviewSummary(next.draft).unresolved, 1);
+  prev = next;
+
+  for (const ch of ['n', 'e', '.']) {
+    const pos = projection(prev.draft).stats.target_utf16;
+    unlinked.editText('target', { ranges: [{ from: pos, to: pos, insert: ch }] });
+    next = unlinked.getSnapshot();
+    assert.equal(hasPairingOverviewChange(prev, next), false, `typing '${ch}' in unlinked target must not re-run overview`);
+    prev = next;
+  }
+
+  unlinked.editText('target', { ranges: [{ from: 4, to: 4, insert: '\n\nTwo.\n\nThree.' }] });
+  next = unlinked.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), true, 'inserting blank lines in unlinked target must refresh proposed count');
+  assert.equal(pairingOverviewSummary(next.draft).proposed, 3);
+
+  doc.dispose();
+  unlinked.dispose();
+});
+
+test('computeReviewAttention preserves closed-panel badge count and mismatch detail without waking hidden review panel', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  const p = '今汐在今州城巡查共鸣异常。'.repeat(65);
+  doc.editText('source', `${p}\n\n${p}\n\n${p}`);
+  doc.editText('target', 'One.\n\nTwo.\n\nThree.\n\nFour.');
+  const snap = doc.getSnapshot();
+  const baseOpts = {
+    consistencyState: null,
+    scanRetry: 0,
+    termbaseEntries: [],
+    lookupMatches: [],
+    askedToCheck: null,
+  };
+
+  // Before the user opens review, badge shows 1 while editor mismatch notice stays hidden.
+  assert.deepEqual(computeReviewAttention(doc, snap, baseOpts), {
+    count: 1,
+    manualSplits: 0,
+    manualDetail: null,
+  });
+
+  // Once the user asks to check this draft info, mismatch notice shows paragraph counts when closed.
+  const asked = computeReviewAttention(doc, snap, { ...baseOpts, askedToCheck: projection(snap.draft).info });
+  assert.deepEqual(asked, {
+    count: 1,
+    manualSplits: 1,
+    manualDetail: { kind: 'counts', sp: 3, tp: 4 },
+  });
+  doc.dispose();
 });

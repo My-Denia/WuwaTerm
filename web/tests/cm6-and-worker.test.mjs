@@ -6,7 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 import { ChangeSet, EditorState } from '@codemirror/state';
 import { attachLeaveGuardListeners } from '../app/components/workspace/use-canonical-guard.ts';
-import { buildWorkspaceHighlights } from '../app/components/workspace/workspace-highlights.ts';
+import {
+  buildWorkspaceHighlights,
+  resolveCm6Highlights,
+  resolveCm6Span,
+  scalarToUtf16InSession,
+} from '../app/components/workspace/workspace-highlights.ts';
 import {
   pastedArticle,
   scalarLength,
@@ -975,4 +980,69 @@ test('attachLeaveGuardListeners ignores modifier/middle/prevented clicks and rem
   const afterCleanup = dispatchClick({});
   assert.equal(afterCleanup.prevented, false);
   assert.equal(blocked.length, 1);
+});
+
+test('CM6 highlight, reveal, caret and linked-scroll helpers use native session coordinates with zero draft materialization or offsets() scans', async () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  doc.editText('source', '😀今汐\n\n🌙声骸');
+  doc.editText('target', '😀Jinhsi\n\n🌙Echo');
+  assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
+
+  // Direct CM6 edit leaves draft.source as an unmaterialized LazyCell.
+  doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '✨' }] });
+  const snap = doc.getSnapshot();
+  const { session, info } = projection(snap.draft);
+  assert.equal(info.linked, true);
+  assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function');
+
+  let readTextCalls = 0;
+  let mapCoordsCalls = 0;
+  const origReadText = session.readText.bind(session);
+  const origMapCoords = session.mapCoords.bind(session);
+  session.readText = side => { readTextCalls += 1; return origReadText(side); };
+  session.mapCoords = (side, dir, coords) => { mapCoordsCalls += 1; return origMapCoords(side, dir, coords); };
+
+  const cmDoc = EditorState.create({ doc: '✨😀今汐\n\n🌙声骸' }).doc;
+  // Scalars: 0:'✨'(u16 0..1), 1:'😀'(u16 1..3), 2:'今'(u16 3..4), 3:'汐'(u16 4..5), 4:'\n', 5:'\n', 6:'🌙'(u16 7..9), 7:'声'(u16 9..10), 8:'骸'(u16 10..11)
+  const resolved = resolveCm6Highlights(cmDoc, session, 'source', [
+    { start: 2, end: 4, kind: 'term-verified', expectedText: '今汐' },
+    { start: 7, end: 9, kind: 'term-conflict', expectedText: '声骸' },
+    { start: 7, end: 9, kind: 'structure', expectedText: 'MISMATCH' },
+    { start: -1, end: 2, kind: 'structure' },
+    { start: 0, end: 99, kind: 'structure' },
+  ]);
+  assert.deepEqual(resolved.map(r => [r.index, r.from, r.to]), [
+    [0, 3, 5],
+    [1, 9, 11],
+  ]);
+  assert.equal(mapCoordsCalls, 1, 'non-BMP highlights must convert in one batch session.mapCoords call');
+  assert.equal(readTextCalls, 0);
+
+  assert.deepEqual(resolveCm6Span(cmDoc, session, 'source', { start: 7, end: 9, text: '声骸' }), [9, 11]);
+  assert.equal(resolveCm6Span(cmDoc, session, 'source', { start: 7, end: 9, text: 'wrong' }), null);
+  assert.equal(scalarToUtf16InSession(session, 'source', 7), 9);
+  assert.equal(scalarToUtf16InSession(session, 'source', -1), null);
+  assert.equal(scalarToUtf16InSession(session, 'source', 99), null);
+
+  // Linked scroll uses session.utf16ToScalar + session.reading + session.mapCoords without touching draft getters.
+  const at = session.utf16ToScalar('source', 9);
+  assert.equal(at, 7);
+  const pair = session.reading('source', at);
+  assert.ok(pair);
+  assert.deepEqual([...session.mapCoords('target', 'scalar_to_utf16', pair[1])], [10, 16]);
+  assert.equal(readTextCalls, 0, 'highlights, reveal, caret and scroll sync must never call session.readText');
+  assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function', 'draft.source must stay lazy');
+
+  // Guard architectural invariants across CM6, scroll sync, closed Inspector, and hidden SRT QA.
+  const cm6Src = readFileSync(fileURLToPath(new URL('../app/components/cm6-editor.tsx', import.meta.url)), 'utf8');
+  for (const banned of [/\boffsets\s*\(/u, /(?<!\.)\bscalarToUtf16\s*\(/u, /(?<!\.)\butf16ToScalar\s*\(/u, /\bhighlightSegments\b/u]) {
+    assert.equal(banned.test(cm6Src), false, `cm6-editor.tsx must not use JS full-text helper ${banned}`);
+  }
+  const workspaceSrc = readFileSync(fileURLToPath(new URL('../app/components/document-workspace.tsx', import.meta.url)), 'utf8');
+  assert.equal(workspaceSrc.includes('{ ...draft, session:'), false, 'handleEditorScroll must not spread draft lazy getters');
+  assert.match(workspaceSrc, /shouldScheduleSubtitleQa\s*=\s*!quick\s*&&\s*reviewOpen\s*&&\s*inspectorTab\s*===\s*'review'/u);
+  const inspectorSrc = readFileSync(fileURLToPath(new URL('../app/components/workspace/workspace-inspector.tsx', import.meta.url)), 'utf8');
+  assert.match(inspectorSrc, /useSettledSlice\(doc,\s*s\s*=>\s*s,\s*\{\s*active,/u, 'InspectorReviewPanel must bind useSettledSlice active to visibility');
+
+  doc.dispose();
 });

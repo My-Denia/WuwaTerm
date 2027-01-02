@@ -1,3 +1,4 @@
+import type { ManuscriptSessionHandle } from '../../../lib/ownership.ts';
 import { offsets } from '../../../lib/text-offsets.js';
 import { isAmbiguousMention, type TermSegment } from '../../../lib/long-review.ts';
 import type { judgedReport, StructureView } from '../../../lib/structure-layer';
@@ -128,4 +129,36 @@ export function buildWorkspaceHighlights(
   }
 
   return { sourceHighlights: src, targetHighlights: tgt, omittedHighlights: omitted };
+}
+
+type CmDocSlice = { length: number; sliceString(from: number, to: number): string };
+
+export function scalarToUtf16InSession(session: ManuscriptSessionHandle, side: 'source' | 'target', scalar: number): number | null {
+  return Number.isInteger(scalar) && scalar >= 0 && scalar <= session.textLen(side) ? session.scalarToUtf16(side, scalar) : null;
+}
+
+export function resolveCm6Span(cmDoc: CmDocSlice, session: ManuscriptSessionHandle, side: 'source' | 'target', span: Span): [number, number] | null {
+  if (!Number.isInteger(span.start) || !Number.isInteger(span.end)
+    || span.start < 0 || span.start >= span.end || span.end > session.textLen(side)) return null;
+  const [from, to] = session.mapCoords(side, 'scalar_to_utf16', [span.start, span.end]);
+  return to <= cmDoc.length && cmDoc.sliceString(from, to) === span.text ? [from, to] : null;
+}
+
+export function resolveCm6Highlights(
+  cmDoc: CmDocSlice,
+  session: ManuscriptSessionHandle,
+  side: 'source' | 'target',
+  highlights?: readonly EditorHighlight[] | null,
+): { from: number; to: number; index: number; item: EditorHighlight }[] {
+  if (!highlights?.length || !cmDoc.length) return [];
+  const scalarLen = session.textLen(side);
+  const valid = highlights.flatMap((item, index) => (item.start >= 0 && item.start < item.end && item.end <= scalarLen ? [{ index, item }] : []));
+  if (!valid.length) return [];
+  const mapped = session.isBmp(side) ? null : session.mapCoords(side, 'scalar_to_utf16', valid.flatMap(({ item }) => [item.start, item.end]));
+  return valid.flatMap(({ index, item }, i) => {
+    const from = mapped ? mapped[i * 2]! : item.start;
+    const to = mapped ? mapped[i * 2 + 1]! : item.end;
+    return to <= cmDoc.length && (item.expectedText === undefined || cmDoc.sliceString(from, to) === item.expectedText)
+      ? [{ from, to, index, item }] : [];
+  });
 }
