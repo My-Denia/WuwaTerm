@@ -67,7 +67,8 @@ def enable_mock_llm(monkeypatch, calls, response_factory) -> None:
     async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, timeout_seconds=30.0, transport=None, references=()):
         calls.append((locked_text, locks))
         for ref in references:
-            locked_text = locked_text.replace(ref.source, ref.zh if to_chinese else ref.en)
+            if not ref.ambiguous:
+                locked_text = locked_text.replace(ref.source, ref.zh if to_chinese else ref.en)
         return response_factory(locked_text, locks)
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
@@ -472,7 +473,7 @@ def test_mixed_script_source_keeps_opposite_direction_names_visible(monkeypatch,
 
 @pytest.mark.parametrize("excluded", [True, False])
 def test_excluded_surfaces_count_as_dictionary_miss(monkeypatch, sample_db, excluded):
-    add_terms(sample_db, [TermRecord("speaker", "fixture", "1", "1", "雷恩", "Wren"), TermRecord("speaker", "fixture", "2", "2", "布鲁克", "Brook")])
+    add_terms(sample_db, [TermRecord("location", "fixture", "1", "1", "雷恩", "Wren"), TermRecord("location", "fixture", "2", "2", "布鲁克", "Brook")])
     if excluded:
         set_metadata_value(sample_db, "free_text_lock_exclusions", exclusion_metadata_json([("Brook", 12, 0), ("Wren", 12, 1)]))
     service, translator = build_pair(sample_db)

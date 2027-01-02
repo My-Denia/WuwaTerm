@@ -403,6 +403,15 @@ def is_homograph_risk_surface(surface: str) -> bool:
     return False
 
 
+def is_cjk_common_surface(key: str) -> bool:
+    """Return True when a multi-character CJK surface is an ordinary word or homograph."""
+    return (
+        len(key) >= 2
+        and key not in _WUWA_ELEMENT_CJK_EXEMPT
+        and (is_ordinary_cjk_word(key) or is_homograph_risk_surface(key))
+    )
+
+
 _PARTIAL_MISMATCH_STOPWORDS: frozenset[str] = frozenset(
     {
         "a", "an", "and", "as", "at", "by", "for", "from",

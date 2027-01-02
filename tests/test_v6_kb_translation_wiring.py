@@ -256,8 +256,10 @@ def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_p
     _, plan = translator.plan_translation("Beacon, beacon.", to_chinese=True)
     assert plan is not None
     prompt = build_translation_prompt(plan)
-    assert "Beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n" in prompt.messages[1]["content"]
-    assert [i.zh for i in prompt.rendered_references.items] == ["烽火", "锚点", "灯塔"]
+    assert "<high_confidence_terms>\nBeacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n</high_confidence_terms>" in prompt.messages[1]["content"]
+    assert "beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]" in prompt.messages[1]["content"]
+    assert [i.zh for i in prompt.rendered_references.items if i.source == "Beacon"] == ["烽火", "锚点", "灯塔"]
+    assert [i.zh for i in prompt.rendered_references.items if i.source == "beacon"] == ["烽火", "锚点", "灯塔"]
     assert prompt.rendered_references.knowledge_revision is None
 
 
@@ -302,7 +304,7 @@ def test_scanner_projects_compositions_and_expansions_to_source():
     english = ("ß\nCafe\u0301 Game Mode", "game mode\nＧame Mode", "ﬁ\n\nCafé")
     assert [[(ref.source, ref.zh, ref.ambiguous) for ref in refs] for refs in scanner.scan_groups(english, to_chinese=True)] == [
         [("Café", "咖啡馆", False), ("Game Mode", "游戏模式", True)],
-        [("game mode", "游戏模式", True), ("Game Mode", "游戏模式", True)],
+        [("Game Mode", "游戏模式", True)],
         [("Café", "咖啡馆", False)],
     ]
 
@@ -371,7 +373,7 @@ def test_data_driven_lexicon_preserves_core_terms_and_word_boundaries(tmp_path):
             TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
             TermRecord("core_term", "fixture", "2", "2", "声骸", "Echo"),
             TermRecord("property", "fixture", "3", "3", "护盾值", "Shield"),
-            TermRecord("resonator", "fixture", "4", "4", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "4", "4", "卡洛", "Carlow"),
             TermRecord("resonator", "fixture", "5", "5", "艾洛蒂", "Élodie Ruè"),
         ],
     )
@@ -393,11 +395,11 @@ def test_data_driven_lexicon_preserves_core_terms_and_word_boundaries(tmp_path):
     assert translator._prepare_unit("xélodie ruè and élodie ruès", to_chinese=True).references == ()
     assert [r.zh for r in translator._prepare_unit("élodie ruè arrived.", to_chinese=True).references] == ["艾洛蒂"]
 
-    # NameBoundary demotes 安娜 inside 安娜贝尔 to ambiguous while standalone 安娜 stays high-confidence.
-    anna_cut = translator._prepare_unit("安娜贝尔遇到了今汐。", to_chinese=False)
-    assert [(r.source, r.ambiguous) for r in anna_cut.references if r.source == "安娜"] == [("安娜", True)]
-    anna_ok = translator._prepare_unit("安娜遇到了今汐。", to_chinese=False)
-    assert [(r.source, r.ambiguous) for r in anna_ok.references if r.source == "安娜"] == [("安娜", False)]
+    # NameBoundary demotes 卡洛 inside 卡洛娅 to ambiguous while standalone 卡洛 stays high-confidence.
+    cut_unit = translator._prepare_unit("卡洛娅遇到了今汐。", to_chinese=False)
+    assert [(r.source, r.ambiguous) for r in cut_unit.references if r.source == "卡洛"] == [("卡洛", True)]
+    ok_unit = translator._prepare_unit("卡洛遇到了今汐。", to_chinese=False)
+    assert [(r.source, r.ambiguous) for r in ok_unit.references if r.source == "卡洛"] == [("卡洛", False)]
 
 
 def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
@@ -412,6 +414,7 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
             TermRecord("core_term", "fixture", "4", "4", "句点", "Full Stop"),
             TermRecord("resonator", "fixture", "5", "5", "安可", "Encore"),
             TermRecord("resonator", "fixture", "6", "6", "心", "Hsin"),
+            TermRecord("resonator", "fixture", "11", "11", "椿", "Camellya"),
             TermRecord("speaker", "fixture", "7", "7", "克莱尔", "Claire"),
             TermRecord("speaker", "fixture", "8", "8", "祂", "It"),
             TermRecord("speaker", "fixture", "9", "9", "小哆", "Do"),
@@ -456,13 +459,15 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     assert "Claire -> 克莱尔 [角色/说话人]" in usr_e504
     assert "It ->" not in usr_e504 and "Do ->" not in usr_e504 and "do ->" not in usr_e504
 
-    # 2. Mixed English: Rover singular note, lowercase echo vs mid-sentence Echoes, Forte 3-sense, ER.
+    # 2. Mixed English: Rover singular note, lowercase echo vs mid-sentence Echoes, Forte 3-sense
+    # deduplicated across forte+Forte (single row & 3 receipts), ER.
     _, plan_e506 = translator.plan_translation(
         "Diplomacy was never Rover's forte; natural echo aside, spend ER on Echoes and open the Forte tab for Forte Circuit.",
         to_chinese=True,
     )
     assert plan_e506 is not None
-    usr_e506 = build_translation_prompt(plan_e506).messages[1]["content"]
+    built_e506 = build_translation_prompt(plan_e506)
+    usr_e506 = built_e506.messages[1]["content"]
     high_e506 = usr_e506.split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
     amb_e506 = usr_e506.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
     assert "Rover -> 漂泊者 [主角，单数个体;" in high_e506
@@ -471,9 +476,12 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     assert "echo -> 声骸 [游戏专词]" in amb_e506
     assert "ER -> 共鸣效率 [玩家常用词]" in amb_e506
     assert "Forte -> 共鸣能力 [世界观设定/共鸣异能] / 技能 [角色界面UI页签，如 Forte tab -> 技能页签] / 共鸣回路 [战斗条/技能机制，全称 Forte Circuit]" in amb_e506
+    assert "forte ->" not in amb_e506
+    assert sum(1 for item in built_e506.rendered_references.items if item.source.casefold() == "forte") == 3
 
     # 3. zh->en: lowercase_english_pairs lowercases target, community_*_ctx 深塔 hits ambiguous,
-    # single-char ambiguous_mention (心池子) enters ambiguous while ordinary_word (开心) stays filtered.
+    # single-char name_mention (欢迎椿来到) stays high-confidence while ambiguous_mention (心池子)
+    # enters ambiguous and ordinary_word (开心) stays filtered.
     _, plan_zh = translator.plan_translation("这份蓝图聊的是心池子和深塔，大家都很开心。", to_chinese=False)
     assert plan_zh is not None
     usr_zh = build_translation_prompt(plan_zh).messages[1]["content"]
@@ -482,6 +490,15 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     assert "心 -> Hsin [共鸣者]" in usr_zh
     assert "深塔 -> Tower of Adversity [玩家常用词]" in usr_zh
     assert usr_zh.count("心 -> Hsin") == 1
+
+    _, plan_camellya = translator.plan_translation("欢迎椿来到港口，心池子暂缓，大家都很开心。", to_chinese=False)
+    assert plan_camellya is not None
+    usr_cam = build_translation_prompt(plan_camellya).messages[1]["content"]
+    high_cam = usr_cam.split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
+    amb_cam = usr_cam.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
+    assert "椿 -> Camellya [共鸣者]" in high_cam
+    assert "心 -> Hsin [共鸣者]" in amb_cam
+    assert "心 -> Hsin" not in high_cam
 
 
 def test_reserved_prompt_delimiters_roundtrip_end_to_end(tmp_path, monkeypatch):

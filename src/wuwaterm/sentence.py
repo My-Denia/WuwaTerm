@@ -173,6 +173,23 @@ class _PreparedUnit:
     delimiter_protected: ProtectedText | None = None
 
 
+def _match_receipt_items(
+    plan_refs: Sequence[GlossaryReference],
+    sent_items: Sequence[prompt_references.PromptReferenceRecord],
+    local_refs: Sequence[GlossaryReference],
+) -> set[prompt_references.PromptReferenceRecord]:
+    exact = {(r.source, r.zh, r.en, r.entity_id): rec for r, rec in zip(plan_refs, sent_items)}
+    folded = {(r.source.casefold(), r.zh, r.en, r.entity_id): rec for r, rec in zip(plan_refs, sent_items)}
+    matched: set[prompt_references.PromptReferenceRecord] = set()
+    for ref in local_refs:
+        rec = exact.get((ref.source, ref.zh, ref.en, ref.entity_id)) or folded.get(
+            (ref.source.casefold(), ref.zh, ref.en, ref.entity_id)
+        )
+        if rec is not None:
+            matched.add(rec)
+    return matched
+
+
 def pinned_cache_digest(prefix_digest: str, projected: Sequence[Sequence[GlossaryReference]]) -> str:
     """Combine document-level pinned prefix digest with per-unit projected references."""
     payload = [
@@ -752,7 +769,7 @@ class SentenceTranslator:
                 model_text=model_text,
                 references=pinned_analysis.references,
                 knowledge_revision=pinned_revision,
-                has_dictionary_refs=any(ref.entity_id is None for ref in local),
+                has_dictionary_refs=any(ref.entity_id is None and not ref.ambiguous for ref in local),
                 receipt_references=local if unit_span is not None else None,
             )
         scanner, revision = self._knowledge_runtime.translation_scanner(
@@ -764,7 +781,7 @@ class SentenceTranslator:
             model_text=model_text,
             references=analysis.references,
             knowledge_revision=revision,
-            has_dictionary_refs=any(ref.entity_id is None for ref in analysis.references),
+            has_dictionary_refs=any(ref.entity_id is None and not ref.ambiguous for ref in analysis.references),
         )
 
     def plan_translation(
@@ -1811,7 +1828,7 @@ class SentenceTranslator:
                 model_text=delim.for_model() if delim is not None else source,
                 references=refs,
                 knowledge_revision=active_revision,
-                has_dictionary_refs=any(ref.entity_id is None for ref in refs),
+                has_dictionary_refs=any(ref.entity_id is None and not ref.ambiguous for ref in refs),
                 delimiter_protected=delim,
             ))
         units = tuple(units_list)
@@ -1848,17 +1865,13 @@ class SentenceTranslator:
         )
         sent = spec.rendered_prompt_references
         sent_items = sent.items
-        rec_by_ref = {(r.source, r.zh, r.en, r.entity_id): rec for r, rec in zip(plan.references, sent_items)}
         has_ascii_gloss = any(
             item.kind == "user_glossary" and bool(item.source) and item.source.isascii()
             for item in sent_items
         )
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
         for g_idx, unit in enumerate(units):
-            local = {
-                rec for ref in unit.references
-                if (rec := rec_by_ref.get((ref.source, ref.zh, ref.en, ref.entity_id))) is not None
-            }
+            local = _match_receipt_items(plan.references, sent_items, unit.references)
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
                 if group_memory_references is not None
@@ -2256,8 +2269,7 @@ async def _call_llm_async_with_client(
     collector = prompt_references.current_collector()
     rendered_for_collector = spec.rendered_prompt_references
     if receipt_references is not None and collector is not None:
-        rec_by_ref = dict(zip(plan.references, rendered_for_collector.items))
-        allowed = {rec for ref in receipt_references if (rec := rec_by_ref.get(ref)) is not None}
+        allowed = _match_receipt_items(plan.references, rendered_for_collector.items, receipt_references)
         items = tuple(
             item for item in rendered_for_collector.items
             if item in allowed or item.kind in ("user_glossary", "memory_reference")

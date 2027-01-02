@@ -149,7 +149,7 @@ def test_recovery_limits_the_entire_source_including_trailing_space(padding):
     )
 
     # Both versions have exactly the same batchable cores.
-    head = ("甲" * 1600 + "\n\n") * 2
+    head = ("甲" * 1600 + "\n\n") * 5
     source = head + "乙" * (WHOLE_DOC_BATCH_CHAR_LIMIT - len(head)) + padding
     first = Done(0, 1602, "First.")
     job = DocumentRequest(source, False, done=(first,), resume=True)
@@ -170,7 +170,7 @@ def test_recovery_limits_the_entire_source_including_trailing_space(padding):
 
     events = asyncio.run(run())
     assert seen == ([((), 1)] if padding else [(("First.",), 0)])
-    assert [e.unit.index for e in events if isinstance(e, CompletedSegment)] == [1, 2]
+    assert [e.unit.index for e in events if isinstance(e, CompletedSegment)] == [1, 2, 3, 4, 5]
     assert events[-1] == Complete(0)
 
 

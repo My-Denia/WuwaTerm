@@ -977,11 +977,9 @@ class KnowledgeBaseReader:
                 continue
             kind, zh, en = entities[eid]
             english = lang == "en"
-            short = surface.strip()
             yield english, GlossarySense(
                 surface, zh if english else en, kind,
                 "玩家常用词" if alias.startswith("community_") else "", eid, tier,
-                uppercase=english and len(short) <= 2 and short.isascii() and short.isupper(),
                 ambiguous=alias.endswith("_ctx"),
             )
         if self._has_atomic_tables:

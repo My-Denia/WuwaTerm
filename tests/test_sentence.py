@@ -501,8 +501,8 @@ def test_chinese_source_terms_reach_the_model_as_contextual_references(monkeypat
     sent, user = translation_source(payload["messages"][1]["content"]), payload["messages"][1]["content"]
     assert "共鸣者" in sent and "__WUWA_TERM_" not in sent
     assert "<high_confidence_terms>\n共鸣者 -> Resonator" in user
-    assert "<high_confidence_terms>" not in payload["messages"][0]["content"]
-    assert "<ambiguous_candidates>" not in payload["messages"][0]["content"]
+    assert "<high_confidence_terms>\n" not in payload["messages"][0]["content"]
+    assert "<ambiguous_candidates>\n" not in payload["messages"][0]["content"]
 
 
 def test_capitalized_encore_reaches_the_model_as_a_visible_reference(monkeypatch, sample_db):
@@ -948,7 +948,8 @@ def test_lowercase_encore_exact_speaker_and_html(monkeypatch, sample_db):
     assert translator.prepare_text("encore: hi") == "encore: hi"
     assert _locked_pairs(translator, "encore: hi") == []
     html = '<a href="https://example.invalid/encore">The audience asked for an encore.</a>'
-    assert _protected_request(monkeypatch, translator, html, to_chinese=True) == ([], html)
+    assert _protected_request(monkeypatch, translator, html, to_chinese=True) == ([("安可", "Encore")], html)
+    assert [(r.source, r.ambiguous) for r in translator._prepare_unit("The audience asked for an encore.", to_chinese=True).references] == [("encore", True)]
 
     add_terms(sample_db, [TermRecord("item", "fixture", "20", "20", "返场", "encore")])
     t2 = SentenceTranslator(sample_db)
@@ -1081,8 +1082,11 @@ def test_english_and_zh_exclusions_union_and_specific_behaviors(monkeypatch, exc
 
     html = '<a href="https://example.invalid/Wren/Velmira">Wren met Velmira</a>'
     assert _protected_request(monkeypatch, translator, html, to_chinese=True, replacement=("Velmira", "维米拉")) == (
-        [("维米拉", "Velmira")], '<a href="https://example.invalid/Wren/Velmira">Wren met 维米拉</a>'
+        [("雷恩", "Wren"), ("维米拉", "Velmira")], '<a href="https://example.invalid/Wren/Velmira">Wren met 维米拉</a>'
     )
+    assert [(r.source, r.ambiguous) for r in translator._prepare_unit("Wren met Velmira", to_chinese=True).references] == [
+        ("Wren", True), ("Velmira", False)
+    ]
 
     assert translator.prepare_text("wren: hi") == "wren: hi" and translator.lock_terms("wren: hi").locks == ()
     set_metadata_value(exclusion_db, EXCLUSIONS_KEY, exclusion_metadata_json([]))

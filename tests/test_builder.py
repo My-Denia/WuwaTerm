@@ -760,7 +760,7 @@ def test_tier_base_row_owns_its_span_in_both_directions(names_lock):
     assert plural.model_text == "Farm Energy Cores."
 
     ordinary = names_lock("The energy core of a star.", to_chinese=True)
-    assert ordinary.references == ()
+    assert [(r.source, r.zh, r.ambiguous) for r in ordinary.references] == [("energy core", "能源核心", True)]
     assert ordinary.model_text == "The energy core of a star."
 
     isolated_zh = names_lock("今天去刷能源核心。", to_chinese=False)
@@ -793,7 +793,9 @@ def test_tuner_collision_keeps_both_meanings_as_contextual_references(names_lock
     }
 
     ordinary = names_lock("Bring a guitar tuner.", to_chinese=True)
-    assert ordinary.references == ()
+    assert {(r.source, r.zh, r.ambiguous) for r in ordinary.references} == {
+        ("tuner", "调谐器", True), ("tuner", "调音师", True),
+    }
     assert ordinary.model_text == "Bring a guitar tuner."
 
 
@@ -811,7 +813,7 @@ def test_orphan_area_title_on_an_ordinary_word_is_only_a_reference(names_lock):
     assert [(ref.zh, ref.en) for ref in name.references] == [("教学楼", "Academia Hall")]
 
     ordinary = names_lock("Our old academia hall has no lift.", to_chinese=True)
-    assert ordinary.references == ()
+    assert [(r.source, r.zh, r.ambiguous) for r in ordinary.references] == [("academia hall", "教学楼", True)]
 
 
 # Ordinary sentences whose everyday word is also a surface only the derived

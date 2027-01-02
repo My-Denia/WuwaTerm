@@ -870,13 +870,11 @@ def build_translation_prompt(
         if entry not in choices:
             choices.append(entry)
         items.append(glossary_record(ref))
-    for src, chs in list(amb_grouped.items()):
-        if src in high_grouped:
-            kept = [c for c in chs if c not in high_grouped[src]]
-            if kept:
-                amb_grouped[src] = kept
-            else:
-                del amb_grouped[src]
+    amb_grouped = {
+        src: kept
+        for src, chs in amb_grouped.items()
+        if (kept := [c for c in chs if c not in high_grouped.get(src, ())])
+    }
 
     user_parts: list[str] = []
     ref_blocks: list[str] = []

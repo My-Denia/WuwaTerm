@@ -130,7 +130,7 @@ def test_protected_request_scans_the_complete_visible_text_once(monkeypatch, sam
     (call,) = calls
     system, user = call["messages"]
     assert translation_source(user["content"]) == protected.for_model()
-    assert "<reference>" not in system["content"]
+    assert "<reference>\n" not in system["content"]
     assert "Camellya -> 椿" in user["content"]
 
     # The offline span matcher still accepts visible offsets, including entities.

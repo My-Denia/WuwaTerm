@@ -21,14 +21,12 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
-    is_ordinary_cjk_word,
     native_lexicon_gate,
 )
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     TrustTier,
-    _WUWA_ELEMENT_CJK_EXEMPT,
-    is_homograph_risk_surface,
+    is_cjk_common_surface,
 )
 from .english_plural import (
     admits_number_inflection,
@@ -700,7 +698,6 @@ class GlossarySense:
     label: str = ""
     entity_id: str | None = None
     trust_tier: TrustTier | None = None
-    uppercase: bool = False
     canonical: str = ""
     ambiguous: bool = False
     note: str = ""
@@ -737,6 +734,25 @@ def _is_sentence_start(text: str, pos: int) -> bool:
     while i >= 0 and text[i] in " \t\"'“‘([{":
         i -= 1
     return i < 0 or text[i] in "\n.!?:—#"
+
+
+def _record_ref(
+    items: list[GlossaryReference],
+    seen: dict[tuple[str, str], list[int]],
+    ref: GlossaryReference,
+    *,
+    to_chinese: bool,
+) -> None:
+    key = (ref.source.casefold() if to_chinese else ref.source, ref.zh if to_chinese else ref.en)
+    slots = seen.setdefault(key, [])
+    for pos in slots:
+        old = items[pos]
+        if old.ambiguous == ref.ambiguous or old.source == ref.source:
+            if (old.ambiguous and not ref.ambiguous) or (old.source.islower() and not ref.source.islower()):
+                items[pos] = ref
+            return
+    slots.append(len(items))
+    items.append(ref)
 
 
 def strip_corner_brackets(text: str) -> str:
@@ -904,10 +920,11 @@ class UnifiedLexiconScanner:
             if in_lcp and not english:
                 target = target.lower()
             in_excl = key in excluded_en if english else (surface in exclusions or key in exclusions)
-            cjk_common = not english and key not in _WUWA_ELEMENT_CJK_EXEMPT and (
-                is_ordinary_cjk_word(key) or is_homograph_risk_surface(key)
+            amb = (
+                sense.ambiguous or in_lcp or in_excl
+                or (not english and is_cjk_common_surface(key))
+                or sense.category in _LOW_EXCLUSIVITY_CATEGORIES
             )
-            amb = sense.ambiguous or in_lcp or in_excl or cjk_common or sense.category in _LOW_EXCLUSIVITY_CATEGORIES
             table = tables[english]
             if sense.category == "camera" and key not in table:
                 return
@@ -921,16 +938,15 @@ class UnifiedLexiconScanner:
                 label, note = "主角，单数个体", _ROVER_SINGULAR_NOTE
             target_key = target.casefold() if target.isascii() else fold_hant(target)
             old = bucket.get(target_key)
-            merged_upper = sense.uppercase and (old is None or old.uppercase)
             merged_amb = amb and (old is None or old.ambiguous)
             merged_note = note or (old.note if old is not None else "")
             if old is None or _LABEL_RANK[label] < _LABEL_RANK[old.label]:
                 bucket[target_key] = replace(
                     sense, source=surface, target=target, canonical=canonical, label=label,
-                    uppercase=merged_upper, ambiguous=merged_amb, note=merged_note,
+                    ambiguous=merged_amb, note=merged_note,
                 )
-            elif merged_upper != old.uppercase or merged_amb != old.ambiguous or merged_note != old.note:
-                bucket[target_key] = replace(old, uppercase=merged_upper, ambiguous=merged_amb, note=merged_note)
+            elif merged_amb != old.ambiguous or merged_note != old.note:
+                bucket[target_key] = replace(old, ambiguous=merged_amb, note=merged_note)
 
         categories: dict[str, set[str]] = {}
         by_id = {row.id: row for row in entries}
@@ -1012,10 +1028,10 @@ class UnifiedLexiconScanner:
             and not (len(raw) == len(nfkc) == len(normalized) and _is_nfkc_1to1_line(raw))
             else None
         )
-        seen_group: list[dict[tuple[str, str], int]] = [{} for _ in groups]
+        seen_group: list[dict[tuple[str, str], list[int]]] = [{} for _ in groups]
         kept_groups: list[list[GlossaryReference]] = [[] for _ in groups]
         combined: list[GlossaryReference] = []
-        seen_combined: dict[tuple[str, str], int] = {}
+        seen_combined: dict[tuple[str, str], list[int]] = {}
         span_refs: list[tuple[int, int, GlossaryReference]] = []
         for start, end, idx in hits:
             offset, stop = (start, end) if projection is None else next(projection)
@@ -1047,9 +1063,7 @@ class UnifiedLexiconScanner:
             ):
                 span_ambiguous = True
 
-            choices = [s for s in self._senses[to_chinese][idx] if not (s.uppercase and not source.isupper())]
-            if not choices:
-                continue
+            choices = self._senses[to_chinese][idx]
             display = source if (not to_chinese or source.islower()) else choices[0].source
             for sense in choices[:3]:
                 canonical = sense.canonical or display
@@ -1059,17 +1073,8 @@ class UnifiedLexiconScanner:
                     ambiguous=sense.ambiguous or span_ambiguous, note=sense.note,
                 )
                 span_refs.append((offset, stop, ref))
-                pair_key = (ref.source, ref.zh if to_chinese else ref.en)
-                if (pos := seen_group[group_index].get(pair_key)) is None:
-                    seen_group[group_index][pair_key] = len(kept_groups[group_index])
-                    kept_groups[group_index].append(ref)
-                elif kept_groups[group_index][pos].ambiguous and not ref.ambiguous:
-                    kept_groups[group_index][pos] = ref
-                if (cpos := seen_combined.get(pair_key)) is None:
-                    seen_combined[pair_key] = len(combined)
-                    combined.append(ref)
-                elif combined[cpos].ambiguous and not ref.ambiguous:
-                    combined[cpos] = ref
+                _record_ref(kept_groups[group_index], seen_group[group_index], ref, to_chinese=to_chinese)
+                _record_ref(combined, seen_combined, ref, to_chinese=to_chinese)
 
         return tuple(tuple(g) for g in kept_groups), ScanAnalysis(
             references=tuple(combined),

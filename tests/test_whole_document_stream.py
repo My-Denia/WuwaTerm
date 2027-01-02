@@ -1405,3 +1405,57 @@ def test_unpinned_batch_cache_replay_preserves_kb_title_dictionary_miss(
         service.close()
 
     assert calls == 2
+
+
+def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambiguity(
+    tmp_path, monkeypatch
+) -> None:
+    """In a >10,000-char pinned-prefix doc under max_units=1, Unit 0's ambiguous hit
+    (心池子) must still emit its prompt-references-v1 receipt even when a later unit
+    upgrades 心 to ambiguous=False (欢迎心来到) in the shared document glossary."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "心", "Hsin")])
+    service = build_term_service(db_path)
+    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
+    source = f"先聊聊心池子。\n\n{filler}\n\n欢迎心来到港口。"
+    assert len(source) > WHOLE_DOC_BATCH_CHAR_LIMIT
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
+        )
+
+    async def run_first() -> list[CompletedSegment]:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, include_prompt_references=True, document_memory=True, max_units=1,
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        return segs
+
+    try:
+        segs = asyncio.run(run_first())
+    finally:
+        service.close()
+
+    assert len(segs) == 1
+    assert [i["source"] for i in (segs[0].result.prompt_references or {}).get("items", ())] == ["心"]
+    assert segs[0].result.outcome.dictionary_miss is True
