@@ -46,7 +46,6 @@ export type PendingReplacement =
 type Props = {
   lang: UiLanguage;
   direction: 'en' | 'zh';
-  target: string;
   phase: DocumentPhase;
   translating: boolean;
   holdsWork: boolean;
@@ -77,7 +76,6 @@ type Props = {
 export function WorkspaceDialogs({
   lang,
   direction,
-  target,
   phase,
   translating,
   holdsWork,
@@ -106,6 +104,7 @@ export function WorkspaceDialogs({
 }: Props) {
   const m = msg(lang);
   const w = m.workspace;
+  const target = revision?.draft.target ?? '';
   const occurrences: Span[] = revision ? fragmentOccurrences(target, revision.fragment) : [];
   const revisionReplacement = revision ? (direction === 'en' ? revision.candidate.en : revision.candidate.zh) : '';
   const revisionPreview = revision?.selected ? spliceOccurrence(target, revision.fragment, revision.selected, revisionReplacement) : null;

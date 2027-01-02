@@ -2,18 +2,68 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { canonicalDigest, canonicalDigestAsync, leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
-import { matchingSave, rememberSave, saveSnapshot, workPresent } from '../../../lib/workbench-store';
-import { useWorkbenchSelector } from '../../../lib/use-workbench-selector';
-import type { WorkbenchController } from '../../../lib/workbench-controller';
+import { matchingSave, rememberSave, saveSnapshot, workPresent } from '../../../lib/workbench-store.ts';
+import { useWorkbenchSelector } from '../../../lib/use-workbench-selector.ts';
+import type { WorkbenchController } from '../../../lib/workbench-controller.ts';
 
-function unloadUrl(anchor: HTMLAnchorElement): string | null {
+type AnchorLike = Pick<HTMLAnchorElement, 'hasAttribute' | 'getAttribute' | 'target' | 'href'>;
+
+function unloadUrl(anchor: AnchorLike, baseHref: string): string | null {
   if (anchor.hasAttribute('download') || anchor.target === '_blank') return null;
   const raw = anchor.getAttribute('href');
   if (!raw || raw.startsWith('#')) return null;
   let url: URL;
-  try { url = new URL(anchor.href, window.location.href); } catch { return null; }
-  if (url.origin === window.location.origin && url.pathname === window.location.pathname && url.search === window.location.search) return null;
+  let current: URL;
+  try {
+    current = new URL(baseHref);
+    url = new URL(anchor.href || raw, current);
+  } catch { return null; }
+  if (url.origin === current.origin && url.pathname === current.pathname && url.search === current.search) return null;
   return url.href;
+}
+
+export function attachLeaveGuardListeners(options: {
+  doc: Pick<Document, 'addEventListener' | 'removeEventListener'>;
+  win: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  baseHref?: () => string;
+  shouldGuard: () => boolean;
+  isBypassed: () => boolean;
+  onBlock: (url: string) => void;
+  onPageShow: () => void;
+}): () => void {
+  const { doc, win, shouldGuard, isBypassed, onBlock, onPageShow } = options;
+  const getHref = options.baseHref ?? (() => window.location.href);
+  function onClick(event: MouseEvent) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const target = event.target as { closest?: (selector: string) => unknown } | null;
+    if (typeof Element !== 'undefined') {
+      if (!(event.target instanceof Element)) return;
+    } else if (!target || typeof target.closest !== 'function') return;
+    const anchor = target!.closest!('a') as AnchorLike | null;
+    if (typeof HTMLAnchorElement !== 'undefined') {
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+    } else if (!anchor || typeof anchor.hasAttribute !== 'function' || typeof anchor.getAttribute !== 'function') return;
+    const url = unloadUrl(anchor, getHref());
+    if (!url) return;
+    if (!shouldGuard()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onBlock(url);
+  }
+  function onBeforeUnload(event: BeforeUnloadEvent) {
+    if (isBypassed()) return;
+    if (!shouldGuard()) return;
+    event.preventDefault();
+    event.returnValue = '1';
+  }
+  doc.addEventListener('click', onClick, true);
+  win.addEventListener('pageshow', onPageShow);
+  win.addEventListener('beforeunload', onBeforeUnload);
+  return () => {
+    doc.removeEventListener('click', onClick, true);
+    win.removeEventListener('pageshow', onPageShow);
+    win.removeEventListener('beforeunload', onBeforeUnload);
+  };
 }
 
 export type SidebarUnsavedState = {
@@ -92,35 +142,14 @@ export function useCanonicalAndLeaveGuard(options: {
     } else leaveDialog.current?.close();
   }, [pendingLeaveUrl]);
 
-  useEffect(() => {
-    function onClick(event: MouseEvent) {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      if (!(event.target instanceof Element)) return;
-      const anchor = event.target.closest('a');
-      if (!(anchor instanceof HTMLAnchorElement)) return;
-      const url = unloadUrl(anchor);
-      if (!url) return;
-      if (!shouldGuard()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setPendingLeaveUrl(url);
-    }
-    function onPageShow() { leaveBypass.current = false; setPendingLeaveUrl(null); }
-    function onBeforeUnload(event: BeforeUnloadEvent) {
-      if (leaveBypass.current) return;
-      if (!shouldGuard()) return;
-      event.preventDefault();
-      event.returnValue = '1';
-    }
-    document.addEventListener('click', onClick, true);
-    window.addEventListener('pageshow', onPageShow);
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => {
-      document.removeEventListener('click', onClick, true);
-      window.removeEventListener('pageshow', onPageShow);
-      window.removeEventListener('beforeunload', onBeforeUnload);
-    };
-  }, []);
+  useEffect(() => attachLeaveGuardListeners({
+    doc: document,
+    win: window,
+    shouldGuard,
+    isBypassed: () => leaveBypass.current,
+    onBlock: setPendingLeaveUrl,
+    onPageShow: () => { leaveBypass.current = false; setPendingLeaveUrl(null); },
+  }), []);
 
   function leaveAnyway() {
     const url = pendingLeaveUrl;

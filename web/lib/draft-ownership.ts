@@ -1,4 +1,4 @@
-import { offsets, openSession, query, strip, type AlignmentCell, type ManuscriptSessionHandle, type ManuscriptStep, type Plan, type Notice, type SeedUnit } from './ownership.ts';
+import { offsets, openSession, query, sessionWriteEpoch, strip, type AlignmentCell, type ManuscriptSessionHandle, type ManuscriptStep, type Plan, type Notice, type SeedUnit } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import type { Draft, FormatEnvelopeV6, PairView, TranslationPart } from './workbench-model.ts';
 
@@ -26,22 +26,49 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   };
 }
 
-const current = new WeakMap<ManuscriptSessionHandle, object>();
+const current = new WeakMap<ManuscriptSessionHandle, { info: object; epoch: number }>();
+const isLiveSession = (session: ManuscriptSessionHandle, info: object) => {
+  const live = current.get(session);
+  return live !== undefined && live.info === info && live.epoch === sessionWriteEpoch(session);
+};
 export const summary = (draft: Texts) => summaries.get(draft);
 export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false, replayed = false) {
   const value = summarize(session, step, protection, replayed);
   summaries.set(draft, value);
-  current.set(session, value.info);
+  current.set(session, { info: value.info, epoch: sessionWriteEpoch(session) });
   return value;
 }
 
 // Old lazy review pages can outlive the step, or even the session.
 export function readCore(draft: Texts, side: 'source' | 'target', start: number, end: number) {
   const doc = summary(draft);
-  if (doc && current.get(doc.session) === doc.info) return doc.session.readSlice(side, start, end);
+  if (doc && isLiveSession(doc.session, doc.info)) return doc.session.readSlice(side, start, end);
   const at = offsets(draft[side]);
   return draft[side].slice(at.unit(start), at.unit(end));
 }
+
+/** Read a side directly from the live WASM session without materialising an older edit chain. */
+export function readLiveText(draft: Texts, side: 'source' | 'target'): string | null {
+  const doc = summary(draft);
+  return doc && isLiveSession(doc.session, doc.info) ? doc.session.readText(side) : null;
+}
+
+export const hasSourceText = (draft: Texts): boolean => {
+  const view = summary(draft);
+  return view ? view.stats.source_utf16 > 0 : draft.source.length > 0;
+};
+export const hasTargetText = (draft: Texts): boolean => {
+  const view = summary(draft);
+  return view ? view.stats.target_utf16 > 0 : draft.target.length > 0;
+};
+export const hasSourceContent = (draft: Texts): boolean =>
+  hasSourceText(draft) && projection(draft).stats.source_non_ws_chars > 0;
+export const hasTargetContent = (draft: Texts): boolean =>
+  hasTargetText(draft) && projection(draft).stats.target_non_ws_chars > 0;
+export const sourceChars = (draft: Texts): number =>
+  hasSourceText(draft) ? projection(draft).stats.source_chars : 0;
+export const targetChars = (draft: Texts): number =>
+  hasTargetText(draft) ? projection(draft).stats.target_chars : 0;
 
 export function projection(draft: Texts) {
   return summary(draft) ?? project(draft, openSession(draft.source, draft.target, { alignments: draft.alignments }));

@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ChangeSet, EditorState } from '@codemirror/state';
+import { attachLeaveGuardListeners } from '../app/components/workspace/use-canonical-guard.ts';
 import { buildWorkspaceHighlights } from '../app/components/workspace/workspace-highlights.ts';
 import {
   pastedArticle,
@@ -831,4 +832,147 @@ test('one CM6 keystroke skips full diff scan, while an article still goes to the
   assert.equal(pastedArticle(base, article, { base, ranges: [{ from: 0, to: base.length, insert: article }] }), true);
   assert.equal(pastedArticle('', article, typed), true);
   assert.equal(pastedArticle('', article), true);
+});
+
+test('CM6 setComposition pauses translation delivery without triggering textarea IME undo rollback on same-side edits', async () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  doc.editText('source', '第一句。');
+  doc.editText('source', '第一句。第二句。', { coalesce: false });
+  assert.equal(doc.getSnapshot().draft.source, '第一句。第二句。');
+
+  // CM6 opens local composition without pushing an intermediate edit.
+  doc.setComposition('source', true);
+  // A same-side programmatic edit while CM6 composition is open must NOT call session.undo() and wipe '第二句。'.
+  doc.editText('source', { ranges: [{ from: 8, to: 8, insert: '第三句。' }] });
+  assert.equal(doc.getSnapshot().draft.source, '第一句。第二句。第三句。');
+  doc.setComposition('source', false);
+
+  // Textarea intermediate composition still rolls back its intermediate candidate step cleanly.
+  doc.editText('source', '第一句。第二句。第三句。ni', { composing: true });
+  doc.editText('source', '第一句。第二句。第三句。你', { composing: false });
+  assert.equal(doc.getSnapshot().draft.source, '第一句。第二句。第三句。你');
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '第一句。第二句。第三句。');
+  doc.dispose();
+});
+
+test('CM6 setComposition pauses async translation run landing until composition finishes', async () => {
+  let released = false;
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript',
+    onPoolRefresh: () => {},
+    fetchCapabilities: async () => ['document-translation-v1'],
+    streamPost: async () => {
+      const chunks = [
+        `event: start\ndata: ${JSON.stringify({ request_id: 'r1', direction: 'en', units: 1, remaining: 1 })}\n\n`,
+        `event: segment\ndata: ${JSON.stringify({ start: 0, end: 3, core_start: 0, core_end: 3, text: 'Jinhsi.', kind: 'llm', dictionary_miss: false })}\n\n`,
+        `event: complete\ndata: ${JSON.stringify({ done: true })}\n\n`,
+      ];
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+          controller.close();
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  doc.editText('source', '今汐。');
+  doc.setComposition('target', true);
+  void doc.startTranslateRun();
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(doc.getSnapshot().draft.target, '', 'translation must wait while CM6 local composition is active');
+  doc.setComposition('target', false);
+  for (let i = 0; i < 30; i += 1) {
+    if (doc.getSnapshot().run.phase === 'done') { released = true; break; }
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.equal(released, true);
+  assert.equal(doc.getSnapshot().draft.target, 'Jinhsi.');
+  doc.dispose();
+});
+
+test('attachLeaveGuardListeners ignores modifier/middle/prevented clicks and removes its capture listener on cleanup', () => {
+  const clickListeners = [];
+  const winListeners = [];
+  const fakeDoc = {
+    addEventListener(type, fn, capture) { clickListeners.push({ type, fn, capture }); },
+    removeEventListener(type, fn, capture) {
+      const idx = clickListeners.findIndex(item => item.type === type && item.fn === fn && item.capture === capture);
+      if (idx >= 0) clickListeners.splice(idx, 1);
+    },
+  };
+  const fakeWin = {
+    addEventListener(type, fn) { winListeners.push({ type, fn }); },
+    removeEventListener(type, fn) {
+      const idx = winListeners.findIndex(item => item.type === type && item.fn === fn);
+      if (idx >= 0) winListeners.splice(idx, 1);
+    },
+  };
+  const blocked = [];
+  const cleanup = attachLeaveGuardListeners({
+    doc: fakeDoc,
+    win: fakeWin,
+    baseHref: () => 'https://wuwaterm.test/',
+    shouldGuard: () => true,
+    isBypassed: () => false,
+    onBlock: url => blocked.push(url),
+    onPageShow: () => {},
+  });
+  assert.equal(clickListeners.length, 1);
+  assert.equal(clickListeners[0].capture, true);
+
+  const makeAnchor = href => ({
+    href: `https://wuwaterm.test${href}`,
+    target: '',
+    hasAttribute: () => false,
+    getAttribute: name => (name === 'href' ? href : null),
+  });
+  const dispatchClick = overrides => {
+    let prevented = false;
+    let stopped = false;
+    const anchor = makeAnchor('/privacy');
+    const event = {
+      defaultPrevented: false,
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      target: { closest: selector => (selector === 'a' ? anchor : null) },
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+      ...overrides,
+    };
+    for (const { fn } of [...clickListeners]) fn(event);
+    return { prevented, stopped };
+  };
+
+  // Ctrl+Click, Cmd+Click, Shift+Click, Alt+Click, middle-click, and already prevented clicks must not be intercepted.
+  for (const mod of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { altKey: true },
+    { button: 1 },
+    { defaultPrevented: true },
+  ]) {
+    const res = dispatchClick(mod);
+    assert.equal(res.prevented, false);
+    assert.equal(res.stopped, false);
+  }
+  assert.deepEqual(blocked, []);
+
+  // Plain left-click IS intercepted and records the target URL.
+  const plain = dispatchClick({});
+  assert.equal(plain.prevented, true);
+  assert.equal(plain.stopped, true);
+  assert.deepEqual(blocked, ['https://wuwaterm.test/privacy']);
+
+  // Cleanup must unregister the capture=true listener so clicks after unmount are never intercepted.
+  cleanup();
+  assert.equal(clickListeners.length, 0);
+  assert.equal(winListeners.length, 0);
+  const afterCleanup = dispatchClick({});
+  assert.equal(afterCleanup.prevented, false);
+  assert.equal(blocked.length, 1);
 });

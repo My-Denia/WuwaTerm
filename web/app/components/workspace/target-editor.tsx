@@ -2,7 +2,7 @@
 
 // The translation box and the draft of the segment being written. Only these follow the draft, so a reply arriving
 // sentence by sentence repaints nothing else of a long manuscript.
-import { forwardRef, type ComponentPropsWithoutRef } from 'react';
+import { forwardRef, memo, type ComponentPropsWithoutRef } from 'react';
 import { useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { EditorSurfaceAdapter, type EditorSurfaceHandle } from '../editor-surface';
@@ -20,7 +20,7 @@ const draftBox = (label: string, text: string) => <div className="stream-skeleto
 
 type Props = ComponentPropsWithoutRef<typeof EditorSurfaceAdapter> & { doc: WorkbenchController; draftLabel: string };
 
-export const TargetEditor = forwardRef<EditorSurfaceHandle, Props>(function TargetEditor({ doc, draftLabel, ...props }, ref) {
+export const TargetEditor = memo(forwardRef<EditorSurfaceHandle, Props>(function TargetEditor({ doc, draftLabel, ...props }, ref) {
   const shown = useWorkbenchSelector(doc, selectDraft);
   const following = useWorkbenchSelector(doc, selectWriting);
   // The native box cannot hold a second text, so there the draft lies over it and clicks reach the box underneath.
@@ -28,4 +28,4 @@ export const TargetEditor = forwardRef<EditorSurfaceHandle, Props>(function Targ
     <EditorSurfaceAdapter doc={doc} ref={ref} {...props} placeholder={shown ? '' : props.placeholder} draft={shown} draftLabel={draftLabel} following={following} />
     {!props.enhanced && shown && draftBox(draftLabel, shown.text)}
   </div>;
-});
+}));

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { scalarOffset } from '../../../lib/workbench-model';
 import { CorrectionRow } from './workspace-excerpt';
 import { findOfficialTermCollision } from '../../../lib/consistency-lqa';
+import { hasSourceContent, hasTargetContent } from '../../../lib/draft-ownership';
 import { directionOf } from '../../../lib/direction.js';
 import type {
   ConsistencyPropagationRequest, ConsistencyPropagationResult, ConsistencyScanResult,
@@ -107,7 +108,7 @@ export function ConsistencyPreview({ doc, snapshot, lang, request, official, sca
     `${c.reasons.official_collision} × ${counts.get('official_collision') ?? 0}`,
     ...((counts.get('protected') ?? 0) > 0 ? [`${c.reasons.protected} × ${counts.get('protected')}`] : []),
   ].join(' · ');
-  const warning = !snapshot.draft.source.trim() || !snapshot.draft.target.trim() ? c.empty : stale ? c.stale : scanError || failed ? c.propagateFailed
+  const warning = !hasSourceContent(snapshot.draft) || !hasTargetContent(snapshot.draft) ? c.empty : stale ? c.stale : scanError || failed ? c.propagateFailed
     : scan?.truncated || preview?.plan.truncated ? c.scanTruncated
     : pending || !preview ? c.pending : '';
   const target = request.kind === 'termbase_drift' ? request.expectedTarget : request.chosenTarget;

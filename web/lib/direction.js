@@ -45,12 +45,14 @@ function decide({ cjk, latin }) {
 const inferred = /** @type {WeakMap<Directed, ReturnType<typeof counts>>} */ (new WeakMap());
 
 /** A translation or a target correction leaves the source language alone.
- * @param {Directed} before @param {Directed} after
+ * @param {Directed} before @param {Directed} after @param {boolean} [sameSource]
  */
-export function carryDirection(before, after) {
-  if (!after.direction && before.source === after.source) {
-    const answer = inferred.get(before);
-    if (answer) inferred.set(after, answer);
+export function carryDirection(before, after, sameSource) {
+  if (after.direction || inferred.has(after)) return;
+  const answer = inferred.get(before);
+  if (!answer) return;
+  if (sameSource === true || (sameSource === undefined && before.source === after.source)) {
+    inferred.set(after, answer);
   }
 }
 

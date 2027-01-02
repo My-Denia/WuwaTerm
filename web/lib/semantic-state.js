@@ -6,9 +6,8 @@
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
 import { placeSegmentIssues, reviewEdits } from './semantic-run.js';
-import { sliceEquals } from './text-offsets.js';
 import { bisectRight } from './ownership.ts';
-import { projection } from './draft-ownership.ts';
+import { projection, readCore } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
 import { emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
@@ -165,8 +164,8 @@ export function mapSemanticEdit(state, before, after, splices, pairing, checked)
   const long = state.long && (state.long.records.length || state.long.history.length) && full(before) && full(after)
     ? applyReviewEdit(state.long, before, after, splices) : state.long;
   if (!state.results.length && !state.placed.length) return long === state.long ? state : { ...state, long };
-  const s = reviewEdits(before.source, after.source, splices?.source);
-  const t = reviewEdits(before.target, after.target, splices?.target);
+  const s = splices ? reviewEdits('', '', splices.source ?? []) : reviewEdits(before.source, after.source);
+  const t = splices ? reviewEdits('', '', splices.target ?? []) : reviewEdits(before.target, after.target);
   if (!s.length && !t.length) {
     // Pairing can replace the checked passage without changing a single
     // character. Keep the decisions as history, not as permission to write.
@@ -206,17 +205,17 @@ export function mapSemanticEdit(state, before, after, splices, pairing, checked)
       },
     };
   });
-  const follow = (span, positions, text) => {
+  const follow = (span, positions, side) => {
     if (!positions || !span) return span;
     const [start, end, touched] = positions.get(span);
     const next = { ...span, start, end };
-    return !touched && sliceEquals(text, next) ? next : null;
+    return !touched && readCore(after, side, start, end) === next.text ? next : null;
   };
   const placed = state.placed.map(p => {
     const live = {
-      source_span: follow(p.live.source_span, source, after.source),
-      target_span: follow(p.live.target_span, target, after.target),
-      suggestion_span: follow(p.live.suggestion_span, target, after.target),
+      source_span: follow(p.live.source_span, source, 'source'),
+      target_span: follow(p.live.target_span, target, 'target'),
+      suggestion_span: follow(p.live.suggestion_span, target, 'target'),
     };
     const lost = (p.live.source_span !== null && live.source_span === null)
       || (p.live.target_span !== null && live.target_span === null)

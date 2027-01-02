@@ -70,10 +70,20 @@ export function query<T>(session: ManuscriptSessionHandle, command: Parameters<M
 
 export type HistoryGroup = { end?: () => void; interrupted?: boolean };
 const groups = new WeakMap<ManuscriptSessionHandle, HistoryGroup>();
+const writeEpochs = new WeakMap<ManuscriptSessionHandle, number>();
+
+export function sessionWriteEpoch(session: ManuscriptSessionHandle): number {
+  return writeEpochs.get(session) ?? 0;
+}
+
+export function markSessionMutated(session: ManuscriptSessionHandle): void {
+  writeEpochs.set(session, (writeEpochs.get(session) ?? 0) + 1);
+}
 
 // Only one writer can group edits at a time. A stream interrupted by a
 // local command must start a new transaction on its next delivery.
 export function groupWrites(session: ManuscriptSessionHandle, group?: HistoryGroup) {
+  markSessionMutated(session);
   const previous = groups.get(session);
   if (previous === group) return;
   previous?.end?.();

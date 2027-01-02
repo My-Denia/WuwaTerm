@@ -1,13 +1,13 @@
 import { checkProvenanceMerge } from './fixtures/tm-entries.mjs';
 // Unit tests for Part 4: Self-hosted SQLite TM persistence (`tm.sqlite3`) and `/api/tm` route boundary.
 import assert from 'node:assert/strict';
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createNodeEnvironment, NODE_ENVIRONMENT } from '../lib/runtime/node.js';
-import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION } from '../lib/runtime/tm-store.js';
+import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION, tmDatabasePathForPool } from '../lib/runtime/tm-store.js';
 import {
   MAX_TM_BYTES,
   serializeTranslationMemory,
@@ -805,6 +805,26 @@ test('a TM snapshot reads the committed version while another connection holds t
     writer.close();
     store.close();
   }
+});
+
+test('openTmStore and tmDatabasePathForPool reject relative paths, NUL bytes, and non-strings', () => {
+  const { dir } = selfhostConfig('invalid-paths');
+  // A relative path pointing into a real writable directory kills any mutant that removes `!isAbsolute(filename)`
+  // (without the guard, `openSync` would succeed and create the file instead of throwing).
+  const relAbs = join(dir, 'rel-tm.sqlite3');
+  const relPath = relative(process.cwd(), relAbs);
+  assert.equal(relPath.startsWith('/'), false);
+  // A Buffer pointing to a valid absolute path kills any mutant that removes `typeof filename !== 'string'`
+  // (without the guard, `openSync(Buffer)` would create the file).
+  const bufAbs = join(dir, 'buf-tm.sqlite3');
+  const bufPath = Buffer.from(bufAbs);
+
+  for (const bad of [relPath, bufPath, 'relative/tm.sqlite3', './tm.sqlite3', 'tm.sqlite3', join(dir, 'bad\0tm.sqlite3'), '', null, 123]) {
+    assert.throws(() => openTmStore(bad), /Invalid self-host/, `openTmStore must reject ${String(bad)}`);
+    assert.throws(() => tmDatabasePathForPool(bad), /Invalid self-host/, `tmDatabasePathForPool must reject ${String(bad)}`);
+  }
+  assert.equal(existsSync(relAbs), false, 'openTmStore must reject relative path before openSync creates a file');
+  assert.equal(existsSync(bufAbs), false, 'openTmStore must reject Buffer path before openSync creates a file');
 });
 
 test('opening incompatible TM metadata or columns leaves the database intact', () => {

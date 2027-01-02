@@ -2,18 +2,16 @@
 
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
-import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { projection, isTranslated, noticesToSay } from '../../../lib/draft-ownership.ts';
-import { scalarLength } from '../../../lib/text-offsets.js';
-import { isLong } from '../../../lib/long-review.ts';
+import { memo, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { hasTargetContent, projection } from '../../../lib/draft-ownership.ts';
 import { fill, msg } from '../../../lib/messages';
 import { type Notice, type NoticeKind } from '../../../lib/ownership.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
-import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
+import { shallowEqual, useSettledSlice, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { EMPTY_DRAFT } from '../../../lib/workbench-store';
+import { selectTranslateRun } from '../../../lib/workbench-selector';
 import { RunActions, RunProgress } from '../run-status';
 
 // The kernel already reports source line ranges. In particular an orphan
@@ -29,19 +27,10 @@ function noticeLines(notices: readonly Notice[], texts: Record<Exclude<NoticeKin
   return [...found].map(([kind, lines]) => fill(texts[kind], { lines: [...lines].join(separator) }));
 }
 
-/** Characters on one side. Up to here, reading what is left to translate was measured at 45 ms or less: nothing to put off. */
-const LARGE = 100_000;
-
-const selectTranslateRun = (s: WorkbenchSnapshot) => ({
-  draft: s.draft,
-  quickReply: s.quickReply,
-  run: s.run,
-  now: s.now,
-  pairTranslating: s.pairTranslating,
-  tmPreparing: s.tmPreparing,
-  // Whether the previous translation can still be restored depends on the latest undo step.
-  undoTop: s.history.at(-1)?.serial,
-});
+const EMPTY_NOTICES: readonly string[] = [];
+type OverviewView = { notices: readonly string[]; resumeHintKind: 'default' | 'both' | 'replace' };
+const sameOverview = (a: OverviewView, b: OverviewView) =>
+  a.resumeHintKind === b.resumeHintKind && a.notices.length === b.notices.length && a.notices.every((line, i) => line === b.notices[i]);
 
 export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy, translate, mismatch, children }: {
   doc: WorkbenchController;
@@ -56,51 +45,54 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   /** The way into the review, beside copying the result. */
   children?: ReactNode;
 }) {
-  const { draft, quickReply, run, now, pairTranslating, tmPreparing } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
+  const slice = useWorkbenchSelector(
+    doc,
+    useCallback((s: WorkbenchSnapshot) => selectTranslateRun(doc, s), [doc]),
+    shallowEqual,
+  );
+  const {
+    hasSource, hasTarget, sourceOver2000, long, resumable, translated,
+    canResumeRun: resumeRun, runMatches, quickReply, run, now, pairTranslating, tmPreparing,
+  } = slice;
   const s = semanticMsg(lang);
-  // The run is part of the input: what it finished or left off decides how the boxes can be continued.
-  const input = useMemo(() => ({ draft, run }), [draft, run]);
-  // Reading a large manuscript takes a while, so the page is shown first, also when it opens with one.
-  const large = draft.source.length > LARGE || draft.target.length > LARGE;
-  const lagging = useDeferredValue(input, large ? { ...input, draft: EMPTY_DRAFT } : undefined);
-  const deferred = lagging.draft === draft || lagging.draft === EMPTY_DRAFT ? lagging : input;
-  const blankLong = useMemo(
-    () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
-    [deferred.draft],
-  );
+  const blankLong = hasSource && !hasTarget && sourceOver2000;
   const runActive = isRunActive(run, pairTranslating);
-  const resumable = useMemo(
-    () => (runActive ? null : doc.resumableTranslate(deferred.draft)),
-    [deferred, doc, runActive],
-  );
-  // What was not translated, or left to the user, by line.
-  const notices = useMemo(() => runActive || !deferred.draft.target.trim() ? []
-    : noticeLines(noticesToSay(deferred.draft), s.translateNotices, s.lineSeparator),
-  [deferred.draft, runActive, s]);
   const translating = run.kind === 'translate';
-  // One way to go on at a time: the run still in memory, or else a new one from what the boxes hold.
-  const resumeRun = doc.canResumeTranslateRun();
-  // Just after the run's last segment the deferred texts are still the partial ones.
-  const settled = !translating || run.phase !== 'done' || deferred === input;
-  const resumeText = !resumeRun && !runActive && settled ? resumable : null;
+  const resumeText = !resumeRun && !runActive && resumable ? 'known' : null;
   const continueButton = (resumeRun || resumeText === 'known') && <button
     type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
     onClick={() => doc.continueTranslation()}>{s.resumeTranslate}</button>;
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
   // translation is complete beside the offer to go on with what still waits.
-  const showRun = translating && (runActive || (doc.translateRunMatches() && (run.phase !== 'done' || (settled && isTranslated(draft)))));
+  const showRun = translating && (runActive || (runMatches && (run.phase !== 'done' || translated)));
   // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
-  const resumeHint = useMemo(() => {
-    if (!offer) return s.translateResumeHint;
-    const { insert, replace } = projection(deferred.draft).overview;
-    if (!replace) return s.translateResumeHint;
-    return insert ? s.translateResumeAndChangedHint : s.translateRetranslateChangedHint;
-  }, [offer, deferred.draft, s]);
+
+  const overviewView = useSettledSlice<OverviewView>(doc, live => {
+    const needNotices = !isRunActive(live.run, live.pairTranslating) && hasTargetContent(live.draft);
+    if (!needNotices && !offer) return { notices: EMPTY_NOTICES, resumeHintKind: 'default' };
+    const ov = projection(live.draft).overview;
+    return {
+      notices: needNotices ? noticeLines(ov.notices as readonly Notice[], s.translateNotices, s.lineSeparator) : EMPTY_NOTICES,
+      resumeHintKind: offer && ov.replace ? (ov.insert ? 'both' : 'replace') : 'default',
+    };
+  }, {
+    deps: [offer, lang],
+    isEqual: sameOverview,
+    immediate: (prev, next) => prev.run !== next.run || prev.resetSignal !== next.resetSignal || prev.pairTranslating !== next.pairTranslating,
+    shouldDebounce: (prev, next) => prev.draft !== next.draft,
+  });
+
+  const resumeHint = overviewView.resumeHintKind === 'both'
+    ? s.translateResumeAndChangedHint
+    : overviewView.resumeHintKind === 'replace'
+      ? s.translateRetranslateChangedHint
+      : s.translateResumeHint;
+  const notices = overviewView.notices;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
-  const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || quickReply !== undefined);
+  const copyable = hasTarget && !runActive && !resumeRun && resumeText !== 'known' && (translating || long || quickReply !== undefined);
   const m = msg(lang);
   const copyControls = copyable && <>
     <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>
