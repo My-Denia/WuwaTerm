@@ -3,7 +3,7 @@ use super::*;
 use std::{collections::VecDeque, mem::swap, ops::Range};
 mod operations;
 mod windows;
-use windows::ReviewTable;
+use windows::{ReviewTable, ReviewUpdates};
 
 const HISTORY: usize = 50;
 
@@ -777,7 +777,7 @@ impl ManuscriptSession {
         let mut before = Replacements::default();
         let mut touched = HashSet::new();
         let mut delta = EditDelta::default();
-        let mut review = self.unchanged_review();
+        let mut review = ReviewUpdates::default();
         let mut remaining = edits.into_iter();
         while let Some(e) = remaining.next() {
             let (mut entry, local, mut splices) = if let Some((entry, local)) = self.local(&e) {
@@ -819,7 +819,7 @@ impl ManuscriptSession {
             local.record_ids(&self.doc, &mut touched);
             delta.structural_change |= local.structural_change;
             delta.changed_units.extend_from_slice(&local.changed_units);
-            review = self.refresh_review(&local, &splices, review);
+            review.push(self, &local, &splices);
             changes.push(Change {
                 entry,
                 stats,
@@ -834,6 +834,7 @@ impl ManuscriptSession {
             delta.changed_units.sort_unstable();
             delta.changed_units.dedup();
         }
+        let review = review.finish(self);
         Ok(self.record(changes, false, delta, review))
     }
 
@@ -859,7 +860,9 @@ impl ManuscriptSession {
         let stats = self.stats;
         splices.reverse();
         self.exchange(&mut entry, &mut splices, None);
-        let review = self.refresh_review(&delta, &splices, None);
+        let mut review = ReviewUpdates::default();
+        review.push(self, &delta, &splices);
+        let review = review.finish(self);
         if let Some((start, ids)) = &mut self.group {
             delta.record_ids(&self.doc, ids);
             if *start != self.step {
@@ -891,7 +894,7 @@ impl ManuscriptSession {
             unit_count: self.stats.total,
             ..Default::default()
         };
-        let review = self.unchanged_review();
+        let review = ReviewUpdates::default().finish(self);
         let mut changes = vec![];
         if let Some((start, _)) = &self.group {
             if *start != self.step {
@@ -907,13 +910,6 @@ impl ManuscriptSession {
             });
         }
         self.record(changes, false, delta, review)
-    }
-
-    fn unchanged_review(&self) -> Option<ReviewDelta> {
-        self.review.as_ref().map(|t| ReviewDelta {
-            window_count: t.count(),
-            ..Default::default()
-        })
     }
 
     fn record(
@@ -1003,7 +999,7 @@ impl ManuscriptSession {
         let mut touched = HashSet::new();
         let mut changed = vec![];
         let mut splices: Vec<Splice> = vec![];
-        let mut review = self.unchanged_review();
+        let mut review = ReviewUpdates::default();
         let mut tx_id = self.step;
         while self.step != id {
             let mut r = if forward {
@@ -1042,7 +1038,7 @@ impl ManuscriptSession {
                 if reindex && forward {
                     c.delta.record_ids(&self.doc, &mut touched)
                 }
-                review = self.refresh_review(&c.delta, &c.splices, review);
+                review.push(self, &c.delta, &c.splices);
                 changed.extend_from_slice(&c.delta.changed_units);
             }
             if forward {
@@ -1065,6 +1061,7 @@ impl ManuscriptSession {
                 ..Default::default()
             }
         };
+        let review = review.finish(self);
         let utf16_splices = compute_utf16_splices(before_bodies, &splices);
         Ok(self.finish(tx_id, delta, review, splices, utf16_splices))
     }

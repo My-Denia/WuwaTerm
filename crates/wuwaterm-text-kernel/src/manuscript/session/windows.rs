@@ -57,46 +57,68 @@ pub(super) struct ReviewTable {
     limit: usize,
 }
 
-impl ManuscriptSession {
-    pub(super) fn refresh_review(
+// Each Step publishes one partition. After the first failed update, the
+// old directory is only a comparison baseline until the final document.
+#[derive(Default)]
+pub(super) struct ReviewUpdates {
+    result: ReviewDelta,
+    rebuild: bool,
+    change: Option<(Side, review::Changes)>,
+}
+
+impl ReviewUpdates {
+    pub(super) fn push(
         &mut self,
+        s: &mut ManuscriptSession,
         delta: &EditDelta,
         inverse: &[Splice],
-        previous: Option<ReviewDelta>,
-    ) -> Option<ReviewDelta> {
-        let mut t = self.review.take()?;
-        let mut result = previous.unwrap_or_default();
+    ) {
+        let Some(t) = &mut s.review else { return };
+        self.result.window_structural_change |= delta.structural_change;
+        if self.rebuild {
+            // A single inverse no longer maps the complete outstanding edit.
+            self.change = None;
+            return;
+        }
         let updated = match (delta.changed_units.as_slice(), inverse) {
             (_, [e])
                 if t.unpaired
-                    && self.stats.total == self.stats.pending
-                    && t.inferred == self.doc.inferred =>
+                    && s.stats.total == s.stats.pending
+                    && t.inferred == s.doc.inferred =>
             {
-                t.update_pending(&self.doc, e)
+                t.update_pending(&s.doc, e)
             }
-            ([i], [e]) if !t.unpaired && !delta.structural_change => t.update(&self.doc, *i, e),
+            ([i], [e]) if !t.unpaired && !delta.structural_change => t.update(&s.doc, *i, e),
             _ => None,
         };
         if let Some(j) = updated {
-            result.window_structural_change |= delta.structural_change;
-            result.window_count = t.windows.len();
-            result.changed_windows.push(j);
+            self.result.changed_windows.push(j);
         } else {
+            self.rebuild = true;
+            if self.result.window_structural_change {
+                t.windows.clear();
+                t.pending = None;
+            } else if let [e] = inverse {
+                self.change = review::Changes::new(vec![[e.start, e.end, e.text.chars().count()]])
+                    .ok()
+                    .map(|map| (e.side, map));
+            }
+        }
+    }
+
+    pub(super) fn finish(self, s: &mut ManuscriptSession) -> Option<ReviewDelta> {
+        let t = s.review.as_ref()?;
+        let mut result = self.result;
+        if self.rebuild {
             // A Step always promises the exact new count. Defer the window
             // directory, links, keys and hashes until a reader needs them.
-            let mut next = ReviewTable::new(self, t.limit, t.merge);
+            let mut next = ReviewTable::new(s, t.limit, t.merge);
             result.window_count = next.count();
-            result.window_structural_change |= delta.structural_change
-                || t.windows.len() != result.window_count
-                || t.version != next.version;
+            result.window_structural_change |=
+                t.windows.len() != result.window_count || t.version != next.version;
             if !result.window_structural_change {
-                next.prepare(&self.doc);
-                let change = match inverse {
-                    [e] => review::Changes::new(vec![[e.start, e.end, e.text.chars().count()]])
-                        .ok()
-                        .map(|map| (e.side, map)),
-                    _ => None,
-                };
+                next.prepare(&s.doc);
+                let change = self.change;
                 // Anchored windows can have stale absolute starts. Their lengths
                 // still partition each old body. Map each new fragment back
                 // through the splice, including both edges of a replacement.
@@ -135,7 +157,9 @@ impl ManuscriptSession {
                     }
                 }
             }
-            t = next;
+            s.review = Some(next);
+        } else {
+            result.window_count = t.count();
         }
         if result.window_structural_change {
             result.changed_windows.clear();
@@ -143,17 +167,23 @@ impl ManuscriptSession {
             result.changed_windows.sort_unstable();
             result.changed_windows.dedup();
         }
-        self.review = Some(t);
         Some(result)
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARTITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ReviewTable {
-    pub(super) fn count(&self) -> usize {
+    fn count(&self) -> usize {
         self.pending.as_ref().map_or(self.windows.len(), Vec::len)
     }
 
     fn new(s: &ManuscriptSession, limit: usize, merge: bool) -> Self {
+        #[cfg(test)]
+        PARTITIONS.with(|n| n.set(n.get() + 1));
         let partition = s
             .doc
             .review_partition(limit, merge)
@@ -759,6 +789,41 @@ mod tests {
         assert_eq!(s.save_state_json(false).unwrap(), before);
         s.redo().unwrap();
         assert_eq!(s.save_state_json(false).unwrap(), flat.save(false).unwrap());
+    }
+
+    #[test]
+    fn invalidated_review_repartitions_once_per_batch_and_history_step() {
+        let source = vec!["甲乙丙丁"; 3200].join("\n");
+        let mut s = ManuscriptSession::open(&"1".repeat(32), &source, "").unwrap();
+        s.review_slice(0, usize::MAX).unwrap();
+        let edits = vec![
+            Edit::text(Source, 15002, 15002, "\n\n".into()),
+            Edit::text(Source, 10002, 10002, "月".into()),
+            Edit::text(Source, 5002, 5002, "光".into()),
+            Edit::text(Source, 2, 2, "🌙".into()),
+        ];
+        let check = |s: &mut ManuscriptSession, step: Step| {
+            assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+            let mut fresh = ManuscriptSession::from_document(s.doc.materialized());
+            let expected = fresh.review_slice(0, usize::MAX).unwrap();
+            assert_eq!(step.review.unwrap().window_count, expected.total);
+            assert_eq!(
+                json!(s.review_slice(0, usize::MAX).unwrap()),
+                json!(expected)
+            );
+            assert_eq!(
+                s.review_hashes(0, usize::MAX).unwrap(),
+                fresh.review_hashes(0, usize::MAX).unwrap()
+            );
+            PARTITIONS.with(|n| n.set(0));
+        };
+        PARTITIONS.with(|n| n.set(0));
+        let step = s.edit_batch(edits, false).unwrap();
+        check(&mut s, step);
+        let step = s.undo().unwrap();
+        check(&mut s, step);
+        let step = s.redo().unwrap();
+        check(&mut s, step);
     }
 
     #[test]
