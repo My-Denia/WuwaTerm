@@ -40,7 +40,6 @@ from .prompt_references import (
 )
 from .provider_capabilities import (
     BUILTIN_PROVIDER_PROFILES as BUILTIN_PROVIDER_PROFILES,
-    DEEPSEEK_EFFORT_MAPPING as DEEPSEEK_EFFORT_MAPPING,
     DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE,
     ConcreteThinkingMode as ConcreteThinkingMode,
     EffortResolution as EffortResolution,
@@ -414,10 +413,9 @@ def resolve_request_policy_from_env(
 ) -> RequestPolicy:
     """Resolve a ``RequestPolicy`` using explicit ``llm_config`` or environment.
 
-    Both direction settings accept the explicit modes (``disabled``/``minimal``/
-    ``low``/``medium``/``high``/``xhigh``/``max``/``ultra``/``omit``); anything
-    else, the retired ``auto`` included, falls back to the default with a
-    warning.
+    Both direction settings accept ``disabled`` / ``low`` / ``medium`` /
+    ``high`` / ``omit``; anything else, including the retired ``auto`` value,
+    falls back to the default with a warning.
     """
     zh_en_mode: ConcreteThinkingMode = TRANSLATION_THINKING_ZH_EN_DEFAULT
     en_zh_mode: ConcreteThinkingMode = TRANSLATION_THINKING_EN_ZH_DEFAULT
@@ -899,8 +897,6 @@ class TranslationRequestSpec:
     provider_profile_name: str = DEFAULT_PROVIDER_PROFILE.name
     requested_effort: ConcreteThinkingMode | None = None
     effective_effort: str | None = None
-    effort_omitted: bool = False
-    effort_passthrough: bool = False
     rendered_prompt_references: RenderedPromptReferences = RenderedPromptReferences()
 
     @property
@@ -930,8 +926,6 @@ class TranslationRequestSpec:
             effective_effort=self.effective_effort,
             provider_profile=self.provider_profile_name,
             timeout_seconds=self._effective_timeout(effective_timeout_seconds),
-            effort_omitted=self.effort_omitted,
-            effort_passthrough=self.effort_passthrough,
             attempt_kind=self.attempt_kind,
             direction=self.direction,
         )
@@ -1005,7 +999,5 @@ def build_translation_request_spec(
         provider_profile_name=effort_resolution.provider_profile,
         requested_effort=effort_resolution.requested_effort,
         effective_effort=effort_resolution.effective_effort,
-        effort_omitted=effort_resolution.omitted,
-        effort_passthrough=effort_resolution.passthrough,
         rendered_prompt_references=built_prompt.rendered_references,
     )
