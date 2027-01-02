@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import heapq
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.fuzzy_index import FuzzyIndex, allow_pinyin_abbrev
@@ -76,6 +78,20 @@ def test_fuzzy_ranking_deduplicates_and_breaks_ties_before_limiting():
     assert [hit.entry for hit in index.search("Shorekeper")] == [occupation, role]
     for limit in (0, 1):
         assert [hit.entry for hit in index.search("Shorekeper", limit=limit)] == [occupation]
+
+
+def test_dense_fuzzy_ties_do_not_rescan_growing_candidate_sets() -> None:
+    # Distinct surfaces force 4,000 updates. Reverse order puts the best last.
+    entries = [
+        TermEntry(i, "item", "Item.json", str(i), "K", f"词{i:04}", "abcdefgh" + chr(0x4E00 + i), "", "")
+        for i in reversed(range(4000))
+    ]
+    index = FuzzyIndex.build(entries)
+    with patch("wuwaterm.fuzzy_index.heapq.nsmallest", wraps=heapq.nsmallest) as select:
+        hits = index.search("abcdefgh", limit=5)
+    assert [hit.entry.id for hit in hits] == [0, 1, 2, 3, 4]
+    # Bound full selections independently of runner speed.
+    assert select.call_count <= 1
 
 
 def test_ties_preserve_snapshot_order_within_and_across_pairs():

@@ -38,8 +38,7 @@ DEFAULT_MAX_ENTRY_BYTES = 256 * 1024
 
 _ENTRY_FIXED_OVERHEAD_BYTES = 256
 _CALL_OVERHEAD_BYTES = 160
-_ITEM_OVERHEAD_BYTES = 512
-_REVISION_OVERHEAD_BYTES = 96
+_ITEM_OVERHEAD_BYTES = 224
 
 CacheRequestKind = Literal["plain", "protected", "batch"]
 
@@ -61,12 +60,24 @@ class TranslationCacheEntry:
 def _prompt_references_bytes(snapshot: PromptReferencesSnapshot | None) -> int:
     if snapshot is None:
         return 0
-    return (
-        128
-        + len(snapshot.calls) * _CALL_OVERHEAD_BYTES
-        + len(snapshot.items) * _ITEM_OVERHEAD_BYTES
-        + len(snapshot.knowledge_revisions) * _REVISION_OVERHEAD_BYTES
-    )
+    # Shallow string sizes include Python's actual Unicode storage without
+    # encoding a second copy. Charge shared strings conservatively per use.
+    total = 128 + sys.getsizeof(snapshot.calls) + sys.getsizeof(snapshot.items)
+    total += sys.getsizeof(snapshot.knowledge_revisions)
+    total += sum(map(sys.getsizeof, snapshot.knowledge_revisions))
+    for call in snapshot.calls:
+        total += _CALL_OVERHEAD_BYTES + sys.getsizeof(call.attempt_kind) + sys.getsizeof(call.outcome)
+        if call.knowledge_revision is not None:
+            total += sys.getsizeof(call.knowledge_revision)
+    for item in snapshot.items:
+        total += _ITEM_OVERHEAD_BYTES + sys.getsizeof(item.call_indexes)
+        for value in (
+            item.kind, item.source, item.zh, item.en, item.category, item.entity_id,
+            item.entity_type, item.trust_tier, item.retrieval_channel, item.gloss,
+        ):
+            if value is not None:
+                total += sys.getsizeof(value)
+    return total
 
 
 def estimate_entry_bytes(
