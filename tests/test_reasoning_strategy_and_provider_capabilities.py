@@ -28,6 +28,7 @@ from wuwaterm.models import TermRecord
 from wuwaterm.provider_capabilities import (
     DEFAULT_PROVIDER_PROFILE,
     OMIT_ALL_PROVIDER_PROFILE,
+    OPENAI_PROVIDER_PROFILE,
     OPENAI_REASONING_PROVIDER_PROFILE,
     PROVIDER_PROFILE_ENV,
     ConcreteThinkingMode,
@@ -198,7 +199,12 @@ def test_openai_reasoning_and_omit_all_profiles() -> None:
         assert res.effective_effort == mode
     assert OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort("disabled").extra_body == {}
     assert OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort("omit").extra_body == {}
+    assert OPENAI_REASONING_PROVIDER_PROFILE.max_tokens_field == "max_completion_tokens"
+    assert OPENAI_REASONING_PROVIDER_PROFILE.supports_temperature is False
+    assert OPENAI_PROVIDER_PROFILE.max_tokens_field == "max_tokens"
+    assert OPENAI_PROVIDER_PROFILE.supports_temperature is True
     for mode in ("disabled", "low", "medium", "high", "omit"):
+        assert OPENAI_PROVIDER_PROFILE.resolve_effort(mode).extra_body == {}
         assert OMIT_ALL_PROVIDER_PROFILE.resolve_effort(mode).extra_body == {}
 
 

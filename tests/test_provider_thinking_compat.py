@@ -16,8 +16,10 @@ from tests.test_api import bearer, build_client_app, issue_device
 from wuwaterm import llm_transport as lt
 from wuwaterm.application import TranslationJob, translate_request_async
 from wuwaterm.db import connect, initialize
+from wuwaterm.local_data import provider_profile_for_preset
 from wuwaterm.provider_capabilities import (
     OMIT_ALL_PROVIDER_PROFILE,
+    OPENAI_PROVIDER_PROFILE,
     OPENAI_REASONING_PROVIDER_PROFILE,
 )
 from wuwaterm.review import ReviewCoverage, ReviewDictionary, ReviewReport
@@ -280,6 +282,16 @@ def test_openai_reasoning_translation_succeeds_on_first_post_without_400_probing
     ("profile", "forbidden_keys", "expected_fields"),
     [
         pytest.param(
+            provider_profile_for_preset("openai"),
+            ("thinking", "reasoning_effort", "max_completion_tokens"),
+            {
+                "max_tokens": SEMANTIC_MAX_OUTPUT_TOKENS_REASONING,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+            },
+            id="windows_default_openai_chat",
+        ),
+        pytest.param(
             OPENAI_REASONING_PROVIDER_PROFILE,
             ("thinking", "max_tokens", "temperature"),
             {
@@ -304,6 +316,9 @@ def test_openai_reasoning_translation_succeeds_on_first_post_without_400_probing
 def test_semantic_review_follows_provider_profile_on_first_post(
     empty_db, profile, forbidden_keys, expected_fields
 ):
+    assert profile is not None
+    if profile.name == "openai":
+        assert profile == OPENAI_PROVIDER_PROFILE
     sent: list[dict] = []
 
     def strict_handler(request: httpx.Request) -> httpx.Response:

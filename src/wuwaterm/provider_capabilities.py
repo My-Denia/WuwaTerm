@@ -6,8 +6,11 @@ top-level chat-completion JSON fields without runtime probing or custom DSLs:
 * ``deepseek`` / ``openai_compatible_deepseek``: DeepSeek ``thinking`` plus
   ``reasoning_effort`` (``disabled`` -> ``{"thinking": {"type": "disabled"}}``,
   ``low`` -> ``low``, ``medium``/``high`` -> ``high``, ``omit`` -> no fields).
-* ``openai`` / ``openai_reasoning``: OpenAI ``reasoning_effort`` (``low``,
-  ``medium``, ``high``; ``disabled`` and ``omit`` send no reasoning fields).
+* ``openai``: standard OpenAI chat models (for example ``gpt-4o-mini``); sends
+  ``max_tokens`` and ``temperature`` without ``thinking`` or ``reasoning_effort``.
+* ``openai_reasoning``: OpenAI reasoning models; sends ``reasoning_effort``
+  (``low``, ``medium``, ``high``; ``disabled``/``omit`` omit reasoning fields)
+  and ``max_completion_tokens``, and omits ``temperature``.
 * ``omit_all``: never sends reasoning fields.
 """
 
@@ -163,6 +166,12 @@ class ProviderProfile:
 
 DEFAULT_PROVIDER_PROFILE = ProviderProfile()
 DEEPSEEK_PROVIDER_PROFILE = DEFAULT_PROVIDER_PROFILE
+OPENAI_PROVIDER_PROFILE = ProviderProfile(
+    name="openai",
+    thinking_protocol="omit_all",
+    max_tokens_field="max_tokens",
+    supports_temperature=True,
+)
 OPENAI_REASONING_PROVIDER_PROFILE = ProviderProfile(
     name="openai_reasoning",
     thinking_protocol="openai_reasoning_effort",
@@ -176,8 +185,8 @@ OMIT_ALL_PROVIDER_PROFILE = ProviderProfile(
 BUILTIN_PROVIDER_PROFILES: dict[str, ProviderProfile] = {
     "openai_compatible_deepseek": DEEPSEEK_PROVIDER_PROFILE,
     "deepseek": DEEPSEEK_PROVIDER_PROFILE,
+    "openai": OPENAI_PROVIDER_PROFILE,
     "openai_reasoning": OPENAI_REASONING_PROVIDER_PROFILE,
-    "openai": OPENAI_REASONING_PROVIDER_PROFILE,
     "omit_all": OMIT_ALL_PROVIDER_PROFILE,
 }
 

@@ -507,8 +507,8 @@ written by `--with-telegram` — not in Core's `.env`.
 **For sentence translation (optional):**
 `WUWATERM_OPENAI_BASE_URL`, `WUWATERM_OPENAI_API_KEY`, `WUWATERM_OPENAI_MODEL`,
 plus the timeout and concurrency bounds beside them, optional built-in provider
-profile (`WUWATERM_PROVIDER_PROFILE`: `deepseek` default, `openai`, or
-`omit_all`), and `WUWATERM_TRANSLATION_THINKING_ZH_EN` and
+profile (`WUWATERM_PROVIDER_PROFILE`: `deepseek` default, `openai`,
+`openai_reasoning`, or `omit_all`), and `WUWATERM_TRANSLATION_THINKING_ZH_EN` and
 `WUWATERM_TRANSLATION_THINKING_EN_ZH` (default `disabled` in both directions
 since the 2026-12-14 same-thinking evaluation; `omit` sends no reasoning field,
 so the provider default applies, and `disabled`, `low`, `medium`, or `high`
@@ -529,8 +529,8 @@ unless it runs with `--with-corpus` (the builder entrypoint forwards it:
 `wuwaterm-builder build-kb --atomic --with-corpus`). Translation does not read
 it; `POST /v1/knowledge/inspect` uses it for official bilingual lines.
 
-Select `WUWATERM_PROVIDER_PROFILE=openai` or `omit_all` (or set
-`WUWATERM_TRANSLATION_THINKING_*=omit`) for endpoints that do not accept
+Select `WUWATERM_PROVIDER_PROFILE=openai`, `openai_reasoning`, or `omit_all`
+(or set `WUWATERM_TRANSLATION_THINKING_*=omit`) for endpoints that do not accept
 DeepSeek's `thinking` field. HTTP 4xx/5xx failures are never blind-probed on
 400/422 and carry an optional safe `detail` code on `llm_unavailable` errors so
 self-hosted clients can report what to check. See
