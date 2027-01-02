@@ -16,6 +16,8 @@ pub(super) struct EditChanges {
     // A session projects just the touching units. Abort this speculative
     // splice before any operation that needs the rest of the document.
     local_linked: Option<bool>,
+    pending_outside: bool,
+    global: bool,
     indices: Vec<usize>,
     ids: HashSet<Arc<str>>,
     structural: bool,
@@ -26,38 +28,62 @@ pub(super) fn structural_delta(
     after: &[Unit],
     edited: &HashSet<Arc<str>>,
 ) -> EditDelta {
-    let old_len = before.len();
-    let new_len = after.len();
-    let same_unit = |a: &Unit, b: &Unit| {
-        let len = |[a, b]: Span| b.wrapping_sub(a);
-        Arc::ptr_eq(&a.record, &b.record) && len(a.s) == len(b.s) && a.t.map(len) == b.t.map(len)
-    };
-    let bounds = |same: fn(&Unit, &Unit) -> bool| {
-        let prefix = before
-            .iter()
-            .zip(after)
-            .take_while(|(a, b)| same(a, b))
-            .count();
-        let suffix = before[prefix..]
-            .iter()
-            .rev()
-            .zip(after[prefix..].iter().rev())
-            .take_while(|(a, b)| same(a, b))
-            .count();
-        (prefix, old_len - suffix, new_len - suffix)
-    };
-    let (prefix, _, new_end) = bounds(same_unit);
-    let (id_prefix, id_old_end, id_new_end) = bounds(|a, b| a.record.id == b.record.id);
-    let removed_range = (id_prefix < id_old_end).then_some([id_prefix, id_old_end]);
-    let inserted_count = id_new_end - id_prefix;
+    structural_runs([(0..after.len(), before)], after, edited)
+}
+
+// Gaps between runs are unchanged in both revisions. Compare just the
+// replaced slices, but keep the public single enclosing range.
+pub(super) fn structural_runs<'a>(
+    runs: impl IntoIterator<Item = (std::ops::Range<usize>, &'a [Unit])>,
+    after: &[Unit],
+    edited: &HashSet<Arc<str>>,
+) -> EditDelta {
+    let mut changed = Vec::new();
+    let mut content = None;
+    let mut identities = None;
+    let mut shift = 0isize;
+    for (range, before) in runs {
+        let new = &after[range.clone()];
+        let extend = |bounds: &mut Option<Span>, same: fn(&Unit, &Unit) -> bool| {
+            let prefix = before
+                .iter()
+                .zip(new)
+                .take_while(|(a, b)| same(a, b))
+                .count();
+            if prefix == before.len() && prefix == new.len() {
+                return;
+            }
+            let suffix = before[prefix..]
+                .iter()
+                .rev()
+                .zip(new[prefix..].iter().rev())
+                .take_while(|(a, b)| same(a, b))
+                .count();
+            bounds.get_or_insert([range.start + prefix, 0])[1] = range.end - suffix;
+        };
+        extend(&mut content, |a, b| {
+            let len = |[a, b]: Span| b.wrapping_sub(a);
+            Arc::ptr_eq(&a.record, &b.record)
+                && len(a.s) == len(b.s)
+                && a.t.map(len) == b.t.map(len)
+        });
+        extend(&mut identities, |a, b| a.record.id == b.record.id);
+        shift += before.len() as isize - new.len() as isize;
+        changed.extend(range.filter(|&i| edited.contains(&after[i].record.id)));
+    }
+    if let Some([a, b]) = content {
+        changed.retain(|&i| i < a || i >= b);
+        let at = changed.partition_point(|&i| i < a);
+        changed.splice(at..at, a..b);
+    }
+    let [a, b] = identities.unwrap_or_default();
+    let old_end = b.checked_add_signed(shift).unwrap();
     EditDelta {
-        changed_units: (0..new_len)
-            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after[i].record.id))
-            .collect(),
-        unit_count: new_len,
+        changed_units: changed,
+        unit_count: after.len(),
         structural_change: true,
-        removed_range,
-        inserted_count,
+        removed_range: (a < old_end).then_some([a, old_end]),
+        inserted_count: b - a,
     }
 }
 
@@ -269,21 +295,32 @@ impl Document {
         }
     }
 
-    pub(super) fn local_edit(&mut self, edit: &Edit, linked: bool) -> Option<Vec<usize>> {
+    pub(super) fn local_edit(
+        &mut self,
+        edit: &Edit,
+        linked: bool,
+        pending: usize,
+    ) -> Option<(Vec<usize>, bool)> {
         let r = [edit.start, edit.end];
         if edit.start < edit.end
             && self.body(edit.side).slice(edit.start..edit.end) == edit.text.as_str()
         {
             self.cut = None;
             self.move_request(edit.side, r, edit.end - edit.start);
-            return Some(vec![]);
+            return Some((vec![], false));
         }
         let mut changes = EditChanges {
             local_linked: Some(linked),
+            pending_outside: pending
+                > self
+                    .units
+                    .iter()
+                    .filter(|u| u.record.origin == Pending)
+                    .count(),
             ..Default::default()
         };
         self.splice(edit.side, r, &edit.text, Some(&mut changes), None);
-        (!changes.structural).then_some(changes.indices)
+        (!changes.global).then_some((changes.indices, changes.structural))
     }
 
     pub(super) fn edits(&mut self, edits: Vec<Edit>, before_units: &[Unit]) -> Result<EditDelta> {
@@ -614,6 +651,15 @@ impl Document {
             body.insert(lo, insert)
         }
         let mut taken = vec![];
+        // Only unclaimed ink inside the edited rows can need new identities.
+        // Keep the bounds before retain_mut drops a split or deleted row.
+        let bounds = if local_linked.is_some() && side == Source {
+            let start = self.units.first().map_or(lo, |u| u.s[0].min(lo));
+            let end = self.units.last().map_or(hi, |u| u.s[1].max(hi));
+            Some([start, end - hi + lo + n])
+        } else {
+            None
+        };
         let items = Arc::make_mut(&mut self.units);
         let mut fill = side == Source && writing && owner.is_none();
         let mut separated = false;
@@ -812,10 +858,19 @@ impl Document {
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
         let had_taken = !taken.is_empty();
-        if local_linked.is_some()
-            && (separated || fill || had_taken || removed_any || target_link_changed)
+        // A copied occurrence outside the projection can lose its link.
+        // Target removals also need the complete list of occupied intervals.
+        if let Some(batch) = changes.as_deref_mut()
+            && local_linked.is_some()
+            && had_taken
+            && match side {
+                Source => batch.pending_outside,
+                // Partial cross-row deletions already reset every removed
+                // target to Doubt. A loose duplicate cannot change that.
+                Target => !many || prior_cut.is_some(),
+            }
         {
-            changes.unwrap().structural = true;
+            batch.global = true;
             return;
         }
         if had_taken {
@@ -829,7 +884,7 @@ impl Document {
                         u.reset(Doubt)
                     }
                 }
-            } else if body.len_chars() > 0 {
+            } else if !many && body.len_chars() > 0 {
                 let mut occupied: Vec<_> = items.iter().filter_map(|u| u.t).collect();
                 occupied.sort();
                 let mut left = 0;
@@ -894,7 +949,24 @@ impl Document {
             }
         }
         if fill && !program {
-            self.fill()
+            if let Some([mut at, end]) = bounds {
+                let mut extra = Vec::new();
+                for [a, b] in self.units.iter().map(|u| u.s).chain([[end; 2]]) {
+                    if let Some(span) = core(&self.source, [at, a]) {
+                        extra.extend(
+                            rows(&self.source, span, true)
+                                .into_iter()
+                                .map(|s| self.session.unit(s, None, Pending)),
+                        );
+                    }
+                    at = b;
+                }
+                let units = Arc::make_mut(&mut self.units);
+                units.extend(extra);
+                units.sort_by_key(|u| u.s);
+            } else {
+                self.fill()
+            }
         }
         let mut post_doubt_reset = false;
         if side == Source
