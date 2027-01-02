@@ -18,7 +18,7 @@ import re
 import threading
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -110,6 +110,7 @@ from .translation_plan import (
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
     build_translation_request_spec as build_translation_request_spec,
+    protect_prompt_delimiters,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     sha256_bytes,
@@ -161,16 +162,33 @@ async def run_offloaded(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedUnit:
-    """One prepared online translation unit (references, domain cards and knowledge)."""
+    """One prepared online translation unit (references and knowledge)."""
 
     source: str
     model_text: str
     references: tuple[GlossaryReference, ...]
-    domain_cards: tuple[str, ...]
-    forte_note: bool
     knowledge_revision: str | None
     has_dictionary_refs: bool
     receipt_references: tuple[GlossaryReference, ...] | None = None
+    delimiter_protected: ProtectedText | None = None
+
+
+def pinned_cache_digest(prefix_digest: str, projected: Sequence[Sequence[GlossaryReference]]) -> str:
+    """Combine document-level pinned prefix digest with per-unit projected references."""
+    payload = [
+        prefix_digest,
+        [[(r.source, r.zh, r.en, r.category, r.entity_id) for r in refs] for refs in projected],
+    ]
+    return sha256_bytes(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _restore_delimiter_placeholders(protected: ProtectedText, content: str) -> str:
+    try:
+        return protected.restore(content).render()
+    except ProtectedTextIntegrityError as exc:
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_response", detail="missing_placeholder",
+        ) from exc
 
 
 def _reject_unexpected_term_placeholders(source_text: str, translated: str) -> str:
@@ -704,8 +722,6 @@ class SentenceTranslator:
         analysis = scanner.analyze(document_source, to_chinese=to_chinese)
         digest = sha256_bytes(json.dumps({
             "refs": [(r.source, r.zh, r.en, r.category, r.label, r.entity_id) for r in analysis.references],
-            "cards": list(analysis.domain_cards),
-            "forte": analysis.forte_note,
             "kb_rev": revision,
         }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         return analysis, revision, digest
@@ -729,8 +745,6 @@ class SentenceTranslator:
                 source=text,
                 model_text=model_text,
                 references=pinned_analysis.references,
-                domain_cards=pinned_analysis.domain_cards,
-                forte_note=pinned_analysis.forte_note,
                 knowledge_revision=pinned_revision,
                 has_dictionary_refs=any(ref.entity_id is None for ref in local),
                 receipt_references=local if unit_span is not None else None,
@@ -743,8 +757,6 @@ class SentenceTranslator:
             source=text,
             model_text=model_text,
             references=analysis.references,
-            domain_cards=analysis.domain_cards,
-            forte_note=analysis.forte_note,
             knowledge_revision=revision,
             has_dictionary_refs=any(ref.entity_id is None for ref in analysis.references),
         )
@@ -779,8 +791,6 @@ class SentenceTranslator:
             html_mode=False,
             context=context,
             knowledge_revision=unit.knowledge_revision,
-            domain_cards=unit.domain_cards,
-            forte_note=unit.forte_note,
         )
         return None, plan
 
@@ -1070,8 +1080,6 @@ class SentenceTranslator:
                 html_mode=html_mode,
                 to_chinese=to_chinese,
                 references=unit.references,
-                domain_cards=unit.domain_cards,
-                forte_note=unit.forte_note,
                 receipt_references=unit.receipt_references,
                 before_llm_call=before_llm_call,
                 context=context,
@@ -1530,8 +1538,6 @@ class SentenceTranslator:
         html_mode: bool = False,
         to_chinese: bool = False,
         references: Sequence[GlossaryReference] = (),
-        domain_cards: Sequence[str] = (),
-        forte_note: bool = False,
         receipt_references: Sequence[GlossaryReference] | None = None,
         before_llm_call: LlmCallGuard | None = None,
         context: TranslationContextProtocol | None = None,
@@ -1637,8 +1643,6 @@ class SentenceTranslator:
                     timeout_seconds=attempt_timeout,
                     client=client,
                     references=references,
-                    domain_cards=domain_cards,
-                    forte_note=forte_note,
                     receipt_references=receipt_references,
                     context=context,
                     policy=policy,
@@ -1789,38 +1793,47 @@ class SentenceTranslator:
                 self.service,
                 use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
             )
-            grouped, batch_analysis = scanner.analyze_groups(
-                group_texts,
-                to_chinese=to_chinese,
-                document_text=source_text if pinned_analysis is None else None,
-            )
+            grouped, batch_analysis = scanner.analyze_groups(group_texts, to_chinese=to_chinese)
             active_analysis = pinned_analysis if pinned_analysis is not None else batch_analysis
             active_revision = pinned_revision if pinned_analysis is not None else revision
         check_active()
-        units = tuple(
-            _PreparedUnit(
+        units_list: list[_PreparedUnit] = []
+        for source, refs in zip(group_texts, grouped, strict=True):
+            delim = protect_prompt_delimiters(source)
+            units_list.append(_PreparedUnit(
                 source=source,
-                model_text=source,
+                model_text=delim.for_model() if delim is not None else source,
                 references=refs,
-                domain_cards=active_analysis.domain_cards,
-                forte_note=active_analysis.forte_note,
                 knowledge_revision=active_revision,
                 has_dictionary_refs=any(ref.entity_id is None for ref in refs),
-            )
-            for source, refs in zip(group_texts, grouped, strict=True)
-        )
+                delimiter_protected=delim,
+            ))
+        units = tuple(units_list)
+        has_delim = any(u.delimiter_protected is not None for u in units)
+        batch_model_text = source_text
+        if has_delim:
+            pieces: list[str] = []
+            pos = 0
+            for u in units:
+                if (found := source_text.find(u.source, pos)) < 0:
+                    batch_model_text = "\n\n".join(x.model_text for x in units)
+                    break
+                pieces.extend((source_text[pos:found], u.model_text))
+                pos = found + len(u.source)
+            else:
+                pieces.append(source_text[pos:])
+                batch_model_text = "".join(pieces)
         policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         plan = TranslationPlan(
             source_text=source_text,
             prepared_text=source_text,
-            locked_text=source_text,
+            locked_text=batch_model_text,
             locks=(),
             references=active_analysis.references,
             to_chinese=to_chinese,
             context=context,
             knowledge_revision=active_revision,
-            domain_cards=active_analysis.domain_cards,
-            forte_note=active_analysis.forte_note,
+            has_delimiter_placeholders=has_delim,
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
@@ -1829,49 +1842,31 @@ class SentenceTranslator:
         )
         sent = spec.rendered_prompt_references
         sent_items = sent.items
-        # build_translation_prompt appends one record per plan.references entry first.
         rec_by_ref = dict(zip(plan.references, sent_items))
-        has_user_glossary = any(item.kind == "user_glossary" for item in sent_items)
-        has_memory = any(item.kind == "memory_reference" for item in sent_items)
+        has_ascii_gloss = any(
+            item.kind == "user_glossary" and bool(item.source) and item.source.isascii()
+            for item in sent_items
+        )
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
-        if not has_user_glossary and not has_memory:
-            sent_pos = {item: pos for pos, item in enumerate(sent_items)}
-            unique_sent = len(sent_pos) == len(sent_items)
-            for unit in units:
-                local = {rec for ref in unit.references if (rec := rec_by_ref.get(ref)) is not None}
-                if unique_sent:
-                    items = tuple(sorted(local, key=sent_pos.__getitem__))
-                else:
-                    items = tuple(item for item in sent_items if item in local)
-                g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
-                group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
-        else:
-            has_ascii_glossary = has_user_glossary and any(
-                item.kind == "user_glossary" and bool(item.source) and item.source.isascii()
-                for item in sent_items
+        for g_idx, unit in enumerate(units):
+            local = {rec for ref in unit.references if (rec := rec_by_ref.get(ref)) is not None}
+            mem_keys = (
+                {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
+                if group_memory_references is not None
+                else None
             )
-            for g_idx, unit in enumerate(units):
-                local = {rec for ref in unit.references if (rec := rec_by_ref.get(ref)) is not None}
-                mem_keys = (
-                    {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
-                    if has_memory and group_memory_references is not None
-                    else None
+            u_cf = unit.source.casefold() if has_ascii_gloss else ""
+            items = tuple(
+                item for item in sent_items
+                if item in local
+                or (item.kind == "user_glossary" and bool(item.source) and (item.source.casefold() in u_cf if item.source.isascii() else item.source in unit.source))
+                or (
+                    item.kind == "memory_reference"
+                    and (mem_keys is None or (item.source, item.zh if to_chinese else item.en, item.category) in mem_keys)
                 )
-                u_cf = unit.source.casefold() if has_ascii_glossary else ""
-                items = tuple(
-                    item for item in sent_items
-                    if item in local
-                    or (item.kind == "user_glossary" and bool(item.source) and (item.source.casefold() in u_cf if item.source.isascii() else item.source in unit.source))
-                    or (
-                        item.kind == "memory_reference"
-                        and (
-                            mem_keys is None
-                            or (item.source, item.zh if to_chinese else item.en, item.category) in mem_keys
-                        )
-                    )
-                )
-                g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
-                group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
+            )
+            g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
+            group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
         return PreparedBatchRequest(spec, policy, units, tuple(group_prompt_refs))
 
     async def finalize_batch_group(
@@ -1898,6 +1893,9 @@ class SentenceTranslator:
             )
         )
         unit = prepared.units[group_index]
+        if unit.delimiter_protected is not None:
+            raw_target = _restore_delimiter_placeholders(unit.delimiter_protected, raw_target)
+            unit = replace(unit, model_text=unit.source, delimiter_protected=None)
         return await self._finalize_translated_text(
             self._segment_request(
                 unit,
@@ -2113,8 +2111,6 @@ async def _call_llm_async(
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
     references: Sequence[GlossaryReference] = (),
-    domain_cards: Sequence[str] = (),
-    forte_note: bool = False,
     receipt_references: Sequence[GlossaryReference] | None = None,
     context: TranslationContextProtocol | None = None,
     policy: RequestPolicy | None = None,
@@ -2135,10 +2131,6 @@ async def _call_llm_async(
         else None
     )
     if client is not None:
-        # The shared client already carries the translator's own timeout, so
-        # omit the per-request override only when this attempt matches both
-        # the client read timeout and any llm_config.timeout_seconds (so
-        # post_chat_completion never falls back to a different bound timeout).
         attempt_timeout = (
             None
             if timeout_seconds == client.timeout.read
@@ -2152,8 +2144,6 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
-            domain_cards=domain_cards,
-            forte_note=forte_note,
             receipt_references=receipt_references,
             context=context,
             timeout_seconds=attempt_timeout,
@@ -2183,8 +2173,6 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
-            domain_cards=domain_cards,
-            forte_note=forte_note,
             receipt_references=receipt_references,
             context=context,
             timeout_seconds=scoped_attempt_timeout,
@@ -2206,8 +2194,6 @@ async def _call_llm_async_with_client(
     html_mode: bool = False,
     to_chinese: bool = False,
     references: Sequence[GlossaryReference] = (),
-    domain_cards: Sequence[str] = (),
-    forte_note: bool = False,
     receipt_references: Sequence[GlossaryReference] | None = None,
     context: TranslationContextProtocol | None = None,
     timeout_seconds: float | None = None,
@@ -2230,7 +2216,6 @@ async def _call_llm_async_with_client(
         source_text=locked_text, prepared_text=locked_text, locked_text=locked_text,
         locks=locks, references=tuple(references), to_chinese=to_chinese,
         html_mode=html_mode, context=context, knowledge_revision=knowledge_revision,
-        domain_cards=tuple(domain_cards), forte_note=forte_note,
     )
     client_read_timeout = getattr(getattr(client, "timeout", None), "read", None)
     effective_timeout = (
@@ -2311,6 +2296,8 @@ async def _call_llm_async_with_client(
     opening, closing = "<source>\n", "\n</source>"
     if content.startswith(opening) and content.endswith(closing):
         inner = content[len(opening):-len(closing)]
-        if not locked_text.startswith(opening) or inner.startswith(opening):
-            return _require_nonblank_llm_output(inner)
+        if spec.delimiter_protected is not None or not locked_text.startswith(opening) or inner.startswith(opening):
+            content = _require_nonblank_llm_output(inner)
+    if spec.delimiter_protected is not None:
+        content = _restore_delimiter_placeholders(spec.delimiter_protected, content)
     return content

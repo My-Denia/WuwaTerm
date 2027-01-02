@@ -9,34 +9,40 @@ bidirectionally so bracketed `core_term` mechanics (e.g. `【静质量能】` /
 `Rest Mass Energy`) match cleanly in both directions. The dictionary supplies
 official pairs, Traditional Chinese surfaces and eligible English plurals.
 The companion adds non-`_ctx` names and aliases (including
-`derived_sonata_short` such as `轻云套`), camera senses, high-confidence
-phrase pairs (`support >= 25`, `dice >= 0.75`), resonator pronouns, and
-`term:*`-validated `kb_atomic_facts`. Conflicting `speaker` spelling variants,
-ordinary-word and all-lowercase English collisions, generic low-SNR phrases,
-short lore titles, and unclassified single-character CJK mentions
+`derived_sonata_short` such as `轻云套` and `community_expression` entries),
+clean bilingual official titles/NPCs from `favor_address`, `term:*`-verified
+`combat_mechanic` pairs, camera senses, and high-confidence phrase pairs
+(`support >= 25`, `dice >= 0.75`). Conflicting `speaker` variants,
+ordinary-word and all-lowercase English collisions (preserving capitalized
+official core terms such as `Echo` and `Shield`), Latin/ASCII partial-word
+matches, `NameBoundary` cuts, and unclassified single-character CJK mentions
 (`classify_single_character_mention`) are filtered without imposing any
 truncation cap on clean official references.
 
 The native scanner selects longest non-overlapping matches in each source
 unit. A single glossary line offers up to three distinct translations with
-their game categories. When a Wuthering Waves anchor is present, Core also
-emits compact `<context_notes>` (pronouns and validated `kb_atomic_facts`
-strictly for explicitly present characters, plus triggered community
-mechanics/slang) and, for English-to-Chinese texts explicitly mentioning
-`Forte`, a single-line `Forte` disambiguation note. Exact dictionary answers
-and dictionary-only substitution without a model (`lock_terms`) retain their
-existing behavior.
+their game categories. Core does not inject runtime `<context_notes>` cards
+or hardcoded `Forte` disambiguation rules; official titles and mechanics reach
+the model only when their exact surface matches the source text. Exact
+dictionary answers and dictionary-only substitution without a model
+(`lock_terms`) retain their existing behavior.
 
-The directional system message is purely static (spanning two 128-token
-provider cache blocks with zero hardcoded game patch rules). Dynamic
-`<reference>` (and optional `<user_glossary>`, `<document_context>`,
-`<memory_references>`, and `<previous_context_readonly>`) are placed in the
-user message ahead of `<source>`. Multi-batch long documents (>5,000 scalars)
-pin the document-level `<reference>` prefix identically across Batch 1..N so
-subsequent batches hit the provider prefix cache. The optional prompt receipt
-records the pairs sent for each call, including the companion revision when it
-contributed a pair. A reference does not prove that the model used it. See
-[source and structure protection](privacy-and-llm.md#source-text-is-untrusted).
+The directional system message is purely static (aligned to 128-token provider
+cache blocks with zero hardcoded game patch rules). Dynamic `<reference>`
+(`<wuwa_glossary>`) is placed first in the user message, followed by optional
+`<user_glossary>`, `<document_context>`, `<memory_references>`,
+`<previous_context_readonly>`, conditional `<tag_rules>` (so batch-local
+inline tags never mutate the system message across batches), and `<source>`.
+Reserved prompt envelope tags appearing inside untrusted source text (such as
+`<source>`, `</source>`, `<reference>`, `</reference>`) are reversibly
+protected with `ProtectedText` placeholders before sending and restored on
+output. Multi-batch long documents (`5,001–50,000` scalars, plain text with
+`document_memory=True`) scan once to pin the document-level `<reference>`
+prefix across Batch 1..N (best-effort provider prefix cache reuse), project
+per-unit `prompt-references-v1` receipts from that single scan's matched
+spans, and include the pinned prefix plus per-unit projection digest in
+`TranslationCache` keys. A reference does not prove that the model used it.
+See [source and structure protection](privacy-and-llm.md#source-text-is-untrusted).
 
 ## Historical design notes
 

@@ -557,7 +557,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
 
             release.set()
             for events in await asyncio.gather(*tasks):
-                assert events[-1] == Complete(2)
+                assert events[-1] == Complete(1)
                 assert [(e.unit.index, e.done.target) for e in events[:-1]] == list(enumerate(tgt_groups[:3]))
         finally:
             release.set()
@@ -1169,3 +1169,80 @@ def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
         assert "Mornye" not in sources(segs_b[0])
         assert sources(segs_a[-1]) == ["Jinhsi"]
         assert sources(segs_b[-1]) == ["Mornye"]
+
+
+def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
+    tmp_path, monkeypatch
+) -> None:
+    """Two >5,000-char docs with the exact same full-document glossary (both mention
+    standalone 安娜 later) must not share a cache entry when unit 0's projected
+    references differ (安娜 vs 安娜 cut inside 安娜贝尔), keeping per-unit
+    prompt_references and dictionary_miss accurate under max_units=1."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
+        ],
+    )
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 7))
+    # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share the exact same
+    # full-document glossary {安娜, 今汐}, while scope (0, 4) has core="今天安娜" in both:
+    # Doc A has standalone 安娜 at [2:4]; Doc B has 安娜 cut inside 安娜贝尔 at [2:4].
+    doc_anna = f"今天安娜。\n\n{filler}\n\n今汐也在现场。"
+    doc_annabelle = f"今天安娜贝尔。\n\n{filler}\n\n安娜和今汐也在现场。"
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
+        )
+
+    async def run_first(source: str) -> CompletedSegment:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, scope=((0, 4),), include_prompt_references=True,
+                document_memory=True, max_units=1,
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        assert len(segs) == 1
+        return segs[0]
+
+    try:
+        seg_a = asyncio.run(run_first(doc_anna))
+        seg_b = asyncio.run(run_first(doc_annabelle))
+        seg_a_cached = asyncio.run(run_first(doc_anna))
+    finally:
+        service.close()
+
+    assert calls == 2
+    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_a.result.outcome.dictionary_miss is False
+    assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == []
+    assert seg_b.result.outcome.dictionary_miss is True
+    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_a_cached.result.outcome.dictionary_miss is False

@@ -66,7 +66,7 @@ from .knowledge_probes import (
 )
 from .english_plural import plural_forms
 from .normalize import has_cjk, normalize_text
-from .term_matching import AtomicFact, GlossarySense, KnowledgeDomainData, strip_corner_brackets
+from .term_matching import GlossarySense, strip_corner_brackets
 
 KB_SCHEMA_VERSION = "1"
 KB_BUILDER_VERSION = "6"
@@ -983,6 +983,61 @@ class KnowledgeBaseReader:
                 "玩家常用词" if alias.startswith("community_") else "", eid, tier,
                 uppercase=english and len(short) <= 2 and short.isascii() and short.isupper(),
             )
+        if self._has_atomic_tables:
+            # Sink clean official bilingual titles/NPCs (favor_address) and term:*-verified
+            # combat_mechanic pairs into the normal lexicon without injecting <context_notes>.
+            term_zh_to_en: dict[str, list[str]] = {}
+            term_en_to_zh: dict[str, list[tuple[str, str]]] = {}
+            for kind, zh, en in entities.values():
+                if kind == "term":
+                    szh, sen = strip_corner_brackets(zh), strip_corner_brackets(en)
+                    if szh and sen:
+                        if sen not in term_zh_to_en.setdefault(szh, []):
+                            term_zh_to_en[szh].append(sen)
+                        for form in (sen, *plural_forms(sen)):
+                            b = term_en_to_zh.setdefault(form.casefold(), [])
+                            if (szh, sen) not in b:
+                                b.append((szh, sen))
+            for cat, ftext, szh, sen in self._conn.execute(
+                "SELECT category, fact_text, subject_zh, subject_en FROM kb_atomic_facts "
+                "WHERE category IN ('favor_address', 'combat_mechanic')"
+            ):
+                if cat == "favor_address":
+                    if szh and sen:
+                        eid = f"fact_npc:{szh}:{sen}"
+                        yield False, GlossarySense(szh, sen, "mentioned_npc", "角色/说话人", eid, "official_derived")
+                        yield True, GlossarySense(sen, szh, "mentioned_npc", "角色/说话人", eid, "official_derived")
+                    tzh = ten = ""
+                    if m := re.search(r"称.+?为「([^」]+)」\(([^()]+)\)", ftext):
+                        tzh, ten = m.group(1).strip(), m.group(2).strip()
+                        if szh and sen and szh not in tzh:
+                            tzh, ten = f"{szh}{tzh}", f"{ten} {sen}"
+                    elif (m := re.search(r"职称:([^():]+)\(([^()]+)\)", ftext)) and szh and sen:
+                        tzh, ten = f"{szh}{m.group(1).strip()}", f"{m.group(2).strip()} {sen}"
+                    if tzh and ten:
+                        eid = f"fact_title:{tzh}:{ten}"
+                        yield False, GlossarySense(tzh, ten, "character_title", "角色/说话人", eid, "official_derived")
+                        yield True, GlossarySense(ten, tzh, "character_title", "角色/说话人", eid, "official_derived")
+                elif "战斗机制：" in ftext:
+                    for part in ftext.partition("战斗机制：")[2].split(" / "):
+                        if not (m := re.fullmatch(r"(.+?)\(([^()]+)\)", part.strip())):
+                            continue
+                        pzh, pen = m.group(1).strip(), m.group(2).strip()
+                        zh_t, en_o = term_zh_to_en.get(pzh, ()), term_en_to_zh.get(pen.casefold(), ())
+                        zh_bad = bool(zh_t) and pen.casefold() not in {f.casefold() for t in zh_t for f in (t, *plural_forms(t))}
+                        en_bad = bool(en_o) and pzh not in {z for z, _ in en_o}
+                        pairs: list[tuple[str, str]] = []
+                        if not zh_bad and not en_bad:
+                            pairs.append((pzh, pen))
+                        else:
+                            if zh_bad and len(zh_t) == 1:
+                                pairs.append((pzh, zh_t[0]))
+                            if zh_bad and en_bad and len(en_o) == 1 and en_o[0] not in pairs:
+                                pairs.append(en_o[0])
+                        for cz, ce in pairs:
+                            eid = f"fact_mech:{cz}:{ce}"
+                            yield False, GlossarySense(cz, ce, "core_term", entity_id=eid, trust_tier="official_derived")
+                            yield True, GlossarySense(ce, cz, "core_term", entity_id=eid, trust_tier="official_derived")
         if not self._has_structured_tables:
             return
         for zh, en in self._conn.execute("SELECT surface_zh, en_norm FROM kb_senses WHERE key_family='Camera'"):
@@ -992,84 +1047,6 @@ class KnowledgeBaseReader:
             yield False, GlossarySense(zh, en, "official_phrase", entity_id=eid, trust_tier="official_derived")
             if en and en[0].isupper():
                 yield True, GlossarySense(en, zh, "official_phrase", entity_id=eid, trust_tier="official_derived")
-
-    def translation_domain_data(self) -> KnowledgeDomainData:
-        """Load read-only resonator pronouns and term-verified atomic facts."""
-        pronouns = tuple(
-            (str(rzh), str(ren), str(pron))
-            for rzh, ren, pron in (
-                self._conn.execute(
-                    "SELECT DISTINCT name_zh, name_en, pronoun "
-                    "FROM kb_dossiers WHERE entity_type = 'resonator' AND pronoun != ''"
-                )
-                if self._has_structured_tables
-                else ()
-            )
-            if rzh and ren and pron
-        )
-        facts: list[AtomicFact] = []
-        if self._has_atomic_tables:
-            term_zh_to_en: dict[str, list[str]] = {}
-            term_en_to_zh: dict[str, list[tuple[str, str]]] = {}
-            for raw_zh, raw_en in self._conn.execute(
-                "SELECT zh, en FROM kb_entities WHERE entity_type = 'term'"
-            ):
-                szh, sen = strip_corner_brackets(str(raw_zh)), strip_corner_brackets(str(raw_en))
-                if not (szh and sen):
-                    continue
-                if sen not in term_zh_to_en.setdefault(szh, []):
-                    term_zh_to_en[szh].append(sen)
-                for form in (sen, *plural_forms(sen)):
-                    bucket = term_en_to_zh.setdefault(form.casefold(), [])
-                    if (szh, sen) not in bucket:
-                        bucket.append((szh, sen))
-
-            for cat, ftext, anchors_j, kw_j, prio, szh, sen in self._conn.execute(
-                "SELECT category, fact_text, anchor_keys, context_keywords, priority, subject_zh, subject_en "
-                "FROM kb_atomic_facts ORDER BY priority DESC"
-            ):
-                anchors = tuple(
-                    (str(p[0]), str(p[1]))
-                    for p in (json.loads(anchors_j) if anchors_j else ())
-                    if isinstance(p, (list, tuple)) and len(p) == 2
-                )
-                keywords = tuple(str(k) for k in (json.loads(kw_j) if kw_j else ()))
-                cat_s, fact_text = str(cat), str(ftext)
-                if cat_s == "combat_mechanic" and "战斗机制：" in fact_text:
-                    prefix, _, rest = fact_text.partition("战斗机制：")
-                    repaired: list[tuple[str, str]] = []
-                    changed = False
-                    for part in rest.split(" / "):
-                        match = re.fullmatch(r"(.+?)\(([^()]+)\)", part.strip())
-                        if not match:
-                            continue
-                        pzh, pen = match.group(1).strip(), match.group(2).strip()
-                        pen_cf = pen.casefold()
-                        zh_targets = term_zh_to_en.get(pzh, ())
-                        en_owners = term_en_to_zh.get(pen_cf, ())
-                        zh_bad = bool(zh_targets) and pen_cf not in {
-                            f.casefold() for t in zh_targets for f in (t, *plural_forms(t))
-                        }
-                        en_bad = bool(en_owners) and pzh not in {z for z, _ in en_owners}
-                        if not zh_bad and not en_bad:
-                            if (pzh, pen) not in repaired:
-                                repaired.append((pzh, pen))
-                            continue
-                        changed = True
-                        if zh_bad and len(zh_targets) == 1 and (pzh, zh_targets[0]) not in repaired:
-                            repaired.append((pzh, zh_targets[0]))
-                        if zh_bad and en_bad and len(en_owners) == 1 and en_owners[0] not in repaired:
-                            repaired.append(en_owners[0])
-                    if changed:
-                        if not repaired:
-                            continue
-                        fact_text = f"{prefix}战斗机制：" + " / ".join(f"{z}({e})" for z, e in repaired)
-                        keywords = tuple(dict.fromkeys(
-                            [*(e.casefold() for _, e in repaired), *(z for z, _ in repaired)]
-                        ))
-                facts.append(AtomicFact(cat_s, fact_text, anchors, keywords, int(prio), str(szh or ""), str(sen or "")))
-
-        return KnowledgeDomainData(resonator_pronouns=pronouns, atomic_facts=tuple(facts))
 
     def _get_sonata_piece_map(self) -> dict[str, int]:
         if self._sonata_piece_by_entity is None:

@@ -471,7 +471,6 @@ class KnowledgeRuntime:
             cached = self._lexicons.get(reader is not None)
             if cached and cached[0] is snapshot and cached[1] is reader:
                 return cached[2]
-            domain_fn = getattr(reader, "translation_domain_data", None)
             scanner = UnifiedLexiconScanner(
                 snapshot.entries,
                 snapshot.zh_hant_surfaces,
@@ -479,7 +478,6 @@ class KnowledgeRuntime:
                 reader.translation_lexicon() if reader else (),
                 lowercase_pairs=lowercase_english_pairs(snapshot.metadata),
                 name_boundary=snapshot.name_boundary,
-                domain_data=domain_fn() if callable(domain_fn) else None,
             )
             self._lexicons[reader is not None] = snapshot, reader, scanner
             return scanner

@@ -48,33 +48,39 @@ exposed further data and caching defects:
    official terms without a hard truncation cap, using data-driven filtering
    rather than hand-maintained stopword lists: skip `*_ctx` noise aliases
    (keeping `derived_sonata_short`, non-`_ctx` curated aliases, and
-   `community_expression` entities from `knowledge.db`), filter conflicting
-   `speaker` / `mentioned_npc` variants against canonical non-speaker maps
-   (preserving standalone `Montelli -> 莫塔里`), apply `NameBoundary` and
-   ASCII word-boundary checks, exclude ordinary-word/lowercase collisions
-   (while preserving official core terms such as `Echo` and `Shield`), and
-   gate single-character CJK names via `classify_single_character_mention`.
-   See [reference selection](../translation-reference-admission.md).
+   `community_expression` entities from `knowledge.db`), sink clean bilingual
+   titles/NPCs from `favor_address` and `term:*`-verified `combat_mechanic`
+   pairs directly into `translation_lexicon()`, filter conflicting `speaker`
+   variants against canonical non-speaker maps (preserving standalone
+   `Montelli -> 莫塔里` and `Tuner` dual senses), enforce Latin/ASCII word
+   boundaries (`_is_latin_word_char`), `NameBoundary`, and
+   `classify_single_character_mention`, and suppress all-lowercase non-resonator
+   English collisions while preserving capitalized official core terms (`Echo`,
+   `Shield`). See [reference selection](../translation-reference-admission.md).
 2. Keep the directional system prompts purely static (~265 tokens each,
    aligned to 128-token provider cache blocks) with zero hardcoded game patch
-   rules. Place dynamic `<reference>` (`<context_notes>`, `<wuwa_glossary>`,
-   and on-demand 1-line `Forte` disambiguation) first in the user message,
-   followed by `<user_glossary>`, `<document_context>`, `<memory_references>`,
-   `<previous_context_readonly>`, conditional `<tag_rules>` (so batch-local
-   inline tags never mutate the system message across batches), and
-   delimiter-escaped `<source>`.
-3. Emit compact domain context cards (`Pronouns` and `term:*`-validated
-   `kb_atomic_facts`) strictly for resonators matched by the boundary-checked
-   lexicon scanner when a Wuthering Waves anchor is present.
+   rules. Place dynamic `<reference>` (`<wuwa_glossary>`) first in the user
+   message, followed by `<user_glossary>`, `<document_context>`,
+   `<memory_references>`, `<previous_context_readonly>`, conditional
+   `<tag_rules>` (so batch-local inline tags never mutate the system message
+   across batches), and `<source>`. Reversibly protect reserved prompt envelope
+   tags inside `<source>` using `ProtectedText` placeholders and restore them
+   on output.
+3. Do not inject runtime `<context_notes>` cards (pronouns or paragraph-level
+   `kb_atomic_facts`) or hardcoded `Forte` disambiguation rules; Exp 4 causal
+   ablation showed those runtime cards caused anti-intervention regressions
+   (character-name collapse and real-world trap pollution), whereas sinking
+   the missing official titles and mechanics into the normal bilingual lexicon
+   achieves exact-hit coverage with zero unmentioned-entity injection.
 4. Split long documents (>5,000 chars) into balanced medium-window streaming
    batches (`WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000`). For plain documents with
    `document_memory=True` in the 5,001–50,000 scalar range, scan the full
    document once to derive one pinned document-level `<reference>` prefix,
    project per-unit `prompt-references-v1` receipts from that single scan's
-   matched spans, and include the pinned prefix digest (and KB revision) in
-   both `plain` and `batch` `TranslationCache` keys and single-flight locks.
-   Provider prefix cache reuse on Batch 2+ is best-effort and applies only
-   within that pinned-prefix boundary.
+   matched spans, and include the pinned prefix plus per-unit projection
+   digest (and KB revision) in both `plain` and `batch` `TranslationCache`
+   keys and single-flight locks. Provider prefix cache reuse on Batch 2+ is
+   best-effort and applies only within that pinned-prefix boundary.
 5. Retire superseded paths in the same change: hardcoded prompt patch rules,
    `SPEAKER_PREFIX_RE` line rewriting, online empty `LockedSentence`
    wrapping/scanning, unused `without_cut_names` / `select_spans_batch` /
@@ -92,26 +98,32 @@ The initial blinded comparison used 46 texts on each model (`6fb6455e` → E1-pr
 | Flash | 70 → 55 | 56 → 37 | 23 → 21 | 24 → 31 | −24.8% |
 | Astra | 20 → 14 | 16 → 11 | 6 → 4 | 33 → 38 | −33.3% |
 
-### 2027-01-02 (Track 1 Exp 1–3 prototype evaluation, 78 independent bilingual texts)
+### 2027-01-02 (Track 1 Exp 1–4 causal ablation, dual-family blind review)
 
-The offline Track 1 prototype (`A1+` vs `HEAD`) was evaluated across 78
-independent unfamiliar bilingual texts (Exp 3 head-to-head on 30 texts across
-chat, mid-length, and long documents):
+- **Exp 1–3 prototype evaluation (78 independent bilingual texts; Exp 3 head-to-head on 30 texts)**:
+  prototype required edits −48.4% vs `HEAD` (20W/7T/3L), official 4.0 term
+  fidelity 99.55%, player chat official-name errors 0/12, median TTFT −59.5%.
+- **Exp 4 six-arm single-variable causal ablation (dual-family blind review by
+  Astra high + Neon high, N=144, Cohen's κ = 0.828, total required edits
+  r = 0.904, official names r = 0.975)**:
+  - Adding `<context_notes>` cards + 1-line `Forte` rule (`B3_PlusCards`)
+    triggered three anti-intervention regressions: character-name collapse on
+    `露希尔`, real-world concert trap misapplications, and pulling `Forte`
+    wrongly to `技能` (non-name errors on traps jumped 3→7 / 2→6 across both
+    judges).
+  - Retaining only data-driven boundary/lexicon cleanup (`B2_BoundaryComm`)
+    plus 5,000-char balanced medium-window batching (`B4_MidBatch5k`) produced
+    zero anti-intervention (`Neon` 9W/15T/0L, `Astra` 10W/13T/1L), TTFT
+    −54.5%, and 43.35% Batch 2+ provider prefix cache hit rate.
 
-- Prototype required edits: **−48.4%** vs `HEAD` (20 wins / 7 ties / 3 losses)
-- Prototype objective official 4.0 term fidelity: **99.55%**
-- Prototype player chat official-name errors: **0 / 12**
-- Prototype median TTFT: **−59.5%** (1387.2 ms → 561.5 ms)
-- Prototype long-document Batch 2+ prefix cache hit rate: **49.11%** on
-  multi-batch medium-window runs (`HEAD` used 11,000-char single batches for
-  those samples and did not emit Batch 2+ calls).
-
-Production Core implementation replaces the prototype's hand-written stopword
-and slang lists with data-driven `terms.db`/`knowledge.db` filtering, unifies
-single-scan span projection for per-unit receipts, and keys `TranslationCache`
-by the pinned prefix digest; production verification is carried by unit/CI
-tests and zero-call 4.0 dual-DB regression checks rather than re-claiming the
-prototype's live-model scores as direct post-refactor measurements.
+Production Core implements the Exp 4 winning design: data-driven lexicon
+filtering with `favor_address` titles/NPCs and `term:*`-verified
+`combat_mechanic` terms sunk directly into `translation_lexicon()`, zero
+`<context_notes>` / `Forte` runtime injection, single-scan span projection for
+per-unit receipts, reversible `ProtectedText` delimiter protection, and
+projection-scoped pinned-prefix keys in `TranslationCache`. Production
+verification is carried by unit/CI tests and zero-call 4.0 dual-DB regression
+checks.
 
 ## Consequences and migration
 

@@ -201,6 +201,7 @@ from .sentence import (
     await_shielded,
     llm_configured as _llm_configured,
     log_llm_failure,
+    pinned_cache_digest,
     resolve_provider_profile_from_env,
     run_offloaded as _offloaded,
     safe_llm_failure_diagnostic,
@@ -946,10 +947,16 @@ def document_events(
                             "translation_unavailable", detail="not_configured"
                         ),
                     ))
+                unit_span = (call.unit.segment.core_start, call.unit.segment.core_end)
                 pinned_analysis, pinned_rev, pinned_digest = (
                     await resolve_pinned_prefix(runtime, call.context)
                     if stage.outcome is None and configured
                     else (None, None, None)
+                )
+                scoped_digest = (
+                    pinned_cache_digest(pinned_digest, (pinned_analysis.references_in_range(*unit_span),))
+                    if pinned_analysis is not None and pinned_digest is not None
+                    else None
                 )
                 outcome = stage.outcome or await _translate_prepared(
                     runtime.translator, job, stage.prepared, request.to_chinese, request.retrieval_mode,
@@ -958,8 +965,7 @@ def document_events(
                     offload=offload, allow_dictionary_fallback=request.fallback_to_dictionary,
                     on_draft=call.on_draft, retranslation=request.retranslation,
                     pinned_analysis=pinned_analysis, pinned_revision=pinned_rev,
-                    pinned_prefix_digest=pinned_digest,
-                    unit_span=(call.unit.segment.core_start, call.unit.segment.core_end),
+                    pinned_prefix_digest=scoped_digest, unit_span=unit_span,
                 )
                 references = project_prompt_references(collector.snapshot()) if collector else None
                 # A document can have structure elsewhere but none inside this unit.
@@ -1107,8 +1113,17 @@ def document_events(
                 if not _is_llm_configured(_effective_llm_config(runtime.translator, runtime.llm_config)):
                     return BatchEnd(0, "fallback_single")
                 scope = KnowledgeReadScope()
+                group_spans = tuple((u.segment.core_start, u.segment.core_end) for u in call.units)
                 pinned_analysis, pinned_rev, pinned_digest = await resolve_pinned_prefix(
                     runtime, call.context
+                )
+                scoped_digest = (
+                    pinned_cache_digest(
+                        pinned_digest,
+                        tuple(pinned_analysis.references_in_range(s, e) for s, e in group_spans),
+                    )
+                    if pinned_analysis is not None and pinned_digest is not None
+                    else None
                 )
                 async with _lookup_translation_cache(
                     runtime.cache, runtime.translator, offload=offload, enabled=True,
@@ -1116,7 +1131,7 @@ def document_events(
                     retrieval_mode=request.retrieval_mode, source_text=call.source_text,
                     visible_segments=call.cores, group_memory_references=group_mems,
                     group_evidence=request.include_prompt_references, context=call.context,
-                    retranslation=request.retranslation, pinned_prefix_digest=pinned_digest,
+                    retranslation=request.retranslation, pinned_prefix_digest=scoped_digest,
                     llm_config=runtime.llm_config, knowledge_scope=scope,
                 ) as (key, _, cached):
                     try:
@@ -1148,7 +1163,7 @@ def document_events(
                                 llm_config=runtime.llm_config, cancel_event=prepare_cancelled,
                                 execution_budget=call.budget, group_memory_references=group_mems,
                                 pinned_analysis=pinned_analysis, pinned_revision=pinned_rev,
-                                group_spans=tuple((u.segment.core_start, u.segment.core_end) for u in call.units),
+                                group_spans=group_spans,
                             )
                             return await stream(runtime, prepared, key, scope)
                     except LLMTranslationError as exc:

@@ -698,27 +698,8 @@ class GlossaryReference:
 
 
 @dataclass(frozen=True, slots=True)
-class AtomicFact:
-    category: str
-    fact_text: str
-    anchors: tuple[tuple[str, str], ...]
-    keywords: tuple[str, ...]
-    priority: int
-    subject_zh: str
-    subject_en: str
-
-
-@dataclass(frozen=True, slots=True)
-class KnowledgeDomainData:
-    resonator_pronouns: tuple[tuple[str, str, str], ...] = ()
-    atomic_facts: tuple[AtomicFact, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
 class ScanAnalysis:
     references: tuple[GlossaryReference, ...]
-    domain_cards: tuple[str, ...] = ()
-    forte_note: bool = False
     span_refs: tuple[tuple[int, int, GlossaryReference], ...] = ()
 
     def references_in_range(self, start: int, end: int) -> tuple[GlossaryReference, ...]:
@@ -727,8 +708,6 @@ class ScanAnalysis:
 
 
 _SPEAKER_RIGHT_PARTICLES = frozenset("的了和与在是要有会也都不就说看给让把被向对从")
-_NON_ANCHOR_CATEGORIES = frozenset({"speaker", "mentioned_npc", "official_phrase", "lore_doc", "lore_story", "lore_tip"})
-_FORTE_WORD_RE = re.compile(r"\bforte\b", re.IGNORECASE)
 _PROPER_TOKEN_RE = re.compile(r"[A-Z][a-zA-Z]{4,}")
 
 
@@ -826,20 +805,11 @@ class UnifiedLexiconScanner:
         *,
         lowercase_pairs: frozenset[tuple[str, str]] = frozenset(),
         name_boundary: NameBoundary | None = None,
-        domain_data: KnowledgeDomainData | None = None,
     ) -> None:
         excluded_en = {s.casefold() for s in exclusions}
         tables: tuple[dict[str, dict[str, GlossarySense]], ...] = ({}, {})
         knowledge_items = tuple(knowledge)
-        domain = domain_data or KnowledgeDomainData()
-
         self._name_boundary = name_boundary
-        self._atomic_facts = domain.atomic_facts
-        self._resonator_pronouns: dict[str, tuple[str, str, str]] = {
-            fold_hant(rzh): (rzh, ren, pron)
-            for rzh, ren, pron in domain.resonator_pronouns
-            if rzh and ren and pron
-        }
 
         # Canonical non-speaker maps filter conflicting speaker variants data-driven.
         canon_en_to_zh: dict[str, set[str]] = defaultdict(set)
@@ -865,14 +835,13 @@ class UnifiedLexiconScanner:
                     proper_cat=row.category in ("resonator", "location", "core_term"),
                 )
         for english, sense in knowledge_items:
-            if sense.category not in ("speaker", "mentioned_npc", "item"):
+            if sense.category not in ("speaker", "item") and (
+                sense.category != "mentioned_npc"
+                or (sense.entity_id or "").startswith(("mentioned_npc:", "fact_npc:"))
+            ):
                 src = strip_corner_brackets(sense.canonical or sense.source)
                 tgt = strip_corner_brackets(sense.target)
                 _record_canon(tgt if english else src, src if english else tgt)
-        for fact in domain.atomic_facts:
-            _record_canon(fact.subject_zh, fact.subject_en)
-            for azh, aen in fact.anchors:
-                _record_canon(azh, aen)
         unique_proper = {en: next(iter(zhs)) for en, zhs in proper_en_to_zh.items() if len(zhs) == 1}
 
         def _is_speaker_conflict(zh_val: str, en_val: str) -> bool:
@@ -901,7 +870,7 @@ class UnifiedLexiconScanner:
                 return
             zh_val = target if english else (canonical or surface)
             en_val = (canonical or surface) if english else target
-            if sense.category in ("speaker", "mentioned_npc") and _is_speaker_conflict(zh_val, en_val):
+            if sense.category == "speaker" and _is_speaker_conflict(zh_val, en_val):
                 return
             if (zh_val, en_val) in lowercase_pairs and (
                 len(en_val.split()) == 1 or sense.category in ("speaker", "mentioned_npc")
@@ -953,11 +922,11 @@ class UnifiedLexiconScanner:
         for english, sense in knowledge_items:
             add(english, sense, single=not english and sense.category == "resonator")
 
-        # When a surface carries any canonical non-speaker, non-item sense, drop speaker/NPC senses.
+        # When a surface carries any canonical non-speaker, non-item sense, drop raw speaker senses.
         for table in tables:
             for key, bucket in list(table.items()):
-                if any(s.category not in ("speaker", "mentioned_npc", "item") for s in bucket.values()):
-                    for tkey in [k for k, v in bucket.items() if v.category in ("speaker", "mentioned_npc")]:
+                if any(s.category not in ("speaker", "item") for s in bucket.values()):
+                    for tkey in [k for k, v in bucket.items() if v.category == "speaker"]:
                         del bucket[tkey]
                 if not bucket:
                     del table[key]
@@ -974,85 +943,23 @@ class UnifiedLexiconScanner:
                 for key in keys
             ])
 
-    @staticmethod
-    def _keyword_in_text(keyword: str, text: str, folded_src: str) -> bool:
-        if not keyword:
-            return False
-        if keyword.isascii():
-            return bool(re.search(rf"\b{re.escape(keyword)}\b", text, re.IGNORECASE))
-        return fold_hant(keyword) in folded_src
-
-    def _build_domain_cards(
-        self, text: str, refs: Sequence[GlossaryReference], *, has_wuwa_anchor: bool,
-    ) -> tuple[str, ...]:
-        """Build compact pronouns and atomic-fact cards strictly from matched resonators."""
-        present_zh = {fold_hant(r.zh) for r in refs if r.category == "resonator"}
-        present_en = {r.en.casefold() for r in refs if r.category == "resonator"}
-        if not has_wuwa_anchor or (not present_zh and not present_en):
-            return ()
-        folded = fold_hant(text)
-        cards: list[str] = []
-        pron_items = [
-            f"{en}/{zh}({'she' if 'she' in p else ('he' if 'he' in p else p)})"
-            for rzh in sorted(present_zh)
-            if (info := self._resonator_pronouns.get(rzh)) is not None
-            for zh, en, p in (info,)
-        ]
-        if pron_items:
-            cards.append("Pronouns: " + ", ".join(pron_items))
-
-        matched: list[AtomicFact] = []
-        for fact in self._atomic_facts:
-            szh_f, sen_c = fold_hant(fact.subject_zh), fact.subject_en.casefold()
-            if fact.category in ("combat_branch", "combat_mechanic") or (
-                fact.category == "favor_address" and "职称" in fact.fact_text
-            ):
-                if (szh_f not in present_zh and sen_c not in present_en) or (
-                    fact.keywords and not any(self._keyword_in_text(k, text, folded) for k in fact.keywords)
-                ):
-                    continue
-            elif fact.category == "favor_address":
-                if not all(
-                    (fold_hant(az) in present_zh or ae.casefold() in present_en)
-                    if fold_hant(az) in self._resonator_pronouns
-                    else ((az and fold_hant(az) in folded) or (ae and self._keyword_in_text(ae, text, folded)))
-                    for az, ae in fact.anchors
-                ):
-                    continue
-            matched.append(fact)
-
-        mechs: dict[str, list[str]] = defaultdict(list)
-        for fact in matched:
-            if fact.category == "combat_mechanic":
-                mechs[fact.subject_zh].append(fact.fact_text)
-        seen: set[str] = set()
-        for fact in matched:
-            ft = fact.fact_text
-            if fact.category == "combat_mechanic" and any(o != ft and o.startswith(ft + " / ") for o in mechs[fact.subject_zh]):
-                continue
-            if ft not in seen:
-                seen.add(ft)
-                cards.append(ft)
-        return tuple(cards)
-
     def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
         return self.scan_groups((text,), to_chinese=to_chinese)[0]
 
     def analyze(self, text: str, *, to_chinese: bool) -> ScanAnalysis:
-        grouped, analysis = self.analyze_groups((text,), to_chinese=to_chinese, document_text=text)
+        grouped, analysis = self.analyze_groups((text,), to_chinese=to_chinese)
         return replace(analysis, references=grouped[0])
 
     def scan_groups(self, groups: Sequence[str], *, to_chinese: bool) -> tuple[tuple[GlossaryReference, ...], ...]:
         return self.analyze_groups(groups, to_chinese=to_chinese)[0]
 
     def analyze_groups(
-        self, groups: Sequence[str], *, to_chinese: bool, document_text: str | None = None,
+        self, groups: Sequence[str], *, to_chinese: bool,
     ) -> tuple[tuple[tuple[GlossaryReference, ...], ...], ScanAnalysis]:
         """Scan once per group with data-driven denoising, zero truncation, and span projection."""
         if not groups:
             return (), ScanAnalysis(())
         raw = _apostrophes("\n".join(groups))
-        doc_scope = raw if document_text is None else _apostrophes(document_text)
         starts = [0]
         for group in groups[:-1]:
             starts.append(starts[-1] + len(group) + 1)
@@ -1075,9 +982,9 @@ class UnifiedLexiconScanner:
             offset, stop = (start, end) if projection is None else next(projection)
             group_index = bisect_right(starts, offset) - 1
             source = raw[offset:stop]
-            if source and (
-                (_is_ascii_word_char(source[0]) and start > 0 and _is_ascii_word_char(normalized[start - 1]))
-                or (_is_ascii_word_char(source[-1]) and end < len(normalized) and _is_ascii_word_char(normalized[end]))
+            if (
+                (_is_latin_word_char(normalized[start]) and start > 0 and _is_latin_word_char(normalized[start - 1]))
+                or (_is_latin_word_char(normalized[end - 1]) and end < len(normalized) and _is_latin_word_char(normalized[end]))
             ):
                 continue
             group_text = groups[group_index]
@@ -1101,7 +1008,7 @@ class UnifiedLexiconScanner:
                 and not (to_chinese and s.category == "official_phrase" and not source[0].isupper())
                 and not (lower_en and (s.category not in CASE_VARIANT_CATEGORIES or src_cf == "encore" or src_cf in HOMOGRAPH_ENGLISH_WORDS))
                 and not (
-                    not to_chinese and s.category in ("speaker", "mentioned_npc")
+                    not to_chinese and s.category == "speaker"
                     and local_end < len(group_text) and is_cjk_character(group_text[local_end])
                     and group_text[local_end] not in _SPEAKER_RIGHT_PARTICLES
                 )
@@ -1126,10 +1033,7 @@ class UnifiedLexiconScanner:
                         seen_combined.add(pair_key)
                         combined.append(ref)
 
-        has_wuwa_anchor = any(ref.category not in _NON_ANCHOR_CATEGORIES for ref in combined)
         return tuple(tuple(g) for g in kept_groups), ScanAnalysis(
             references=tuple(combined),
-            domain_cards=self._build_domain_cards(doc_scope, combined, has_wuwa_anchor=has_wuwa_anchor),
-            forte_note=bool(to_chinese and has_wuwa_anchor and _FORTE_WORD_RE.search(doc_scope)),
             span_refs=tuple(span_refs),
         )
