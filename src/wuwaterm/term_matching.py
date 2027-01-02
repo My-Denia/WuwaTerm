@@ -699,6 +699,7 @@ _LABELS = (
     "游戏文献/设定", "探索工具", "外观", "称号", "属性词条", "角色标签", "势力",
     "生物", "界面/活动短语", "玩家常用词",
 )
+_LABEL_RANK = {label: rank for rank, label in enumerate(_LABELS)}
 _CATEGORY_LABELS = {
     "resonator": "共鸣者", "weapon": "武器", "sonata_effect": "合鸣效果",
     "sonata_fetter": "合鸣效果", "element": "属性", "echo": "声骸", "monster": "声骸",
@@ -771,6 +772,30 @@ def _source_spans(raw: str, nfkc: str, *, casefold: bool) -> list[tuple[int, int
     return spans
 
 
+_NFKC_1TO1_CHARS: set[str] = {chr(cp) for cp in range(128)}
+_NFKC_NON_1TO1_CHARS: set[str] = set()
+_NFKC_CHAR_CACHE_MAX = 16384
+
+
+def _is_nfkc_1to1_line(line: str) -> bool:
+    """Whether every char in ``line`` has a 1-scalar starter NFKD (strict 1:1 when lengths match)."""
+    chars = set(line)
+    if chars <= _NFKC_1TO1_CHARS:
+        return True
+    if not chars.isdisjoint(_NFKC_NON_1TO1_CHARS):
+        return False
+    for ch in chars - _NFKC_1TO1_CHARS:
+        kd = unicodedata.normalize("NFKD", ch)
+        if len(kd) == 1 and unicodedata.combining(kd) == 0:
+            if len(_NFKC_1TO1_CHARS) < _NFKC_CHAR_CACHE_MAX:
+                _NFKC_1TO1_CHARS.add(ch)
+        else:
+            if len(_NFKC_NON_1TO1_CHARS) < _NFKC_CHAR_CACHE_MAX:
+                _NFKC_NON_1TO1_CHARS.add(ch)
+            return False
+    return True
+
+
 def _project_hits(
     raw: str, nfkc: str, hits: Sequence[tuple[int, int, int]], *, casefold: bool,
 ) -> Iterator[tuple[int, int]]:
@@ -782,9 +807,12 @@ def _project_hits(
         limit = folded + width
         if hits[index][0] < limit:
             # Equal lengths alone can hide simultaneous composition and expansion.
+            # When every char has a 1-scalar starter NFKD and lengths match,
+            # no composition, reordering, or expansion occurred -> strict 1:1.
             spans = None
             if line != composed or width != len(line):
-                spans = _source_spans(line, composed, casefold=casefold)
+                if not (len(line) == len(composed) == width and _is_nfkc_1to1_line(line)):
+                    spans = _source_spans(line, composed, casefold=casefold)
             while hits[index][0] < limit:
                 start, end, _ = hits[index]
                 if spans is None:
@@ -839,7 +867,7 @@ class UnifiedLexiconScanner:
             label = sense.label or _CATEGORY_LABELS.get(sense.category, "游戏专词")
             target_key = target.casefold() if target.isascii() else fold_hant(target)
             old = bucket.get(target_key)
-            if old is None or _LABELS.index(label) < _LABELS.index(old.label):
+            if old is None or _LABEL_RANK[label] < _LABEL_RANK[old.label]:
                 bucket[target_key] = replace(
                     sense, source=surface, target=target, label=label,
                     uppercase=sense.uppercase and (old is None or old.uppercase),
@@ -880,7 +908,7 @@ class UnifiedLexiconScanner:
             keys = sorted(table)
             self._scanners.append(TermScanner(keys))
             self._senses.append([
-                tuple(sorted(table[key].values(), key=lambda s: (_LABELS.index(s.label), s.target)))
+                tuple(sorted(table[key].values(), key=lambda s: (_LABEL_RANK[s.label], s.target)))
                 for key in keys
             ])
 
@@ -902,7 +930,8 @@ class UnifiedLexiconScanner:
         hits = self._scanners[to_chinese].scan_and_select(normalized)
         projection = None
         if hits and (nfkc != raw or len(normalized) != len(nfkc)):
-            projection = _project_hits(raw, nfkc, hits, casefold=to_chinese)
+            if not (len(raw) == len(nfkc) == len(normalized) and _is_nfkc_1to1_line(raw)):
+                projection = _project_hits(raw, nfkc, hits, casefold=to_chinese)
         seen: set[tuple[int, int]] = set()
         result: list[list[GlossaryReference]] = [[] for _ in groups]
         for start, end, idx in hits:

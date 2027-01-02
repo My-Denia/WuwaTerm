@@ -266,3 +266,53 @@ def test_pinyin_consonant_abbreviations_resolve_without_english_hijacks(tmp_path
         assert (known_collision.entry.zh, known_collision.reason) == ("常世身", "pinyin-abbrev")
     finally:
         service.close()
+
+
+def test_fuzzy_length_slice_and_dynamic_cutoff_tie_break():
+    from wuwaterm.fuzzy_index import EN_WEIGHT, FUZZY_FLOOR, _length_bounds
+
+    # At EN_WEIGHT=70 and floor=45, query len 9 allows lengths [5, 19] inclusive.
+    lo, hi = _length_bounds(9, FUZZY_FLOOR / EN_WEIGHT)
+    assert lo <= 5 and hi >= 19
+
+    # Dynamic cutoff must keep tied kth_score entries with better static rank,
+    # including across channels (ZH fuzzy vs EN fuzzy) and wing lengths.
+    low_rank = TermEntry(1, "speaker", "Talk.json", "9", "K9", "abcdefgx", "zzzzzzzz", "", "")
+    mid_rank = TermEntry(2, "item", "Item.json", "2", "K2", "11111111", "abcdefgh", "", "")
+    high_rank = TermEntry(3, "resonator", "RoleInfo.json", "1", "K1", "22222222", "abcdefgh", "", "")
+    # low_rank scores 7/8 * 80 = 70.0 via ZH; mid_rank & high_rank score 70.0 via EN.
+    index = FuzzyIndex.build([low_rank, mid_rank, high_rank])
+    hits = index.search("abcdefgh", limit=2)
+    assert [(h.entry.id, h.score, h.reason) for h in hits] == [
+        (3, 70.0, "fuzzy"),
+        (2, 70.0, "fuzzy"),
+    ]
+
+
+def test_lookup_trusted_pinyin_matches_search_best_and_handles_competitors():
+    exact_row = TermEntry(1, "core_term", "Core.json", "1", "K1", "声骸", "Echo", "shenghai", "sh")
+    short_prefix = TermEntry(2, "item", "Item.json", "2", "K2", "守岸人", "Shorekeeper", "shouanren", "sar")
+    # Prefix score for "shouan" (len 6) vs len 20 = 96 - 14*0.5 = 89.0 < abbrev 92.0.
+    long_prefix = TermEntry(3, "item", "Item.json", "3", "K3", "守岸测试超长名", "LongPrefix", "shouan" + "ba" * 7, "sacs")
+    abbrev_win = TermEntry(4, "resonator", "RoleInfo.json", "4", "K4", "手安", "AbbrevWin", "shouxian", "shouan")
+    # Very long prefix (score 80.0) beaten by substring (86.0).
+    very_long_prefix = TermEntry(5, "item", "Item.json", "5", "K5", "长离超长", "VeryLong", "changli" + "ma" * 20, "clcc")
+    substring_win = TermEntry(6, "item", "Item.json", "6", "K6", "异相长离", "SubWin", "yixiangchangli", "yxcl")
+
+    index = FuzzyIndex.build([exact_row, short_prefix, long_prefix, abbrev_win, very_long_prefix, substring_win])
+
+    assert index.lookup_trusted_pinyin("shenghai") == LookupCandidate(exact_row, 100.0, "pinyin")
+    # short_prefix scores 94.5 (> 92.0 abbrev) -> trusted prefix wins.
+    assert index.lookup_trusted_pinyin("shouan") == LookupCandidate(short_prefix, 94.5, "pinyin-prefix")
+    # Plain unmatched English word returns None immediately.
+    assert index.lookup_trusted_pinyin("computer") is None
+
+    # When abbrev (92.0) beats the best prefix (89.0), trusted pinyin returns None.
+    index_abbrev_wins = FuzzyIndex.build([long_prefix, abbrev_win])
+    assert index_abbrev_wins.search("shouan", limit=1)[0].reason == "pinyin-abbrev"
+    assert index_abbrev_wins.lookup_trusted_pinyin("shouan") is None
+
+    # When substring (86.0) beats a long-tail prefix (80.0), trusted pinyin returns None.
+    index_sub_wins = FuzzyIndex.build([very_long_prefix, substring_win])
+    assert index_sub_wins.search("changli", limit=1)[0].reason == "pinyin-substring"
+    assert index_sub_wins.lookup_trusted_pinyin("changli") is None

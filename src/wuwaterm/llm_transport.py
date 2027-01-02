@@ -33,7 +33,6 @@ from typing import Any, Literal, Protocol, TypeVar, get_args
 
 import httpx
 from cachetools import LRUCache
-from tenacity import AsyncRetrying, RetryCallState, stop_after_attempt
 
 from . import request_trace
 from .provider_capabilities import (
@@ -1575,7 +1574,7 @@ async def post_chat_completion(
 
     async def _send_with_param_adaptation() -> str:
         nonlocal attempt_timeout_seconds
-        while True:
+        for _ in range(len(_ADAPTABLE_PARAMETERS) + 1):
             try:
                 return await _post_chat_completion_once(
                     client,
@@ -1631,75 +1630,53 @@ async def post_chat_completion(
                 if applied_adaptations and exc.reason == "invalid_response":
                     _record_payload_accepted()
                 raise
+        raise AssertionError("parameter adaptation exceeded adaptable parameter count")
 
-    pending_delay = 0.0
-    last_transient_exc: LLMTranslationError | None = None
-
-    def _should_retry_transient(retry_state: RetryCallState) -> bool:
-        nonlocal pending_delay, last_transient_exc
-        if retry_state.attempt_number > max_retries:
-            return False
-        outcome = retry_state.outcome
-        if outcome is None or not outcome.failed:
-            return False
-        exc = outcome.exception()
-        if not isinstance(exc, LLMTranslationError):
-            return False
-        if active_budget is not None and active_budget.is_cancelled:
-            return False
-        if request_trace.deadline_expired():
-            return False
-        delay = _transient_retry_delay(exc, retry_number=retry_state.attempt_number)
-        if delay is None:
-            return False
-        remaining = _remaining_budget_seconds(active_budget)
-        if remaining is not None and (
-            remaining < _MIN_RETRY_REMAINING_SECONDS
-            or delay > remaining - _MIN_RETRY_REMAINING_SECONDS
-        ):
-            return False
-        pending_delay = delay
-        last_transient_exc = exc
-        return True
-
-    async def _sleep_for_retry(delay: float) -> None:
-        nonlocal attempt_timeout_seconds
-        await _sleep_with_cancel(delay, active_budget)
-        if request_trace.deadline_expired():
-            assert last_transient_exc is not None
-            raise last_transient_exc
-        remaining = _remaining_budget_seconds(active_budget)
-        if remaining is not None:
-            if remaining < _MIN_RETRY_REMAINING_SECONDS:
-                assert last_transient_exc is not None
-                raise last_transient_exc
-            tightened = max(0.05, remaining - 1.0)
-            attempt_timeout_seconds = (
-                min(base_timeout, tightened)
-                if base_timeout is not None
-                else tightened
-            )
-
-    retrying = AsyncRetrying(
-        reraise=True,
-        stop=stop_after_attempt(max_retries + 1),
-        retry=_should_retry_transient,
-        wait=lambda _retry_state: pending_delay,
-        sleep=_sleep_for_retry,
-    )
     content = ""
     try:
-        async for attempt in retrying:
-            with attempt:
-                is_retry = attempt.retry_state.attempt_number > 1
-                try:
-                    content = await _send_with_param_adaptation()
-                except BaseException:
-                    if is_retry:
-                        request_trace.note_transient_retry(succeeded=False)
-                    raise
+        for attempt_number in range(1, max_retries + 2):
+            is_retry = attempt_number > 1
+            try:
+                content = await _send_with_param_adaptation()
+            except LLMTranslationError as exc:
                 if is_retry:
-                    request_trace.note_transient_retry(succeeded=True)
+                    request_trace.note_transient_retry(succeeded=False)
+                if (
+                    attempt_number > max_retries
+                    or (active_budget is not None and active_budget.is_cancelled)
+                    or request_trace.deadline_expired()
+                ):
+                    raise
+                delay = _transient_retry_delay(exc, retry_number=attempt_number)
+                if delay is None:
+                    raise
+                remaining = _remaining_budget_seconds(active_budget)
+                if remaining is not None and (
+                    remaining < _MIN_RETRY_REMAINING_SECONDS
+                    or delay > remaining - _MIN_RETRY_REMAINING_SECONDS
+                ):
+                    raise
+                await _sleep_with_cancel(delay, active_budget)
+                if request_trace.deadline_expired():
+                    raise
+                remaining = _remaining_budget_seconds(active_budget)
+                if remaining is not None:
+                    if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                        raise
+                    tightened = max(0.05, remaining - 1.0)
+                    attempt_timeout_seconds = (
+                        min(base_timeout, tightened)
+                        if base_timeout is not None
+                        else tightened
+                    )
+                continue
+            except BaseException:
+                if is_retry:
+                    request_trace.note_transient_retry(succeeded=False)
+                raise
+            if is_retry:
+                request_trace.note_transient_retry(succeeded=True)
+            break
     except LLMTranslationError as exc:
         _log_unrecovered_parameter_rejection(exc.diagnostic.detail)
         raise

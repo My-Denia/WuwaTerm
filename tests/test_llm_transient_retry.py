@@ -307,3 +307,27 @@ def test_api_settings_and_create_app_wire_transient_retries(
     store.initialize()
     app = create_app(settings, device_store=store)
     assert app.state.translator.llm_max_transient_retries == 3
+
+
+def test_transient_retry_exhaustion_bounds_attempts_and_reports_last_error(monkeypatch):
+    sleeps = _record_sleeps(monkeypatch)
+    monkeypatch.setattr(lt.random, "uniform", lambda low, high: (low + high) / 2.0)
+    send = Mock(
+        side_effect=[
+            httpx.Response(503, json={"error": "busy-1"}),
+            httpx.Response(503, json={"error": "busy-2"}),
+            httpx.Response(429, headers={"Retry-After": "1"}, json={"error": "still-limited"}),
+        ]
+    )
+    trace = request_trace.start()
+    try:
+        with pytest.raises(lt.LLMTranslationError) as excinfo:
+            _post(send, purpose="translation", max_transient_retries=2)
+    finally:
+        request_trace.reset()
+
+    assert excinfo.value.reason == "rate_limit"
+    assert send.call_count == 3
+    assert sleeps == [0.5, 1.0]
+    assert trace.transient_retry_attempts == 2
+    assert trace.transient_retry_succeeded == 0

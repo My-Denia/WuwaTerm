@@ -37,8 +37,9 @@ DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 DEFAULT_MAX_ENTRY_BYTES = 256 * 1024
 
 _ENTRY_FIXED_OVERHEAD_BYTES = 256
-_CALL_OVERHEAD_BYTES = 64
-_ITEM_OVERHEAD_BYTES = 160
+_CALL_OVERHEAD_BYTES = 160
+_ITEM_OVERHEAD_BYTES = 512
+_REVISION_OVERHEAD_BYTES = 96
 
 CacheRequestKind = Literal["plain", "protected", "batch"]
 
@@ -53,40 +54,19 @@ class TranslationCacheEntry:
     dictionary_miss: bool
     protected_used: bool
     prompt_references: PromptReferencesSnapshot | None
-    expires_at: float
     size_bytes: int
     group_references: tuple[PromptReferencesSnapshot, ...] = ()
-
-
-def _optional_str_bytes(value: str | None) -> int:
-    return 0 if value is None else sys.getsizeof(value)
 
 
 def _prompt_references_bytes(snapshot: PromptReferencesSnapshot | None) -> int:
     if snapshot is None:
         return 0
-    total = 128
-    for call in snapshot.calls:
-        total += _CALL_OVERHEAD_BYTES
-        total += sys.getsizeof(call.attempt_kind)
-        total += sys.getsizeof(call.outcome)
-        total += _optional_str_bytes(call.knowledge_revision)
-    for item in snapshot.items:
-        total += _ITEM_OVERHEAD_BYTES
-        total += sys.getsizeof(item.kind)
-        total += sys.getsizeof(item.source)
-        total += sys.getsizeof(item.zh)
-        total += sys.getsizeof(item.en)
-        total += _optional_str_bytes(item.category)
-        total += _optional_str_bytes(item.entity_id)
-        total += _optional_str_bytes(item.entity_type)
-        total += _optional_str_bytes(item.trust_tier)
-        total += _optional_str_bytes(item.retrieval_channel)
-        total += _optional_str_bytes(item.gloss)
-        total += sys.getsizeof(item.call_indexes)
-    for rev in snapshot.knowledge_revisions:
-        total += sys.getsizeof(rev)
-    return total
+    return (
+        128
+        + len(snapshot.calls) * _CALL_OVERHEAD_BYTES
+        + len(snapshot.items) * _ITEM_OVERHEAD_BYTES
+        + len(snapshot.knowledge_revisions) * _REVISION_OVERHEAD_BYTES
+    )
 
 
 def estimate_entry_bytes(
@@ -94,13 +74,18 @@ def estimate_entry_bytes(
     text: str,
     translated_segments: tuple[str, ...],
     prompt_references: PromptReferencesSnapshot | None,
+    group_references: tuple[PromptReferencesSnapshot, ...] = (),
 ) -> int:
     """Estimate memory footprint of a single cached entry in bytes."""
     total = _ENTRY_FIXED_OVERHEAD_BYTES + sys.getsizeof(text)
-    total += sys.getsizeof(translated_segments)
-    for segment in translated_segments:
-        total += sys.getsizeof(segment)
+    total += sys.getsizeof(translated_segments) + sum(
+        sys.getsizeof(segment) for segment in translated_segments
+    )
     total += _prompt_references_bytes(prompt_references)
+    if group_references:
+        total += sys.getsizeof(group_references) + sum(
+            _prompt_references_bytes(refs) for refs in group_references
+        )
     return total
 
 
@@ -190,11 +175,8 @@ class TranslationCache:
             text=text,
             translated_segments=translated_segments,
             prompt_references=prompt_references,
+            group_references=group_references,
         )
-        if group_references:
-            size_bytes += sys.getsizeof(group_references) + sum(
-                _prompt_references_bytes(refs) for refs in group_references
-            )
         if size_bytes > self._max_entry_bytes or size_bytes > self._max_bytes:
             return False
         with self._lock:
@@ -214,7 +196,6 @@ class TranslationCache:
                     protected_used=protected_used,
                     prompt_references=prompt_references,
                     group_references=group_references,
-                    expires_at=now + self._ttl_seconds,
                     size_bytes=size_bytes,
                 )
                 expected_len = before_len if replacing else before_len + 1
@@ -336,18 +317,34 @@ def build_translation_cache_key(
             "fallback_text": fallback_text,
         }
     elif request_kind == "batch":
+        # ``source_text`` spans ``visible_segments`` plus the separators between
+        # them; encode exact segment spans when aligned so the batch text is
+        # serialized and hashed once instead of twice.
+        pos = 0
+        aligned_spans: list[tuple[int, int]] = []
+        aligned = True
+        for segment in visible_segments:
+            found = source_text.find(segment, pos)
+            if found < 0:
+                aligned = False
+                break
+            aligned_spans.append((found, found + len(segment)))
+            pos = found + len(segment)
         input_payload = {
             "text": source_text,
-            "groups": visible_segments,
+            "group_spans" if aligned else "groups": (
+                aligned_spans if aligned else list(visible_segments)
+            ),
             "memory": _serialize_context_value(group_memory_references),
         }
     else:
-        input_payload = {
-            "text": source_text,
-            "prepared": prepared_text,
-        }
+        input_payload = (
+            {"text": source_text}
+            if prepared_text == source_text
+            else {"text": source_text, "prepared": prepared_text}
+        )
 
-    key_payload = {
+    key_payload: dict[str, Any] = {
         "cache_schema_version": CACHE_SCHEMA_VERSION,
         "terms_db_identity": translator.dictionary_identity_digest(),
         "knowledge_db_identity": knowledge_identity,
@@ -361,8 +358,8 @@ def build_translation_cache_key(
         "direction": bool(to_chinese),
         "retrieval_mode": retrieval_mode,
         "include_prompt_references": bool(include_prompt_references),
-        "input_sha256": sha256_bytes(canonical_json(input_payload)),
-        "context_sha256": sha256_bytes(canonical_json(_serialize_context(context))),
+        "input": input_payload,
+        "context": _serialize_context(context),
     }
     # A requested replacement gets its own fill lock and result. A retry of
     # that action still has to match the complete prompt and service identity.
