@@ -1305,3 +1305,102 @@ def test_batch_cache_replay_preserves_projected_dictionary_miss(tmp_path, monkey
     assert calls == 1 and len(first) == len(second) == 2
     assert first[1].result.outcome.dictionary_miss is True
     assert second[1].result.outcome.dictionary_miss is True
+
+
+@pytest.mark.parametrize("include_refs", [True, False], ids=["with_refs", "without_refs"])
+def test_unpinned_batch_cache_replay_preserves_kb_title_dictionary_miss(
+    tmp_path, monkeypatch, include_refs
+) -> None:
+    """Non-pinned batches (<=5,000 chars) whose final short unit matches a KB-only title
+    (莫宁教授 / 安娜小姐) must preserve dictionary_miss=True on cache replay instead of
+    rescanning the detached short unit with use_knowledge=False."""
+    import sqlite3
+    from contextlib import closing
+    from tests.conftest import make_knowledge_db, make_terms_db
+    from wuwaterm.knowledge_builder import EntitySpec
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "莫宁", "Mornye"),
+            TermRecord("resonator", "fixture", "2", "2", "安娜", "Anna"),
+        ],
+    )
+    make_knowledge_db(
+        kb_path,
+        terms_db_revision=rev,
+        entities=[EntitySpec("term:1", "term", "fixture", "1", "声骸", "Echo")],
+    )
+    with closing(sqlite3.connect(kb_path)) as db:
+        db.executemany(
+            "INSERT INTO kb_atomic_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "f-prof", "favor_address", "莫宁(Mornye)职称:教授(Professor)",
+                    json.dumps([["莫宁", "mornye"]], ensure_ascii=False), "[]", 9, "fw1", "莫宁", "Mornye",
+                ),
+                (
+                    "f-anna", "favor_address", "莉莉(Lily)称安娜(Anna)为「安娜小姐」(Lady Anna)",
+                    json.dumps([["安娜", "anna"]], ensure_ascii=False), "[]", 8, "fw2", "安娜", "Anna",
+                ),
+            ],
+        )
+        db.commit()
+
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        out = "Mountain paragraph.\n\nWater paragraph.\n\nProfessor Mornye"
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_Stream([_sse_chunk(out), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]),
+        )
+
+    async def run_doc(tail: str) -> tuple[list[CompletedSegment], list[CompletedSegment]]:
+        source = "山" * 1799 + "\n\n" + "水" * 1799 + f"\n\n{tail}"
+        tr = SentenceTranslator(
+            db_path,
+            service=service,
+            knowledge_db_path=kb_path,
+            llm_transport=httpx.MockTransport(handler),
+            llm_max_concurrency=2,
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        async def once() -> list[CompletedSegment]:
+            segs: list[CompletedSegment] = []
+            req = DocumentRequest(source, False, include_prompt_references=include_refs)
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+            return segs
+
+        try:
+            return await once(), await once()
+        finally:
+            await tr.aclose()
+
+    try:
+        for tail in ("莫宁教授", "安娜小姐"):
+            first, second = asyncio.run(run_doc(tail))
+            assert len(first) == len(second) == 3
+            assert first[2].result.outcome.dictionary_miss is True
+            assert second[2].result.outcome.dictionary_miss is True
+    finally:
+        service.close()
+
+    assert calls == 2

@@ -1085,7 +1085,9 @@ def document_events(
             ):
                 runtime.cache.put(
                     cache_key, text="", translated_segments=tuple(texts),
-                    group_references=tuple(snapshots), to_chinese=request.to_chinese,
+                    group_references=tuple(snapshots),
+                    group_has_dictionary_refs=tuple(u.has_dictionary_refs for u in prepared.units),
+                    to_chinese=request.to_chinese,
                 )
             # The document consumer may close immediately on the last group.
             if len(texts) == len(call.units):
@@ -1155,9 +1157,13 @@ def document_events(
                             for index, text in enumerate(cached.translated_segments[skip:], skip):
                                 refs = cached.group_references[index] if cached.group_references else None
                                 has_dict_refs = (
-                                    any(ref.entity_id is None for ref in projected_groups[index])
-                                    if projected_groups is not None
-                                    else None
+                                    cached.group_has_dictionary_refs[index]
+                                    if index < len(cached.group_has_dictionary_refs)
+                                    else (
+                                        any(ref.entity_id is None for ref in projected_groups[index])
+                                        if projected_groups is not None
+                                        else None
+                                    )
                                 )
                                 publish(runtime, index, text, refs, has_dictionary_refs=has_dict_refs)
                             return BatchEnd(len(call.units), "done")

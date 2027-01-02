@@ -55,6 +55,7 @@ class TranslationCacheEntry:
     prompt_references: PromptReferencesSnapshot | None
     size_bytes: int
     group_references: tuple[PromptReferencesSnapshot, ...] = ()
+    group_has_dictionary_refs: tuple[bool, ...] = ()
 
 
 def _prompt_references_bytes(snapshot: PromptReferencesSnapshot | None) -> int:
@@ -86,6 +87,7 @@ def estimate_entry_bytes(
     translated_segments: tuple[str, ...],
     prompt_references: PromptReferencesSnapshot | None,
     group_references: tuple[PromptReferencesSnapshot, ...] = (),
+    group_has_dictionary_refs: tuple[bool, ...] = (),
 ) -> int:
     """Estimate memory footprint of a single cached entry in bytes."""
     total = _ENTRY_FIXED_OVERHEAD_BYTES + sys.getsizeof(text)
@@ -97,6 +99,8 @@ def estimate_entry_bytes(
         total += sys.getsizeof(group_references) + sum(
             _prompt_references_bytes(refs) for refs in group_references
         )
+    if group_has_dictionary_refs:
+        total += sys.getsizeof(group_has_dictionary_refs)
     return total
 
 
@@ -179,6 +183,7 @@ class TranslationCache:
         protected_used: bool = False,
         prompt_references: PromptReferencesSnapshot | None = None,
         group_references: tuple[PromptReferencesSnapshot, ...] = (),
+        group_has_dictionary_refs: tuple[bool, ...] = (),
     ) -> bool:
         if not self.enabled:
             return False
@@ -187,6 +192,7 @@ class TranslationCache:
             translated_segments=translated_segments,
             prompt_references=prompt_references,
             group_references=group_references,
+            group_has_dictionary_refs=group_has_dictionary_refs,
         )
         if size_bytes > self._max_entry_bytes or size_bytes > self._max_bytes:
             return False
@@ -207,6 +213,7 @@ class TranslationCache:
                     protected_used=protected_used,
                     prompt_references=prompt_references,
                     group_references=group_references,
+                    group_has_dictionary_refs=group_has_dictionary_refs,
                     size_bytes=size_bytes,
                 )
                 expected_len = before_len if replacing else before_len + 1
