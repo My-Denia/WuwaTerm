@@ -129,22 +129,9 @@ export function replacements(before: Draft, next: Draft, ranges?: DraftEditSplic
 }
 
 function mapEditsToUtf16(session: ManuscriptSessionHandle, edits: readonly Splice[]) {
-  const out = new Array<{ side: 'source' | 'target'; from_u16: number; to_u16: number; text: string }>(edits.length);
-  for (const side of ['source', 'target'] as const) {
-    const idx: number[] = [];
-    const coords: number[] = [];
-    for (let i = 0; i < edits.length; i += 1) {
-      const e = edits[i]!;
-      if (e.side === side) { idx.push(i); coords.push(e.start, e.end); }
-    }
-    if (!idx.length) continue;
-    const mapped = session.mapCoords(side, 'scalar_to_utf16', coords);
-    for (let j = 0; j < idx.length; j += 1) {
-      const i = idx[j]!;
-      out[i] = { side, from_u16: mapped[j * 2]!, to_u16: mapped[j * 2 + 1]!, text: edits[i]!.text };
-    }
-  }
-  return out;
+  return edits.map(({ side, start, end, text }) => ({
+    side, from_u16: session.scalarToUtf16(side, start), to_u16: session.scalarToUtf16(side, end), text,
+  }));
 }
 
 export function writeDraft(host: WorkbenchHost, next: Draft, ranges?: DraftEditSplices) {
@@ -218,9 +205,8 @@ export function editText(
     const { ranges, pasted } = rawValue;
     if (!ranges.length) return;
     if (ranges.every(r => r.to - r.from === r.insert.length)) {
-      const isBmp = session.isBmp(side);
       unchangedText = ranges.every(r => r.from === r.to
-        || session.readSlice(side, isBmp ? r.from : session.utf16ToScalar(side, r.from), isBmp ? r.to : session.utf16ToScalar(side, r.to)) === r.insert);
+        || session.readSlice(side, session.utf16ToScalar(side, r.from), session.utf16ToScalar(side, r.to)) === r.insert);
     }
     if (unchangedText && !(pasted && ranges.some(r => r.to > r.from))) return;
   } else {

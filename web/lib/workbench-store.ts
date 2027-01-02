@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { hasSourceText, hasTargetText, materializeDraft, projection, summary, translationStateFor, type DraftStamp } from './draft-ownership.ts';
+import { hasSourceText, hasTargetText, isDraftLive, materializeDraft, projection, summary, translationStateFor, type DraftStamp } from './draft-ownership.ts';
 import type { HistoryGroup, Splice, ManuscriptSessionHandle } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
@@ -664,23 +664,20 @@ export function saveSnapshot(input: SaveInput) {
   return canonicalSnapshotOf(input.draft, input.choices, input.reports, input.semantic, input.basis, input);
 }
 
-// A journal step can grow after a save (coalesced typing or streamed delivery).
-// Its immutable receipt identifies the exact revision even within that step.
+// Rust `stateRev()` tracks persisted manuscript mutations in O(1); `markSaved()`
+// also breaks typing coalescing across save boundaries so Undo returns cleanly to them.
 export function saveMarker(input: SaveInput) {
   const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = input;
-  const { session, info, stats, step, digest } = projection(draft);
+  const { session, stateRev } = projection(draft);
   const direction = directionOf(draft);
-  return (next: SaveInput) => {
+  return Object.assign((next: SaveInput) => {
     const live = summary(next.draft);
-    if (!live || live.session !== session || live.stats.source_utf16 !== stats.source_utf16
-      || live.stats.target_utf16 !== stats.target_utf16 || live.stats.total !== stats.total) return false;
-    // New edits (including same-size substitutions) never hash the body.
-    if (live.info !== info && (!live.replayed || live.step !== step || live.digest !== digest)) return false;
+    if (!live || live.session !== session || live.stateRev !== stateRev) return false;
     if (next.choices !== choices || next.reports !== reports || next.semantic !== semantic || next.basis !== basis
       || next.formatEnvelope !== formatEnvelope || next.entityProfiles !== entityProfiles
       || directionOf(next.draft) !== direction) return 'metadata' as const;
     return true;
-  };
+  }, { stateRev });
 }
 
 type SaveKind = 'import' | 'download' | 'local';
@@ -688,7 +685,19 @@ const markers = new WeakMap<ManuscriptSessionHandle, Partial<Record<SaveKind, { 
 
 export function rememberSave(input: SaveInput, kind: SaveKind, hash: string | null, matches = saveMarker(input)) {
   const session = summary(input.draft)?.session;
-  if (session && hash) markers.set(session, { ...markers.get(session), [kind]: { hash, matches } });
+  if (!session) return;
+  const next = { ...markers.get(session) };
+  if (!hash) {
+    const removed = next[kind];
+    delete next[kind];
+    markers.set(session, next);
+    if (removed && isDraftLive(input.draft)
+      && !Object.values(next).some(e => e?.matches.stateRev === removed.matches.stateRev)) session.clearSaved();
+    return;
+  }
+  next[kind] = { hash, matches };
+  markers.set(session, next);
+  if (isDraftLive(input.draft) && session.stateRev() === matches.stateRev) session.markSaved();
 }
 
 export function matchingSave(input: SaveInput, imported: string | null, downloaded: string | null, local: string | null, metadata = false) {

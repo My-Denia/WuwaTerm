@@ -668,7 +668,7 @@ test('source and target revisions move exactly with their own text through edit,
   doc.dispose();
 });
 
-test('a coalesced edit cannot reuse a saved step and equal-length replacements do not request a digest', () => {
+test('a coalesced edit cannot reuse a saved step and equal-length, IME, and undo/redo dirty checks never request stateDigest', () => {
   const doc = createWorkbenchController();
   doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '今' }] });
   const saved = doc.getSnapshot();
@@ -677,10 +677,51 @@ test('a coalesced edit cannot reuse a saved step and equal-length replacements d
   const digest = session.stateDigest.bind(session);
   let calls = 0;
   session.stateDigest = () => { calls++; return digest(); };
+  assert.equal(session.isDirty(), false);
   assert.equal(matchingSave(saved, null, null, 'saved'), 'saved');
+
+  // Typing immediately after save breaks coalescing so Undo returns cleanly to the save point.
   doc.editText('source', { ranges: [{ from: 1, to: 1, insert: '汐' }] });
+  assert.equal(session.isDirty(), true);
   assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
-  doc.editText('source', { ranges: [{ from: 0, to: 2, insert: '甲' }] });
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '今');
+  assert.equal(session.isDirty(), false);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), 'saved');
+
+  // Equal-length replacement marks dirty in O(1) and restores clean on undo / dirty on redo.
+  doc.editText('source', { ranges: [{ from: 0, to: 1, insert: '甲' }] });
+  assert.equal(session.isDirty(), true);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  doc.undo();
+  assert.equal(session.isDirty(), false);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), 'saved');
+  doc.redo();
+  assert.equal(session.isDirty(), true);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  doc.undo();
+  assert.equal(session.isDirty(), false);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), 'saved');
+
+  // Chinese IME composition cancel and commit track dirty state and undo back to the save point cleanly.
+  doc.editText('source', '今n', { composing: true });
+  assert.equal(session.isDirty(), true);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  doc.editText('source', '今', { composing: false });
+  assert.equal(session.isDirty(), false);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), 'saved');
+  doc.editText('source', '今ni', { composing: true });
+  doc.editText('source', '今你', { composing: false });
+  assert.equal(session.isDirty(), true);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '今');
+  assert.equal(session.isDirty(), false);
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), 'saved');
+
+  // Clearing the saved marker clears Rust saved state.
+  rememberSave(doc.getSnapshot(), 'local', null);
+  assert.equal(session.isDirty(), true);
   assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
   assert.equal(calls, 0);
   doc.dispose();
@@ -927,16 +968,15 @@ test('attachLeaveGuardListeners ignores modifier/middle/prevented clicks and rem
   assert.equal(clickListeners.length, 1);
   assert.equal(clickListeners[0].capture, true);
 
-  const makeAnchor = href => ({
-    href: `https://wuwaterm.test${href}`,
+  const makeAnchor = (href, resolvedHref = href === null ? '' : `https://wuwaterm.test${href}`) => ({
+    href: resolvedHref,
     target: '',
     hasAttribute: () => false,
     getAttribute: name => (name === 'href' ? href : null),
   });
-  const dispatchClick = overrides => {
+  const dispatchClick = (overrides = {}, anchor = makeAnchor('/privacy')) => {
     let prevented = false;
     let stopped = false;
-    const anchor = makeAnchor('/privacy');
     const event = {
       defaultPrevented: false,
       button: 0,
@@ -952,6 +992,18 @@ test('attachLeaveGuardListeners ignores modifier/middle/prevented clicks and rem
     for (const { fn } of [...clickListeners]) fn(event);
     return { prevented, stopped };
   };
+
+  // Anchors without an href attribute and in-page hash links must neither throw nor be intercepted.
+  for (const anchor of [
+    makeAnchor(null, ''),
+    makeAnchor('#sec', 'https://wuwaterm.test/#sec'),
+    makeAnchor('#sec', 'https://wuwaterm.test/other#sec'),
+  ]) {
+    const res = dispatchClick({}, anchor);
+    assert.equal(res.prevented, false);
+    assert.equal(res.stopped, false);
+  }
+  assert.deepEqual(blocked, []);
 
   // Ctrl+Click, Cmd+Click, Shift+Click, Alt+Click, middle-click, and already prevented clicks must not be intercepted.
   for (const mod of [

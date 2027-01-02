@@ -24,24 +24,24 @@ class LiveDraft implements Draft {
 }
 
 const summaries = new WeakMap<Texts, ReturnType<typeof summarize>>();
-const current = new WeakMap<ManuscriptSessionHandle, { info: object; source: number; target: number }>();
+const current = new WeakMap<ManuscriptSessionHandle, { source: number; target: number }>();
 
 function summarize(
-  session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false, replayed = false,
+  session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false,
   texts?: Partial<Record<Side, string>>, sourceRev = 0, targetRev = 0,
 ) {
   const info = step?.info ?? session.info();
   const stats = step?.stats ?? session.unitStats();
+  const stateRev = session.stateRev();
   const windows: import('./long-review.ts').ReviewCache = {};
   const hint = info.unchanged ?? info.repeated;
-  let plan: Plan | undefined, digest: string | undefined;
+  let plan: Plan | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
-    session, info, stats, windows, replayed, utf16: step?.utf16_splices, step: step?.step_id ?? 0,
+    session, info, stats, stateRev, windows, utf16: step?.utf16_splices, step: step?.step_id ?? 0,
     structural: step ? step.delta.structural_change : true, review: step?.review, restoredProtection,
     texts, sourceRev, targetRev,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
-    get digest() { return digest ??= session.stateDigest(); },
     get overview() { return overview ??= session.overview(); },
     get planned() { return plan ??= session.plan() as Plan; },
     query<T>(command: Parameters<ManuscriptSessionHandle['request']>[0]): T { return query(session, command); },
@@ -63,9 +63,9 @@ export function project(
   };
   const sourceRev = !prev ? 0 : prev.source + (moved('source') ? 1 : 0);
   const targetRev = !prev ? 0 : prev.target + (moved('target') ? 1 : 0);
-  const value = summarize(session, step, protection, replayed, texts, sourceRev, targetRev);
+  const value = summarize(session, step, protection, texts, sourceRev, targetRev);
   summaries.set(draft, value);
-  current.set(session, { info: value.info, source: sourceRev, target: targetRev });
+  current.set(session, { source: sourceRev, target: targetRev });
   return value;
 }
 
@@ -139,18 +139,17 @@ export function readSlice(draft: Texts, side: Side, start: number, end: number):
 export const readCore = readSlice;
 
 export type DraftStamp = {
-  session: ManuscriptSessionHandle; info: object; step: number; digest: string;
+  session: ManuscriptSessionHandle; stateRev: number;
 };
 
 export function stampDraft(draft: Draft): DraftStamp {
-  const view = projection(draft);
-  return { session: view.session, info: view.info, step: view.step, digest: view.digest };
+  const { session, stateRev } = projection(draft);
+  return { session, stateRev };
 }
 
 export function matchesDraftStamp(stamp: DraftStamp, draft: Draft): boolean {
   const view = summary(draft);
-  return !!view && view.session === stamp.session
-    && (view.info === stamp.info || (view.replayed && view.step === stamp.step && view.digest === stamp.digest));
+  return !!view && view.session === stamp.session && view.stateRev === stamp.stateRev;
 }
 
 export const hasSourceText = (draft: Texts): boolean => (summary(draft)?.stats.source_utf16 ?? draft.source.length) > 0;
