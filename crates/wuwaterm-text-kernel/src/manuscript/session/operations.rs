@@ -7,11 +7,17 @@ fn encode(value: impl Serialize) -> Result<String> {
 
 impl ManuscriptSession {
     fn structural(&mut self, mut doc: Document, splices: Vec<Splice>) -> Step {
+        let utf16_splices = if splices.is_empty() {
+            vec![]
+        } else {
+            compute_utf16_splices([self.doc.source.clone(), self.doc.target.clone()], &splices)
+        };
         doc.insertion = None;
         let delta = edit::structural_delta(&self.doc.units, &doc.units, &HashSet::new());
         let entry = UndoEntry::Snapshot(Box::new(doc), OnceLock::new());
         let mut step = self.commit(entry, splices.clone(), delta, false, false);
         step.splices = splices;
+        step.utf16_splices = utf16_splices;
         step
     }
 
@@ -154,6 +160,7 @@ impl ManuscriptSession {
             Action::StepUnit { side, at, delta } => encode(self.step_unit(side, at, delta)),
             Action::Info => encode(self.info()),
             Action::DeliveryCheck => encode(self.delivery_check()),
+            Action::StateDigest => encode(self.state_digest()),
             Action::ReviewHashes { from, to } => {
                 encode(self.review_hashes(from.unwrap_or(0), to.unwrap_or(usize::MAX))?)
             }
@@ -171,7 +178,14 @@ impl ManuscriptSession {
             Action::ReviewMap(mapping) => encode(mapping.resolve()?),
             Action::ReviewPositions { edits, ranges } => encode(review::positions(edits, ranges)?),
             Action::Edited { source, target } => encode(self.doc.edited(source, target)),
-            Action::Edit { edits, coalesce } => encode(self.edit_batch(edits, coalesce)?),
+            Action::Edit {
+                edits,
+                coalesce,
+                coord,
+            } => encode(match coord {
+                api::Coord::Scalar => self.edit_batch(edits, coalesce)?,
+                api::Coord::Utf16 => self.edit_batch_utf16(edits, coalesce)?,
+            }),
             Action::Focus { side, at } => encode(self.focus(side, at)),
             Action::Reading { side, at } => encode(self.reading(side, at)),
             Action::UnitStats => encode(self.unit_stats()),

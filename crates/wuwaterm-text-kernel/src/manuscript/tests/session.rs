@@ -69,6 +69,13 @@ fn check(doc: &Document, s: &mut ManuscriptSession) {
         }
     }
     assert_eq!(json!(s.unit_stats()), stats);
+    assert_eq!(s.state_digest(), doc.state_digest());
+    assert_eq!(s.text_len(Side::Source), doc.source.len_chars());
+    assert_eq!(s.text_len(Side::Target), doc.target.len_chars());
+    assert_eq!(s.text_len_utf16(Side::Source), doc.source.len_utf16_cu());
+    assert_eq!(s.text_len_utf16(Side::Target), doc.target.len_utf16_cu());
+    assert_eq!(s.read_text(Side::Source), doc.source.to_string());
+    assert_eq!(s.read_text(Side::Target), doc.target.to_string());
     assert_eq!(json!(s.overview()), read(doc, json!({"op":"overview"})));
     for cmd in [
         json!({"op":"memory"}),
@@ -909,4 +916,155 @@ fn an_edit_before_detached_protection_moves_it_and_undo_restores_it() {
     assert_eq!(protected(&s), read(&doc, json!({"op":"protection"})));
     s.undo().unwrap();
     assert_eq!(protected(&s), read(&original, json!({"op":"protection"})));
+}
+
+fn replay_utf16(source: &str, target: &str, step: &crate::manuscript::Step) -> (String, String) {
+    let mut s_u16: Vec<u16> = source.encode_utf16().collect();
+    let mut t_u16: Vec<u16> = target.encode_utf16().collect();
+    for sp in &step.utf16_splices {
+        let buf = match sp.side {
+            Side::Source => &mut s_u16,
+            Side::Target => &mut t_u16,
+        };
+        let rep: Vec<u16> = sp.text.encode_utf16().collect();
+        buf.splice(sp.from_u16..sp.to_u16, rep);
+    }
+    (
+        String::from_utf16(&s_u16).unwrap(),
+        String::from_utf16(&t_u16).unwrap(),
+    )
+}
+
+#[test]
+fn utf16_coordinates_slices_edits_and_splices_handle_bmp_and_surrogates() {
+    let mut s = ManuscriptSession::open(KEY, "甲🌙乙🚀丙", "A🌊B").unwrap();
+    let stats = s.unit_stats();
+    assert_eq!(stats.source_chars, 5);
+    assert_eq!(stats.source_utf16, 7);
+    assert_eq!(stats.target_chars, 3);
+    assert_eq!(stats.target_utf16, 4);
+    assert_eq!(s.text_len(Side::Source), 5);
+    assert_eq!(s.text_len_utf16(Side::Source), 7);
+
+    // Exact round-trip across every scalar boundary.
+    let expected_u16 = [0, 1, 3, 4, 6, 7];
+    for (scalar, &u16_off) in expected_u16.iter().enumerate() {
+        assert_eq!(s.scalar_to_utf16(Side::Source, scalar).unwrap(), u16_off);
+        assert_eq!(s.utf16_to_scalar(Side::Source, u16_off).unwrap(), scalar);
+    }
+    // Fail-closed inside surrogate pairs (u16=2 inside 🌙, u16=5 inside 🚀) and OOB.
+    assert!(s.utf16_to_scalar(Side::Source, 2).is_err());
+    assert!(s.utf16_to_scalar(Side::Source, 5).is_err());
+    assert!(s.utf16_to_scalar(Side::Source, 8).is_err());
+    assert!(s.scalar_to_utf16(Side::Source, 6).is_err());
+    assert!(s.utf16_to_scalar(Side::Target, 2).is_err());
+
+    // read_slice boundaries and OOB/inverted fail-closed.
+    assert_eq!(s.read_slice(Side::Source, 0, 5).unwrap(), "甲🌙乙🚀丙");
+    assert_eq!(s.read_slice(Side::Source, 1, 4).unwrap(), "🌙乙🚀");
+    assert_eq!(s.read_slice(Side::Source, 2, 2).unwrap(), "");
+    assert!(s.read_slice(Side::Source, 3, 2).is_err());
+    assert!(s.read_slice(Side::Source, 0, 6).is_err());
+
+    // edit_utf16 fails closed when splitting a surrogate pair without mutating state.
+    let digest_before = s.state_digest().to_string();
+    assert!(
+        s.edit_utf16(Side::Source, 2, 3, "X".into(), false)
+            .is_err()
+    );
+    assert!(
+        s.edit_utf16(Side::Source, 1, 2, "X".into(), false)
+            .is_err()
+    );
+    assert!(
+        s.edit_utf16(Side::Source, 4, 3, "X".into(), false)
+            .is_err()
+    );
+    assert_eq!(s.state_digest(), digest_before);
+
+    // Valid UTF-16 edit replacing 🌙乙 (u16 1..4) with 🌊🌊.
+    let step = s.edit_utf16(Side::Source, 1, 4, "🌊🌊".into(), false).unwrap();
+    assert!(step.splices.is_empty());
+    assert!(step.utf16_splices.is_empty());
+    assert_eq!(s.read_text(Side::Source), "甲🌊🌊🚀丙");
+    assert_eq!(step.stats.source_chars, 5);
+    assert_eq!(step.stats.source_utf16, 8);
+    assert_ne!(s.state_digest(), digest_before);
+
+    // Multi-edit JSON batch with coord: "utf16" where the first edit shifts UTF-16 offsets.
+    let before_batch_s = s.read_text(Side::Source);
+    let before_batch_t = s.read_text(Side::Target);
+    s.request_json(
+        r#"{"op":"edit","coord":"utf16","edits":[
+            {"side":"source","start":1,"end":3,"text":"X"},
+            {"side":"source","start":2,"end":4,"text":"Y"}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(s.read_text(Side::Source), "甲XY🚀丙");
+    // Undoing multi-edit produces application-order utf16_splices that replay cleanly.
+    let cur_s = s.read_text(Side::Source);
+    let cur_t = s.read_text(Side::Target);
+    let undo_batch = s.undo().unwrap();
+    assert_eq!(undo_batch.utf16_splices.len(), undo_batch.splices.len());
+    assert_eq!(
+        replay_utf16(&cur_s, &cur_t, &undo_batch),
+        (before_batch_s.clone(), before_batch_t.clone())
+    );
+    // Redoing also replays identically via utf16_splices.
+    let redo_batch = s.redo().unwrap();
+    assert_eq!(
+        replay_utf16(&before_batch_s, &before_batch_t, &redo_batch),
+        (cur_s.clone(), cur_t.clone())
+    );
+
+    // Undo back to initial restores exact state_digest.
+    s.undo_to(0).unwrap();
+    assert_eq!(s.state_digest(), digest_before);
+    assert_eq!(s.read_text(Side::Source), "甲🌙乙🚀丙");
+
+    // Pure BMP shortcut side: coords are exact identity and fail closed on OOB.
+    let bmp = ManuscriptSession::open(KEY, "甲乙丙", "abc").unwrap();
+    assert_eq!(bmp.unit_stats().source_chars, bmp.unit_stats().source_utf16);
+    for i in 0..=3 {
+        assert_eq!(bmp.utf16_to_scalar(Side::Source, i).unwrap(), i);
+        assert_eq!(bmp.scalar_to_utf16(Side::Source, i).unwrap(), i);
+    }
+    assert!(bmp.utf16_to_scalar(Side::Source, 4).is_err());
+    assert!(bmp.scalar_to_utf16(Side::Source, 4).is_err());
+}
+
+#[test]
+fn state_digest_tracks_text_metadata_and_roundtrips_through_save_and_undo() {
+    let mut s = ManuscriptSession::open(KEY, "甲🌙\n\n乙", "A🌊\n\nB").unwrap();
+    let d0 = s.state_digest().to_string();
+    assert_eq!(d0.len(), 64);
+
+    // mark_step does not change text or v3 state -> identical state_digest.
+    s.mark_step();
+    assert_eq!(s.state_digest(), d0);
+
+    // Metadata-only change (confirm_order) changes state_digest while keeping body_digest intact.
+    s.request_json(r#"{"op":"confirm_order"}"#).unwrap();
+    let d_confirmed = s.state_digest().to_string();
+    assert_ne!(d_confirmed, d0);
+
+    // Reopening from save_state_json(true) yields the exact same state_digest.
+    let saved = s.save_state_json(true).unwrap();
+    let reopened = ManuscriptSession::from_v8_state(
+        "22222222222222222222222222222222",
+        "甲🌙\n\n乙",
+        "A🌊\n\nB",
+        &saved,
+    )
+    .unwrap();
+    assert_eq!(reopened.state_digest(), d_confirmed);
+
+    // Text edit changes state_digest; undoing restores exact d_confirmed and d0.
+    s.edit_utf16(Side::Target, 1, 3, "Z".into(), false).unwrap();
+    assert_ne!(s.state_digest(), d_confirmed);
+    s.undo().unwrap();
+    assert_eq!(s.state_digest(), d_confirmed);
+    s.undo().unwrap();
+    assert_eq!(s.state_digest(), d0);
 }

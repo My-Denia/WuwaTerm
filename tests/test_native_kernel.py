@@ -437,3 +437,78 @@ def test_manuscript_undo_splices_distinguish_empty_text_from_unchanged() -> None
     assert session.undo()["splices"] == [("source", 0, 1, "甲")]
     assert session.undo()["splices"] == [("target", 0, 0, "A")]
     assert session.redo()["splices"] == [("target", 0, 1, "")]
+
+
+def test_manuscript_session_incremental_slices_utf16_and_state_digest() -> None:
+    kernel = pytest.importorskip("_wuwaterm_text_kernel")
+    session = kernel.ManuscriptSession("d" * 32, "甲🌙乙🚀丙", "A🌊B")
+
+    stats = session.unit_stats()
+    assert stats["source_chars"] == 5 and stats["source_utf16"] == 7
+    assert stats["target_chars"] == 3 and stats["target_utf16"] == 4
+    assert session.text_len("source") == 5
+    assert session.text_len_utf16("source") == 7
+    assert session.read_text("source") == "甲🌙乙🚀丙"
+    assert session.read_slice("source", 1, 4) == "🌙乙🚀"
+    assert session.read_slice("source", 2) == "乙🚀丙"
+    assert session.read_slice("source", 2, 2) == ""
+    with pytest.raises(ValueError):
+        session.read_slice("source", 4, 2)
+    with pytest.raises(ValueError):
+        session.read_slice("source", 0, 6)
+
+    # Exact UTF-16 <-> scalar mapping & fail-closed mid-surrogate rejection.
+    expected_u16 = [0, 1, 3, 4, 6, 7]
+    for scalar, u16 in enumerate(expected_u16):
+        assert session.scalar_to_utf16("source", scalar) == u16
+        assert session.utf16_to_scalar("source", u16) == scalar
+    for bad in (2, 5, 8):
+        with pytest.raises(ValueError):
+            session.utf16_to_scalar("source", bad)
+    with pytest.raises(ValueError):
+        session.scalar_to_utf16("source", 6)
+
+    # state_digest tracks edits, metadata changes, undo, and v8 state restore.
+    digest0 = session.state_digest()
+    assert len(digest0) == 64
+    session.mark_step()
+    assert session.state_digest() == digest0
+    session.undo()
+
+    with pytest.raises(ValueError):
+        session.edit_utf16("source", 2, 3, "X")
+    assert session.state_digest() == digest0
+
+    step = session.edit_utf16("source", 1, 4, "🌊")
+    assert step["stats"]["source_chars"] == 4 and step["stats"]["source_utf16"] == 6
+    assert session.read_text("source") == "甲🌊🚀丙"
+    digest1 = session.state_digest()
+    assert digest1 != digest0
+
+    saved = session.save_state_json(True)
+    restored = kernel.ManuscriptSession.from_v8_state(
+        "e" * 32, "甲🌊🚀丙", "A🌊B", saved
+    )
+    assert restored.state_digest() == digest1
+
+    undone = session.undo()
+    assert undone["splices"] == [("source", 1, 2, "🌙乙")]
+    assert undone["utf16_splices"] == [
+        {"side": "source", "from_u16": 1, "to_u16": 3, "text": "🌙乙"}
+    ]
+    assert session.state_digest() == digest0
+
+    # JSON op: "edit" with coord: "utf16"
+    session.request_json(
+        json.dumps(
+            {
+                "op": "edit",
+                "coord": "utf16",
+                "edits": [{"side": "target", "start": 1, "end": 3, "text": "X"}],
+            }
+        )
+    )
+    assert session.read_text("target") == "AXB"
+    assert session.text_len("target") == session.text_len_utf16("target") == 3
+    session.undo()
+    assert session.state_digest() == digest0

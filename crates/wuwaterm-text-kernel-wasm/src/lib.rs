@@ -7,7 +7,7 @@
 //! module-owned result buffer readable via `wasm_result_ptr` / `wasm_result_len`.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ use wuwaterm_text_kernel::formats::{
     formats_parse_v1_json, formats_srt_qa_v1_json, formats_validate_slots_v1_json,
     rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
 };
-use wuwaterm_text_kernel::manuscript::ManuscriptSession;
+use wuwaterm_text_kernel::manuscript::{ManuscriptSession, Side};
 use wuwaterm_text_kernel::segmentation::{
     AlignmentItem, AlignmentSpan, SEGMENT_LIMIT, SegmentPair, pair_segments,
     pair_segments_with_gaps, segment_text,
@@ -34,15 +34,43 @@ use wuwaterm_text_kernel::text_spans::{
 };
 use wuwaterm_text_kernel::{KERNEL_CAPABILITIES, KERNEL_VERSION, STRUCTURED_FORMATS_VERSION};
 
+/// Size and alignment of the module-owned reusable input buffer (64 KiB).
+/// Payloads up to 64 KiB skip `wasm_alloc` / `LIVE_ALLOCS` / `wasm_dealloc`.
+const INPUT_SCRATCH_CAP: usize = 65536;
+const INPUT_SCRATCH_ALIGN: usize = 4;
+
+struct ScratchBuf(*mut u8);
+
+impl ScratchBuf {
+    fn new() -> Self {
+        let layout = Layout::from_size_align(INPUT_SCRATCH_CAP, INPUT_SCRATCH_ALIGN)
+            .expect("valid input scratch layout");
+        let ptr = unsafe { alloc_zeroed(layout) };
+        Self(ptr)
+    }
+}
+
+impl Drop for ScratchBuf {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            let layout = Layout::from_size_align(INPUT_SCRATCH_CAP, INPUT_SCRATCH_ALIGN)
+                .expect("valid input scratch layout");
+            unsafe { dealloc(self.0, layout) };
+        }
+    }
+}
+
 thread_local! {
     static RESULT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static INPUT_SCRATCH: RefCell<Option<ScratchBuf>> = const { RefCell::new(None) };
+    static INPUT_SCRATCH_ADDR: Cell<usize> = const { Cell::new(0) };
     static AUTOMATONS: HandleTable<AhoCorasick> = HandleTable::new(MAX_AUTOMATON_SLOTS);
     static MANUSCRIPT_SESSIONS: HandleTable<ManuscriptSession> = HandleTable::new(MAX_DOCUMENT_SLOTS);
     static LQA_SESSIONS: HandleTable<LqaSession> = HandleTable::new(MAX_DOCUMENT_SLOTS);
     static FORMAT_DOCUMENTS: HandleTable<FormatsDocument> =
         HandleTable::new(MAX_DOCUMENT_SLOTS);
     // Tracks every live guest allocation: base ptr address -> requested byte length.
-    // The actual allocator layout size is always `requested_len.max(1)` with alignment 1.
+    // The actual allocator layout size is always `requested_len.max(1)` with alignment 4.
     static LIVE_ALLOCS: RefCell<HashMap<usize, usize>> = RefCell::new(HashMap::new());
 }
 
@@ -112,6 +140,233 @@ pub extern "C" fn wasm_manuscript_session_free(handle: u32) -> u32 {
             set_result_bytes(vec![]);
             0
         }
+        Err(e) => set_error(e.message("manuscript session")),
+    }
+}
+
+fn parse_side_u32(side: u32) -> Result<Side, String> {
+    match side {
+        0 => Ok(Side::Source),
+        1 => Ok(Side::Target),
+        _ => Err(format!("invalid manuscript side {side}")),
+    }
+}
+
+const EDIT_FLAG_COALESCE: u32 = 1 << 0;
+const EDIT_FLAG_PASTED: u32 = 1 << 1;
+const EDIT_FLAG_INFERRED: u32 = 1 << 2;
+const EDIT_FLAGS_MASK: u32 = EDIT_FLAG_COALESCE | EDIT_FLAG_PASTED | EDIT_FLAG_INFERRED;
+
+/// Convert a UTF-16 code-unit offset to a Unicode scalar offset on one side of
+/// a manuscript session. Returns `u32::MAX` (with error in `RESULT_BUF`) on
+/// invalid handle/side, out-of-bounds offset, or mid-surrogate split.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_utf16_to_scalar(handle: u32, side: u32, utf16: u32) -> u32 {
+    let side = match parse_side_u32(side) {
+        Ok(s) => s,
+        Err(e) => {
+            set_error(e);
+            return u32::MAX;
+        }
+    };
+    match MANUSCRIPT_SESSIONS.with(|t| t.with(handle, |s| s.utf16_to_scalar(side, utf16 as usize))) {
+        Ok(Ok(scalar)) => match u32::try_from(scalar) {
+            Ok(v) if v != u32::MAX => v,
+            _ => {
+                set_error("scalar offset overflow");
+                u32::MAX
+            }
+        },
+        Ok(Err(e)) => {
+            set_error(e);
+            u32::MAX
+        }
+        Err(e) => {
+            set_error(e.message("manuscript session"));
+            u32::MAX
+        }
+    }
+}
+
+/// Convert a Unicode scalar offset to a UTF-16 code-unit offset on one side of
+/// a manuscript session. Returns `u32::MAX` on invalid handle/side or OOB.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_scalar_to_utf16(handle: u32, side: u32, scalar: u32) -> u32 {
+    let side = match parse_side_u32(side) {
+        Ok(s) => s,
+        Err(e) => {
+            set_error(e);
+            return u32::MAX;
+        }
+    };
+    match MANUSCRIPT_SESSIONS.with(|t| t.with(handle, |s| s.scalar_to_utf16(side, scalar as usize)))
+    {
+        Ok(Ok(u16_off)) => match u32::try_from(u16_off) {
+            Ok(v) if v != u32::MAX => v,
+            _ => {
+                set_error("utf16 offset overflow");
+                u32::MAX
+            }
+        },
+        Ok(Err(e)) => {
+            set_error(e);
+            u32::MAX
+        }
+        Err(e) => {
+            set_error(e.message("manuscript session"));
+            u32::MAX
+        }
+    }
+}
+
+/// Batch in-place coordinate mapping over `count` little-endian `u32` values at
+/// `ptr`. `dir == 0` maps scalar -> UTF-16; `dir == 1` maps UTF-16 -> scalar
+/// (failing closed on mid-surrogate offsets). Returns `0` on success, `1` on
+/// error (message in `RESULT_BUF`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_ms_map_coords(
+    handle: u32,
+    side: u32,
+    dir: u32,
+    ptr: *mut u8,
+    count: usize,
+) -> u32 {
+    let side = match parse_side_u32(side) {
+        Ok(s) => s,
+        Err(e) => return set_error(e),
+    };
+    if dir > 1 {
+        return set_error(format!("invalid coordinate mapping direction {dir}"));
+    }
+    let Some(byte_len) = count.checked_mul(4) else {
+        return set_error("coordinate buffer overflow");
+    };
+    if count > 0 {
+        if ptr.is_null() {
+            return set_error("null input pointer");
+        }
+        if !is_within_live_allocation(ptr as usize, byte_len) {
+            return set_error("input pointer/length outside live WASM allocation");
+        }
+    }
+    match MANUSCRIPT_SESSIONS.with(|t| {
+        t.with(handle, |s| -> Result<(), String> {
+            if count == 0 {
+                return Ok(());
+            }
+            let bytes = unsafe { std::slice::from_raw_parts_mut(ptr, byte_len) };
+            let chars_len = s.text_len(side);
+            let utf16_len = s.text_len_utf16(side);
+            if chars_len == utf16_len {
+                for chunk in bytes.chunks_exact(4) {
+                    let val = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+                    if val > chars_len {
+                        return Err("invalid manuscript range or state".into());
+                    }
+                }
+                return Ok(());
+            }
+            for chunk in bytes.chunks_exact_mut(4) {
+                let val = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
+                let mapped = if dir == 0 {
+                    s.scalar_to_utf16(side, val)?
+                } else {
+                    s.utf16_to_scalar(side, val)?
+                };
+                let out = u32::try_from(mapped)
+                    .ok()
+                    .filter(|&v| v != u32::MAX)
+                    .ok_or_else(|| "coordinate overflow".to_string())?;
+                chunk.copy_from_slice(&out.to_le_bytes());
+            }
+            Ok(())
+        })
+    }) {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => set_error(e),
+        Err(e) => set_error(e.message("manuscript session")),
+    }
+}
+
+/// Write raw UTF-8 bytes of `Rope::slice(start_scalar..end_scalar)` directly
+/// into `RESULT_BUF`, bypassing JSON escaping and `JSON.parse`.
+/// Pass `end_scalar == u32::MAX` to read through the end of the side.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_read_slice(
+    handle: u32,
+    side: u32,
+    start_scalar: u32,
+    end_scalar: u32,
+) -> u32 {
+    let side = match parse_side_u32(side) {
+        Ok(s) => s,
+        Err(e) => return set_error(e),
+    };
+    match MANUSCRIPT_SESSIONS.with(|t| {
+        t.with(handle, |s| {
+            let end = if end_scalar == u32::MAX {
+                s.text_len(side)
+            } else {
+                end_scalar as usize
+            };
+            RESULT_BUF.with(|buf| {
+                s.write_slice_utf8(side, start_scalar as usize, end, &mut buf.borrow_mut())
+            })
+        })
+    }) {
+        Ok(Ok(())) => 0,
+        Ok(Err(e)) => set_error(e),
+        Err(e) => set_error(e.message("manuscript session")),
+    }
+}
+
+/// Single-range UTF-16 hot-path edit with zero JSON input parsing.
+/// `flags`: bit 0 = `coalesce`, bit 1 = `pasted`, bit 2 = `inferred`.
+/// Writes the resulting `Step` JSON to `RESULT_BUF` and returns `0`, or `1`
+/// with an error message in `RESULT_BUF`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_ms_edit_utf16(
+    handle: u32,
+    side: u32,
+    from_u16: u32,
+    to_u16: u32,
+    flags: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u32 {
+    let side = match parse_side_u32(side) {
+        Ok(s) => s,
+        Err(e) => return set_error(e),
+    };
+    if flags & !EDIT_FLAGS_MASK != 0 {
+        return set_error(format!("invalid edit flags {flags}"));
+    }
+    let text = if len == 0 && ptr.is_null() {
+        ""
+    } else {
+        match unsafe { read_utf8_slice(ptr, len) } {
+            Ok(s) => s,
+            Err(e) => return set_error(e),
+        }
+    };
+    let coalesce = (flags & EDIT_FLAG_COALESCE) != 0;
+    let pasted = (flags & EDIT_FLAG_PASTED) != 0;
+    let inferred = (flags & EDIT_FLAG_INFERRED) != 0;
+    match MANUSCRIPT_SESSIONS.with(|t| {
+        t.with_mut(handle, |s| {
+            s.edit_utf16_with_flags(
+                side,
+                from_u16 as usize,
+                to_u16 as usize,
+                text.to_owned(),
+                coalesce,
+                pasted,
+                inferred,
+            )
+        })
+    }) {
+        Ok(Ok(step)) => set_ok_json(&step),
+        Ok(Err(e)) => set_error(e),
         Err(e) => set_error(e.message("manuscript session")),
     }
 }
@@ -259,6 +514,10 @@ fn is_within_live_allocation(addr: usize, len: usize) -> bool {
     let Some(end) = addr.checked_add(len) else {
         return false;
     };
+    let scratch = INPUT_SCRATCH_ADDR.with(Cell::get);
+    if scratch != 0 && addr >= scratch && end <= scratch + INPUT_SCRATCH_CAP {
+        return true;
+    }
     LIVE_ALLOCS.with(|slot| {
         let map = slot.borrow();
         if let Some(&alloc_len) = map.get(&addr) {
@@ -292,9 +551,24 @@ unsafe fn read_utf8_slice<'a>(ptr: *const u8, len: usize) -> Result<&'a str, Str
 // ---------------------------------------------------------------------------
 
 #[unsafe(no_mangle)]
+pub extern "C" fn wasm_input_buf_ptr() -> *mut u8 {
+    INPUT_SCRATCH.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let buf = guard.get_or_insert_with(ScratchBuf::new);
+        INPUT_SCRATCH_ADDR.with(|addr| addr.set(buf.0 as usize));
+        buf.0
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_input_buf_cap() -> usize {
+    INPUT_SCRATCH_CAP
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn wasm_alloc(len: usize) -> *mut u8 {
     let size = len.max(1);
-    let Ok(layout) = Layout::from_size_align(size, 1) else {
+    let Ok(layout) = Layout::from_size_align(size, 4) else {
         return std::ptr::null_mut();
     };
     let ptr = unsafe { alloc_zeroed(layout) };
@@ -317,7 +591,7 @@ pub unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, _len: usize) {
         return;
     };
     let size = alloc_len.max(1);
-    if let Ok(layout) = Layout::from_size_align(size, 1) {
+    if let Ok(layout) = Layout::from_size_align(size, 4) {
         unsafe { dealloc(ptr, layout) };
     }
 }
@@ -1901,5 +2175,129 @@ mod tests {
             assert_eq!(unsafe { wasm_formats_export_handle(handle, ptr, len) }, 1);
         });
         assert!(read_result_string().contains("not found"));
+    }
+
+    #[test]
+    fn wasm_manuscript_hot_path_exports_and_scratch_buffer_work() {
+        let scratch = wasm_input_buf_ptr();
+        let cap = wasm_input_buf_cap();
+        assert!(!scratch.is_null());
+        assert_eq!(cap, INPUT_SCRATCH_CAP);
+        assert_eq!((scratch as usize) % 4, 0);
+
+        // Scratch buffer is accepted by read_utf8_slice up to cap and rejected past cap.
+        let open = r#"{"op":"open","key":"11111111111111111111111111111111","source":"甲🌙乙","target":"A🌊B"}"#;
+        unsafe {
+            std::ptr::copy_nonoverlapping(open.as_ptr(), scratch, open.len());
+        }
+        assert_eq!(unsafe { wasm_manuscript_session_open(scratch, cap + 1) }, 0);
+        assert!(read_result_string().contains("live WASM allocation"));
+
+        let handle = unsafe { wasm_manuscript_session_open(scratch, open.len()) };
+        assert_ne!(handle, 0);
+
+        // Coordinate mapping: BMP and surrogate boundaries + fail-closed mid-surrogate.
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 0), 0);
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 1), 1);
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 2), u32::MAX);
+        assert!(read_result_string().contains("surrogate"));
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 3), 2);
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 4), 3);
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 5), u32::MAX);
+
+        assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 0), 0);
+        assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 1), 1);
+        assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 2), 3);
+        assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 3), 4);
+        assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 4), u32::MAX);
+
+        // Batch in-place mapping via scratch buffer.
+        let coords = [0u32, 1, 2, 3];
+        for (i, c) in coords.iter().enumerate() {
+            let bytes = c.to_le_bytes();
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), scratch.add(i * 4), 4);
+            }
+        }
+        assert_eq!(unsafe { wasm_ms_map_coords(handle, 0, 0, scratch, coords.len()) }, 0);
+        let mapped: Vec<u32> = (0..coords.len())
+            .map(|i| unsafe {
+                let b = std::slice::from_raw_parts(scratch.add(i * 4), 4);
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            })
+            .collect();
+        assert_eq!(mapped, vec![0, 1, 3, 4]);
+        // Round-trip back utf16 -> scalar.
+        assert_eq!(unsafe { wasm_ms_map_coords(handle, 0, 1, scratch, coords.len()) }, 0);
+        let roundtrip: Vec<u32> = (0..coords.len())
+            .map(|i| unsafe {
+                let b = std::slice::from_raw_parts(scratch.add(i * 4), 4);
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            })
+            .collect();
+        assert_eq!(roundtrip, vec![0, 1, 2, 3]);
+
+        // Mid-surrogate in batch fails closed.
+        let bad = [0u32, 2];
+        for (i, c) in bad.iter().enumerate() {
+            let bytes = c.to_le_bytes();
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), scratch.add(i * 4), 4);
+            }
+        }
+        assert_eq!(unsafe { wasm_ms_map_coords(handle, 0, 1, scratch, bad.len()) }, 1);
+        assert!(read_result_string().contains("surrogate"));
+
+        // Direct read_slice (raw UTF-8, no JSON escaping) + u32::MAX reads to end.
+        assert_eq!(wasm_ms_read_slice(handle, 0, 1, 3), 0);
+        assert_eq!(read_result_string(), "🌙乙");
+        assert_eq!(wasm_ms_read_slice(handle, 0, 0, u32::MAX), 0);
+        assert_eq!(read_result_string(), "甲🌙乙");
+        assert_eq!(wasm_ms_read_slice(handle, 0, 2, 1), 1);
+
+        // Direct edit_utf16 using scratch buffer + null/0 deletion + flag validation.
+        let rep = "🚀";
+        unsafe {
+            std::ptr::copy_nonoverlapping(rep.as_ptr(), scratch, rep.len());
+        }
+        assert_eq!(
+            unsafe { wasm_ms_edit_utf16(handle, 0, 1, 3, 0, scratch, rep.len()) },
+            0
+        );
+        let step: Value = serde_json::from_str(&read_result_string()).unwrap();
+        assert_eq!(step["stats"]["source_utf16"], 4);
+        assert_eq!(wasm_ms_read_slice(handle, 0, 0, u32::MAX), 0);
+        assert_eq!(read_result_string(), "甲🚀乙");
+        // Splitting surrogate pair fails closed.
+        assert_eq!(
+            unsafe { wasm_ms_edit_utf16(handle, 0, 2, 3, 0, std::ptr::null(), 0) },
+            1
+        );
+        // Invalid flags fail closed.
+        assert_eq!(
+            unsafe { wasm_ms_edit_utf16(handle, 0, 0, 1, 0x8, std::ptr::null(), 0) },
+            1
+        );
+        // Empty deletion with null/0 works.
+        assert_eq!(
+            unsafe { wasm_ms_edit_utf16(handle, 0, 0, 1, 0, std::ptr::null(), 0) },
+            0
+        );
+        assert_eq!(wasm_ms_read_slice(handle, 0, 0, u32::MAX), 0);
+        assert_eq!(read_result_string(), "🚀乙");
+
+        // Freeing handle invalidates all 5 exports.
+        assert_eq!(wasm_manuscript_session_free(handle), 0);
+        assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 0), u32::MAX);
+        assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 0), u32::MAX);
+        assert_eq!(wasm_ms_read_slice(handle, 0, 0, u32::MAX), 1);
+        assert_eq!(
+            unsafe { wasm_ms_map_coords(handle, 0, 0, scratch, 0) },
+            1
+        );
+        assert_eq!(
+            unsafe { wasm_ms_edit_utf16(handle, 0, 0, 0, 0, std::ptr::null(), 0) },
+            1
+        );
     }
 }

@@ -30,7 +30,9 @@ use protection::Detached;
 pub use protection::Direction;
 pub use review::{Cell, Pairing, ReviewLink};
 pub use review::{MemoryRow, ReviewSlice, UnitStats};
-pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step, UnitPosition};
+pub use session::{
+    Focus, ManuscriptSession, ReviewDelta, Splice, Step, UnitPosition, Utf16Splice,
+};
 pub type Span = [usize; 2];
 // A span is a list in both bindings. Serde arrays otherwise become
 // tuples in Python, including inside focus, edit and delivery records.
@@ -295,6 +297,7 @@ struct Document {
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
     target_index: OnceLock<Arc<TargetIndex>>,
+    body_digest: OnceLock<String>,
 }
 
 // Raw offsets can be negative when the gap moves left. Wrapping addition
@@ -503,6 +506,13 @@ impl Document {
     fn invalidate_caches(&mut self) {
         self.target_index = OnceLock::new();
     }
+    pub(super) fn invalidate_body_digest(&mut self) {
+        self.body_digest = OnceLock::new();
+    }
+    pub(super) fn body_digest(&self) -> &str {
+        self.body_digest
+            .get_or_init(|| state::digest(&self.source, &self.target))
+    }
 
     fn target_index(&self) -> &Arc<TargetIndex> {
         self.target_index.get_or_init(|| {
@@ -563,6 +573,7 @@ impl Document {
             tickets: Arc::default(),
             inferred: false,
             target_index: OnceLock::new(),
+            body_digest: OnceLock::new(),
         })
     }
 
@@ -621,6 +632,7 @@ impl Document {
     fn replace_target(&mut self, target: String, seeds: Vec<Seed>) -> Result<()> {
         let prior = std::mem::take(&mut self.units);
         self.target = Rope::from_str(&target);
+        self.invalidate_body_digest();
         self.tickets = Arc::default();
         self.detached = Arc::default();
         self.cut = None;

@@ -996,6 +996,7 @@ impl Document {
         if let Some(body) = blank {
             self.inferred = false;
             self.target = Rope::from_str(&body);
+            self.invalidate_body_digest();
             edits.push([0, size, live]);
         }
         let changes = review::Changes::new(edits)?;

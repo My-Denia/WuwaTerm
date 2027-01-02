@@ -281,15 +281,28 @@ mod tests {
             TermPattern::new("技能".into(), 2),
         ];
         let ac = AhoCorasick::build(patterns.clone());
-        // Prefix > 4096 scalars forces the BTreeMap fallback path.
-        let mut long_text = "甲".repeat(4200);
-        long_text.push_str("声骸技能和声骸");
-        let got_ac = ac.scan_and_select(&long_text);
-        let got_naive = select_longest_non_overlapping(find_all_naive(&patterns, &long_text), &patterns);
-        assert_eq!(got_ac, got_naive);
-        let triples: Vec<(usize, usize, usize)> =
-            got_ac.iter().map(|m| (m.start, m.end, m.order)).collect();
-        assert_eq!(triples, vec![(4200, 4204, 1), (4205, 4207, 0)]);
+        // Cover stack bitmap (<= 4096), heap bitmap straddling 4096, mid-range
+        // (~11k), exact 65536 ceiling, and BTreeMap (> 65536).
+        for prefix_len in [100usize, 4095, 4200, 11_000, 65_529, 66_000] {
+            let mut long_text = "甲".repeat(prefix_len);
+            long_text.push_str("声骸技能和声骸");
+            let got_ac = ac.scan_and_select(&long_text);
+            let got_naive = select_longest_non_overlapping(
+                find_all_naive(&patterns, &long_text),
+                &patterns,
+            );
+            assert_eq!(got_ac, got_naive, "prefix_len={prefix_len}");
+            let triples: Vec<(usize, usize, usize)> =
+                got_ac.iter().map(|m| (m.start, m.end, m.order)).collect();
+            assert_eq!(
+                triples,
+                vec![
+                    (prefix_len, prefix_len + 4, 1),
+                    (prefix_len + 5, prefix_len + 7, 0),
+                ],
+                "prefix_len={prefix_len}"
+            );
+        }
     }
 
     #[test]

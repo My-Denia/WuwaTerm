@@ -15,6 +15,14 @@ pub struct Splice {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Utf16Splice {
+    pub side: Side,
+    pub from_u16: usize,
+    pub to_u16: usize,
+    pub text: String,
+}
+
 /// Relative to the last requested review partition. A structural change
 /// invalidates window indices, otherwise only the listed projections changed.
 #[derive(Debug, Default, Serialize)]
@@ -38,6 +46,87 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewDelta>,
     pub splices: Vec<Splice>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub utf16_splices: Vec<Utf16Splice>,
+}
+
+pub(super) fn compute_utf16_splices(
+    mut bodies: [Rope; 2],
+    splices: &[Splice],
+) -> Vec<Utf16Splice> {
+    if splices.is_empty() {
+        return vec![];
+    }
+    let last = splices.len() - 1;
+    let mut out = Vec::with_capacity(splices.len());
+    for (idx, e) in splices.iter().enumerate() {
+        let body = &mut bodies[e.side as usize];
+        let (from_u16, to_u16) = if body.len_chars() == body.len_utf16_cu() {
+            (e.start, e.end)
+        } else {
+            (body.char_to_utf16_cu(e.start), body.char_to_utf16_cu(e.end))
+        };
+        out.push(Utf16Splice {
+            side: e.side,
+            from_u16,
+            to_u16,
+            text: e.text.clone(),
+        });
+        if idx < last {
+            e.apply(body);
+        }
+    }
+    out
+}
+
+pub(super) fn resolve_utf16_offset(body: &Rope, utf16: usize) -> Result<usize> {
+    let total_u16 = body.len_utf16_cu();
+    if utf16 > total_u16 {
+        return Err(INVALID.into());
+    }
+    if body.len_chars() == total_u16 {
+        return Ok(utf16);
+    }
+    let scalar = body.utf16_cu_to_char(utf16);
+    if body.char_to_utf16_cu(scalar) != utf16 {
+        return Err("utf16 offset splits surrogate pair".into());
+    }
+    Ok(scalar)
+}
+
+pub(super) fn resolve_utf16_edits(doc: &Document, mut edits: Vec<Edit>) -> Result<Vec<Edit>> {
+    if edits.is_empty() {
+        return Err(INVALID.into());
+    }
+    if edits.len() == 1 {
+        let e = &mut edits[0];
+        if e.start > e.end {
+            return Err(INVALID.into());
+        }
+        let body = doc.body(e.side);
+        e.start = resolve_utf16_offset(body, e.start)?;
+        e.end = resolve_utf16_offset(body, e.end)?;
+        return Ok(edits);
+    }
+    let mut bodies = [doc.source.clone(), doc.target.clone()];
+    let last = edits.len() - 1;
+    for (idx, e) in edits.iter_mut().enumerate() {
+        if e.start > e.end {
+            return Err(INVALID.into());
+        }
+        let body = &mut bodies[e.side as usize];
+        e.start = resolve_utf16_offset(body, e.start)?;
+        e.end = resolve_utf16_offset(body, e.end)?;
+        if idx < last {
+            if e.start != e.end {
+                body.remove(e.start..e.end);
+            }
+            if !e.text.is_empty() {
+                body.insert(e.start, &e.text);
+            }
+        }
+    }
+    Ok(edits)
 }
 
 impl Edit {
@@ -132,6 +221,7 @@ pub struct ManuscriptSession {
     summary: OnceLock<Vec<usize>>,
     info: OnceLock<ManuscriptInfo>,
     overview: OnceLock<Overview>,
+    state_digest: OnceLock<String>,
     stats: UnitStats,
     review: Option<ReviewTable>,
     journal: VecDeque<Transaction>,
@@ -182,6 +272,7 @@ impl ManuscriptSession {
             summary: OnceLock::new(),
             info: OnceLock::new(),
             overview: OnceLock::new(),
+            state_digest: OnceLock::new(),
             review: None,
             journal: VecDeque::new(),
             redo: VecDeque::new(),
@@ -201,6 +292,58 @@ impl ManuscriptSession {
     }
     pub fn step_id(&self) -> u64 {
         self.step
+    }
+    pub fn state_digest(&self) -> &str {
+        self.state_digest.get_or_init(|| self.doc.state_digest())
+    }
+    pub fn text_len(&self, side: Side) -> usize {
+        self.doc.body(side).len_chars()
+    }
+    pub fn text_len_utf16(&self, side: Side) -> usize {
+        self.doc.body(side).len_utf16_cu()
+    }
+    pub fn read_text(&self, side: Side) -> String {
+        self.doc.body(side).to_string()
+    }
+    pub fn read_slice(&self, side: Side, start_scalar: usize, end_scalar: usize) -> Result<String> {
+        let body = self.doc.body(side);
+        if start_scalar > end_scalar || end_scalar > body.len_chars() {
+            return Err(INVALID.into());
+        }
+        Ok(body.slice(start_scalar..end_scalar).to_string())
+    }
+    pub fn write_slice_utf8(
+        &self,
+        side: Side,
+        start_scalar: usize,
+        end_scalar: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let body = self.doc.body(side);
+        if start_scalar > end_scalar || end_scalar > body.len_chars() {
+            return Err(INVALID.into());
+        }
+        let slice = body.slice(start_scalar..end_scalar);
+        out.clear();
+        out.reserve(slice.len_bytes());
+        for chunk in slice.chunks() {
+            out.extend_from_slice(chunk.as_bytes());
+        }
+        Ok(())
+    }
+    pub fn utf16_to_scalar(&self, side: Side, utf16: usize) -> Result<usize> {
+        resolve_utf16_offset(self.doc.body(side), utf16)
+    }
+    pub fn scalar_to_utf16(&self, side: Side, scalar: usize) -> Result<usize> {
+        let body = self.doc.body(side);
+        let total_chars = body.len_chars();
+        if scalar > total_chars {
+            return Err(INVALID.into());
+        }
+        if total_chars == body.len_utf16_cu() {
+            return Ok(scalar);
+        }
+        Ok(body.char_to_utf16_cu(scalar))
     }
     pub fn save_state_json(&self, draft: bool) -> Result<String> {
         self.doc.materialized().save(draft)
@@ -299,6 +442,7 @@ impl ManuscriptSession {
     ) {
         self.info.take();
         self.overview.take();
+        self.state_digest.take();
         let mut scratch =
             (splices.len() > 1).then(|| [self.doc.source.clone(), self.doc.target.clone()]);
         for e in splices.iter_mut().rev() {
@@ -330,6 +474,9 @@ impl ManuscriptSession {
                         Target => swap(&mut u.t, &mut other.t),
                     }
                     self.stats.adjust(u, true);
+                }
+                if e.start != e.end || !e.text.is_empty() {
+                    doc.invalidate_body_digest();
                 }
                 let (body, chars) = match e.side {
                     Source => (&mut doc.source, &mut self.stats.source_non_ws_chars),
@@ -366,6 +513,48 @@ impl ManuscriptSession {
 
     pub fn edit(&mut self, edit: Edit, coalesce: bool) -> Result<Step> {
         self.edit_batch(vec![edit], coalesce)
+    }
+    pub fn edit_utf16(
+        &mut self,
+        side: Side,
+        from_u16: usize,
+        to_u16: usize,
+        text: String,
+        coalesce: bool,
+    ) -> Result<Step> {
+        self.edit_utf16_with_flags(side, from_u16, to_u16, text, coalesce, false, false)
+    }
+    pub fn edit_utf16_with_flags(
+        &mut self,
+        side: Side,
+        from_u16: usize,
+        to_u16: usize,
+        text: String,
+        coalesce: bool,
+        pasted: bool,
+        inferred: bool,
+    ) -> Result<Step> {
+        if from_u16 > to_u16 {
+            return Err(INVALID.into());
+        }
+        let start = self.utf16_to_scalar(side, from_u16)?;
+        let end = self.utf16_to_scalar(side, to_u16)?;
+        self.edit(
+            Edit {
+                side,
+                start,
+                end,
+                text,
+                transfer: None,
+                pasted,
+                inferred,
+            },
+            coalesce,
+        )
+    }
+    pub fn edit_batch_utf16(&mut self, edits: Vec<Edit>, coalesce: bool) -> Result<Step> {
+        let resolved = resolve_utf16_edits(&self.doc, edits)?;
+        self.edit_batch(resolved, coalesce)
     }
     pub fn edit_batch(&mut self, edits: Vec<Edit>, coalesce: bool) -> Result<Step> {
         if edits.is_empty() {
@@ -427,7 +616,7 @@ impl ManuscriptSession {
             if *start != self.step {
                 let first = &mut self.journal.back_mut().unwrap().changes[0];
                 first.splices.extend(splices);
-                return self.finish(self.step, delta, review, vec![]);
+                return self.finish(self.step, delta, review, vec![], vec![]);
             }
         }
         let change = |entry, splices| Change {
@@ -444,7 +633,7 @@ impl ManuscriptSession {
         if !last.extend_typing(&entry, &delta, &splices[0]) {
             changes.push(change(entry, splices));
         }
-        self.finish(self.step, delta, review, vec![])
+        self.finish(self.step, delta, review, vec![], vec![])
     }
 
     /// Reserve a transaction for client metadata without touching the manuscript.
@@ -457,7 +646,7 @@ impl ManuscriptSession {
         let mut changes = vec![];
         if let Some((start, _)) = &self.group {
             if *start != self.step {
-                return self.finish(self.step, delta, review, vec![]);
+                return self.finish(self.step, delta, review, vec![], vec![]);
             }
             // Reserve the group's receipt before a legacy void write such
             // as mark(). Subsequent edits use the normal group snapshot.
@@ -496,7 +685,7 @@ impl ManuscriptSession {
         let evicted =
             (self.journal.len() > HISTORY).then(|| self.journal.pop_front().unwrap().after);
         let truncated = self.redo.drain(..).rev().map(|r| r.after).collect();
-        let mut step = self.finish(self.step, delta, review, vec![]);
+        let mut step = self.finish(self.step, delta, review, vec![], vec![]);
         step.evicted_tx_ids.extend(evicted);
         step.truncated_tx_ids = truncated;
         step
@@ -508,6 +697,7 @@ impl ManuscriptSession {
         delta: EditDelta,
         review: Option<ReviewDelta>,
         splices: Vec<Splice>,
+        utf16_splices: Vec<Utf16Splice>,
     ) -> Step {
         Step {
             step_id: self.step,
@@ -521,6 +711,7 @@ impl ManuscriptSession {
             delta,
             review,
             splices,
+            utf16_splices,
         }
     }
 
@@ -559,6 +750,7 @@ impl ManuscriptSession {
             at = dest(r);
         }
         let before = reindex.then(|| self.doc.units.clone());
+        let before_bodies = [self.doc.source.clone(), self.doc.target.clone()];
         let mut touched = HashSet::new();
         let mut changed = vec![];
         let mut splices: Vec<Splice> = vec![];
@@ -617,7 +809,8 @@ impl ManuscriptSession {
                 ..Default::default()
             }
         };
-        Ok(self.finish(tx_id, delta, review, splices))
+        let utf16_splices = compute_utf16_splices(before_bodies, &splices);
+        Ok(self.finish(tx_id, delta, review, splices, utf16_splices))
     }
 }
 

@@ -206,10 +206,15 @@ pub(crate) fn parse_rfc4180_rows(
     body: &str,
     delimiter: u8,
 ) -> Result<(Vec<Rfc4180Row<'_>>, bool), StructuredError> {
+    if body.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    const INITIAL_SCRATCH_CAP: usize = 4096;
     let mut reader = ReaderBuilder::new().delimiter(delimiter).build();
-    // Decoding only removes bytes. One bounded buffer covers even a field
-    // spanning the entire input, and only escaped values need owned storage.
-    let mut scratch = vec![0; body.len()];
+    // Start with a 4 KiB scratch buffer (or smaller for tiny inputs) and
+    // double on `OutputFull`, avoiding whole-file scratch allocation while
+    // still keeping escaped-value decoding single-pass.
+    let mut scratch = vec![0u8; body.len().saturating_add(1).min(INITIAL_SCRATCH_CAP)];
     let mut rows = Vec::new();
     let mut pos = 0;
     let mut line = 1;
@@ -221,18 +226,35 @@ pub(crate) fn parse_rfc4180_rows(
         // strip a caller-retained BOM and skip empty physical records.
         reader.read_field(&[delimiter], &mut [0]);
         let row_eol = loop {
-            let (result, consumed, written) =
-                reader.read_field(&body.as_bytes()[pos..], &mut scratch);
             let raw_start = pos;
-            pos += consumed;
+            let mut total_written = 0usize;
+            let result = loop {
+                let (res, consumed, written) =
+                    reader.read_field(&body.as_bytes()[pos..], &mut scratch[total_written..]);
+                pos += consumed;
+                total_written += written;
+                match res {
+                    ReadFieldResult::OutputFull => {
+                        let next_len = scratch
+                            .len()
+                            .saturating_mul(2)
+                            .max(total_written.saturating_add(1))
+                            .max(INITIAL_SCRATCH_CAP);
+                        scratch.resize(next_len, 0);
+                    }
+                    other => break other,
+                }
+            };
+            let total_consumed = pos - raw_start;
             // A terminated field includes its delimiter or the first EOL byte.
             // At EOF the final field can also be empty after a delimiter.
             let raw_end = match result {
-                ReadFieldResult::Field { .. } if consumed > 0 => pos - 1,
+                ReadFieldResult::Field { .. } if total_consumed > 0 => pos - 1,
                 ReadFieldResult::InputEmpty | ReadFieldResult::Field { .. } => pos,
                 _ => return Err(StructuredError::with_line("structured_invalid_csv", line)),
             };
-            let value = cell_value(&body[raw_start..raw_end], &scratch[..written], &mut line)?;
+            let value =
+                cell_value(&body[raw_start..raw_end], &scratch[..total_written], &mut line)?;
             cells.push(Rfc4180Cell {
                 raw_start,
                 raw_end,
