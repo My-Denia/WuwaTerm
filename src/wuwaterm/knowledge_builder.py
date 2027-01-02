@@ -76,6 +76,7 @@ from .knowledge_db import (
 )
 from .knowledge_mining import MiningResult, mine_aligned_corpus
 from .normalize import CJK_RE, LATIN_RE, TAG_RE, normalize_text
+from .term_matching import strip_corner_brackets
 
 
 class KnowledgeBuildError(RuntimeError):
@@ -1363,13 +1364,6 @@ class _CompiledAtomicFact:
     source: str
 
 
-def _strip_corner_brackets(text: str) -> str:
-    stripped = text.strip()
-    if stripped.startswith("【") and stripped.endswith("】") and len(stripped) > 2:
-        return stripped[1:-1].strip()
-    return stripped
-
-
 def _compile_atomic_facts(
     root: Path,
     maps: RawTextMaps,
@@ -1384,33 +1378,25 @@ def _compile_atomic_facts(
     def label(names: tuple[str, str]) -> str:
         return f"{names[0]}({names[1]})"
 
-    # Authoritative official term pairs (term:* entities) take priority over
-    # heuristic regex alignment in roleskillfighttrick descriptions.
+    # Authoritative term:* pairs take priority over regex alignment in fight tricks.
     term_zh_to_en: dict[str, list[str]] = defaultdict(list)
     term_en_to_zh: dict[str, set[str]] = defaultdict(set)
     for spec in entities:
         if spec.entity_type != "term" and not spec.entity_id.startswith("term:"):
             continue
-        szh = _strip_corner_brackets(spec.zh)
-        sen = _strip_corner_brackets(spec.en)
+        szh, sen = strip_corner_brackets(spec.zh), strip_corner_brackets(spec.en)
         if szh and sen:
             if sen not in term_zh_to_en[szh]:
                 term_zh_to_en[szh].append(sen)
-            term_en_to_zh[sen.casefold()].add(szh)
+            for form in (sen, *plural_forms(sen)):
+                term_en_to_zh[form.casefold()].add(szh)
 
     def _compatible_with_official_term(cand_zh: str, cand_en: str) -> bool:
-        expected_ens = term_zh_to_en.get(cand_zh)
-        if expected_ens:
-            cand_en_cf = cand_en.casefold()
-            allowed_en = {
-                form.casefold()
-                for official_en in expected_ens
-                for form in (official_en, *plural_forms(official_en))
-            }
-            if cand_en_cf not in allowed_en:
+        en_cf = cand_en.casefold()
+        if expected_ens := term_zh_to_en.get(cand_zh):
+            if en_cf not in {f.casefold() for e in expected_ens for f in (e, *plural_forms(e))}:
                 return False
-        expected_zhs = term_en_to_zh.get(cand_en.casefold())
-        if expected_zhs and cand_zh not in expected_zhs:
+        if (expected_zhs := term_en_to_zh.get(en_cf)) and cand_zh not in expected_zhs:
             return False
         return True
 
@@ -1446,12 +1432,15 @@ def _compile_atomic_facts(
         for sid in trick.get("SkillDesc") or ():
             key = inputs.get(str(sid), {}).get("Description")
             zh, en, raw_zh, raw_en = _clean_pair(key, maps.zh.texts, maps.en.texts)
-            left_ordered = list(dict.fromkeys(re.findall(r"【([一-鿿]{2,10})】", zh)))
+            left_ordered = list(dict.fromkeys(re.findall(r"【([一-鿿·]{2,12})】", zh)))
             # 1. Prefer exact official term:* entity pairings verified on both sides.
             matched_official = False
             for cand_zh in left_ordered:
                 for official_en in term_zh_to_en.get(cand_zh, ()):
-                    if re.search(rf"\b{re.escape(official_en)}\b", en, re.IGNORECASE):
+                    if any(
+                        re.search(rf"\b{re.escape(form)}\b", en, re.IGNORECASE)
+                        for form in (official_en, *plural_forms(official_en))
+                    ):
                         term = (cand_zh, official_en)
                         if len(f"{label(role_name)}战斗机制：" + " / ".join(map(label, (*terms, term)))) <= 75:
                             terms[term] = str(sid)

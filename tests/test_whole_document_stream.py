@@ -512,7 +512,7 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
 def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
     enable_llm_env(monkeypatch)
     full_src, src_groups, tgt_groups = _build_5group_doc()
-    src2 = "\n\n".join(src_groups[:2])
+    src3 = "\n\n".join(src_groups[:3])
     service = build_term_service(sample_db)
 
     async def scenario():
@@ -526,7 +526,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/event-stream"},
-                    stream=_Stream(_chunks_for(tgt_groups, [0, 1]), gate=release),
+                    stream=_Stream(_chunks_for(tgt_groups, [0, 1, 2]), gate=release),
                 )
             return httpx.Response(
                 200,
@@ -542,7 +542,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
             yield DocumentRuntime(service, tr)
 
         async def run_long():
-            async with aclosing(document_events(DocumentRequest(src2, False), acquire)) as evs:
+            async with aclosing(document_events(DocumentRequest(src3, False), acquire)) as evs:
                 return [event async for event in evs if isinstance(event, (CompletedSegment, Complete))]
 
         tasks = [asyncio.create_task(run_long()) for _ in range(2)]
@@ -557,8 +557,8 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
 
             release.set()
             for events in await asyncio.gather(*tasks):
-                assert events[-1] == Complete(1)
-                assert [(e.unit.index, e.done.target) for e in events[:-1]] == list(enumerate(tgt_groups[:2]))
+                assert events[-1] == Complete(2)
+                assert [(e.unit.index, e.done.target) for e in events[:-1]] == list(enumerate(tgt_groups[:3]))
         finally:
             release.set()
             for task in tasks:
@@ -1060,3 +1060,112 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     assert events[-1].reason == "error"
     assert events[-1].error is not None
     assert events[-1].error.error_code == "llm_unavailable"
+
+
+@pytest.mark.parametrize("max_units", [None, 1], ids=["batch", "plain_single"])
+def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
+    tmp_path, monkeypatch, max_units
+) -> None:
+    """Two 7-group docs sharing identical neutral groups must not collide in TranslationCache,
+    and per-unit prompt_references must project strictly onto each segment's source span."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
+            TermRecord("resonator", "fixture", "2", "2", "莫宁", "Mornye"),
+            TermRecord("core_term", "fixture", "3", "3", "抓拍", "Snapshot"),
+        ],
+    )
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+
+    # 7 groups (~7,200 chars > WHOLE_DOC_BATCH_CHAR_LIMIT=5,000) triggering pinned doc prefix.
+    g0 = "Snapshot mode records the quiet horizon. " + ("Calm waves drift past the harbor pier. " * 25)
+    neutral = [
+        f"Section {i}: " + ("She paused beside the lantern while mist settled over the pier. " * 16)
+        for i in range(1, 6)
+    ]
+    g6_jinhsi = "Jinhsi stepped forward quietly. " + ("The breeze lingered above the courtyard. " * 25)
+    g6_mornye = "Mornye stepped forward quietly. " + ("The breeze lingered above the courtyard. " * 25)
+    doc_jinhsi = "\n\n".join([g0, *neutral, g6_jinhsi])
+    doc_mornye = "\n\n".join([g0, *neutral, g6_mornye])
+
+    seen_requests: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sys_msg, user_msg = body["messages"][0]["content"], body["messages"][1]["content"]
+        seen_requests.append((sys_msg, user_msg))
+        tag = "JH" if "Jinhsi -> 今汐" in user_msg else ("MN" if "Mornye -> 莫宁" in user_msg else "NONE")
+        src = translation_source(user_msg)
+        paras = [f"[{tag}] {p[:18]}" for p in src.split("\n\n")]
+        out = "\n\n".join(paras)
+        if body.get("stream"):
+            chunks = [_sse_chunk(out), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks))
+        return httpx.Response(200, json={"choices": [{"message": {"content": out}, "finish_reason": "stop"}]})
+
+    async def run_doc(source: str) -> list[CompletedSegment]:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, True, include_prompt_references=True, document_memory=True, max_units=max_units
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        return segs
+
+    try:
+        segs_a = asyncio.run(run_doc(doc_jinhsi))
+        calls_after_a = len(seen_requests)
+        assert calls_after_a == 1 if max_units == 1 else calls_after_a >= 2
+        # All batches/units of Doc A share identical system message and pinned <reference> prefix.
+        ref_prefix_a = seen_requests[0][1].split("</reference>")[0] + "</reference>"
+        for sys_m, usr_m in seen_requests:
+            assert sys_m == seen_requests[0][0]
+            assert usr_m.startswith(ref_prefix_a)
+
+        # Doc B shares groups 0..5 verbatim with Doc A; cache MUST NOT return Doc A's [JH] translations!
+        segs_b = asyncio.run(run_doc(doc_mornye))
+        calls_after_b = len(seen_requests)
+        assert calls_after_b > calls_after_a
+
+        # Repeating Doc A hits TranslationCache with 0 additional LLM calls.
+        segs_a_again = asyncio.run(run_doc(doc_jinhsi))
+        assert len(seen_requests) == calls_after_b
+    finally:
+        service.close()
+
+    assert all(s.done.target.startswith("[JH]") for s in segs_a)
+    assert all(s.done.target.startswith("[MN]") for s in segs_b)
+    assert [s.done.target for s in segs_a_again] == [s.done.target for s in segs_a]
+
+    # Per-unit receipt projection: Group 0 has Snapshot only (no Jinhsi/Mornye leak), Group 1 is empty, Group 6 has resonator only.
+    def sources(seg: CompletedSegment) -> list[str]:
+        return [item["source"] for item in (seg.result.prompt_references or {}).get("items", ())]
+
+    assert sources(segs_a[0]) == ["Snapshot"]
+    assert sources(segs_b[0]) == ["Snapshot"]
+    if len(segs_a) >= 2:
+        assert "Jinhsi" not in sources(segs_a[0])
+        assert "Mornye" not in sources(segs_b[0])
+        assert sources(segs_a[-1]) == ["Jinhsi"]
+        assert sources(segs_b[-1]) == ["Mornye"]

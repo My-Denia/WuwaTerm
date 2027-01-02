@@ -63,9 +63,10 @@ def test_protected_translation_preserves_structure_and_deduplicates_references(
     assert asyncio.run(run()) == "椿的红椿蕊，今汐<b>椿和今汐</b>声骸&amp;椿"
     (call,) = calls
     system, user = call["messages"]
-    assert system["content"].count("椿 -> Camellya [共鸣者]") == 1
-    assert "今汐 -> Jinhsi" in system["content"]
-    assert "声骸 -> Echo" in system["content"]
+    assert user["content"].count("椿 -> Camellya [共鸣者]") == 1
+    assert "今汐 -> Jinhsi" in user["content"]
+    assert "声骸 -> Echo" in user["content"]
+    assert "椿 -> Camellya" not in system["content"]
     assert user["content"].count("__WUWA_HTML_") == 3
     assert "__WUWA_TERM_" not in user["content"]
 

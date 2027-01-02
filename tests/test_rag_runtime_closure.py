@@ -2153,4 +2153,4 @@ def test_knowledge_query_abstention_is_independent_of_soft_translation_reference
     assert tr_resp.status_code == 200
     assert set(tr_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert len(captured) == 1
-    assert "Discord -> 异响空灵 [武器]" in captured[0]["messages"][0]["content"]
+    assert "Discord -> 异响空灵 [武器]" in captured[0]["messages"][1]["content"]

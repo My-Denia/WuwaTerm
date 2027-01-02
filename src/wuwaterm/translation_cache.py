@@ -293,6 +293,7 @@ def build_translation_cache_key(
     knowledge_scope: KnowledgeReadScope | None = None,
     group_memory_references: Any = None,
     retranslation: str | None = None,
+    pinned_prefix_digest: str | None = None,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -376,4 +377,6 @@ def build_translation_cache_key(
     # that action still has to match the complete prompt and service identity.
     if retranslation:
         key_payload["retranslation"] = retranslation
+    if pinned_prefix_digest is not None:
+        key_payload["pinned_prefix_digest"] = pinned_prefix_digest
     return sha256_bytes(canonical_json(key_payload))

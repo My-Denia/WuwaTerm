@@ -805,9 +805,10 @@ def test_skipped_single_character_name_is_still_offered_as_a_reference(single_na
     unit = SentenceTranslator(single_name_db)._prepare_unit(text, to_chinese=False)
     assert unit.model_text == text
     assert ("椿", "椿", "Camellya", "resonator") in {(ref.source, ref.zh, ref.en, ref.category) for ref in unit.references}
-    # Ordinary single-char mention without name syntax is filtered out under A1+.
-    ordinary = SentenceTranslator(single_name_db)._prepare_unit("院子里的椿是蓝色的。", to_chinese=False)
-    assert ("椿", "椿", "Camellya", "resonator") not in {(ref.source, ref.zh, ref.en, ref.category) for ref in ordinary.references}
+    # Ordinary CJK compounds containing the single character are filtered out under A1+.
+    for compound in ("香椿很好吃。", "院子里的椿树很茂盛。"):
+        ordinary = SentenceTranslator(single_name_db)._prepare_unit(compound, to_chinese=False)
+        assert ("椿", "椿", "Camellya", "resonator") not in {(ref.source, ref.zh, ref.en, ref.category) for ref in ordinary.references}
 
 
 @pytest.mark.parametrize("text", ["心·蕾", "释放「椿·蕾」", "红·椿", "红·椿绽放"])
@@ -859,8 +860,10 @@ def test_html_single_character_visible_adjacency(monkeypatch, single_name_db, ht
     translator = SentenceTranslator(single_name_db)
     locked = translator._lock_terms(_strip_markup(html_text))
     assert locked.restore(locked.locked_text) == _strip_markup(expected)
-    # The model sees the candidate even when the dictionary would decline it.
-    assert _protected_request(monkeypatch, translator, html_text) == ([("椿", "Camellya")], html_text)
+    # Single-character CJK names obey classify_single_character_mention on visible text:
+    # compounds like 香椿/椿树 are suppressed, standalone mentions are admitted.
+    expected_pairs = [("椿", "Camellya")] if "Camellya" in expected else []
+    assert _protected_request(monkeypatch, translator, html_text) == (expected_pairs, html_text)
 
 
 def test_html_split_term_is_a_reference_without_replacing_either_segment(monkeypatch, sample_db):
@@ -884,7 +887,10 @@ def test_html_cjk_boundaries_use_visible_context_across_tags_and_entities(monkey
     visible = _strip_markup(html)
     assert _locked_zh(translator, visible) == expected
     pairs, rendered = _protected_request(monkeypatch, translator, html)
-    assert {zh for zh, _ in pairs} == {term for term in ("今汐", "声骸", "安可", "椿") if term in visible}
+    expected_refs = {term for term in ("今汐", "声骸", "安可") if term in visible}
+    if "椿" in visible and "香椿" not in visible:
+        expected_refs.add("椿")
+    assert {zh for zh, _ in pairs} == expected_refs
     assert rendered == html
 
 
@@ -1366,8 +1372,8 @@ def test_prepared_fullwidth_title_and_nfkc_expansion(nfkc_surface_db, monkeypatc
 
     result, payload = _reference_payload(monkeypatch, nfkc_surface_db, source, "notes", to_chinese=False)
     assert result == "notes" and translation_source(payload["messages"][1]["content"]) == source
-    assert f"{NFKC_TITLE_ZH} -> {NFKC_TITLE_EN}" in payload["messages"][0]["content"]
-    assert payload["messages"][0]["content"].count(NFKC_TITLE_ZH) == 1
+    assert f"{NFKC_TITLE_ZH} -> {NFKC_TITLE_EN}" in payload["messages"][1]["content"]
+    assert payload["messages"][1]["content"].count(f"{NFKC_TITLE_ZH} ->") == 1
 
     l3 = translator.lock_terms("㈱店声骸㈱店")
     assert len(l3.locks) == 3 and l3.restore(l3.locked_text) == "Kaisha StoreEchoKaisha Store"

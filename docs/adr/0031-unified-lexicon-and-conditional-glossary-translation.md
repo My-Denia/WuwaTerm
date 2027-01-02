@@ -44,28 +44,37 @@ exposed further data and caching defects:
 
 1. Build a single `UnifiedLexiconScanner` for each validated dictionary and
    companion revision pair, or for the dictionary alone. Strip `【...】`
-   bidirectionally on surfaces, targets, and canonical names. Index all
-   eligible official terms without a hard truncation cap, skipping `*_ctx`
-   noise aliases (while preserving `derived_sonata_short` and non-`_ctx`
-   aliases), conflicting `speaker` variants (preserving standalone
-   `Montelli -> 莫塔里`), ordinary-word/lowercase collisions, and unclassified
-   single-character CJK mentions (via `classify_single_character_mention`).
+   bidirectionally on surfaces, targets, and canonical names. Index eligible
+   official terms without a hard truncation cap, using data-driven filtering
+   rather than hand-maintained stopword lists: skip `*_ctx` noise aliases
+   (keeping `derived_sonata_short`, non-`_ctx` curated aliases, and
+   `community_expression` entities from `knowledge.db`), filter conflicting
+   `speaker` / `mentioned_npc` variants against canonical non-speaker maps
+   (preserving standalone `Montelli -> 莫塔里`), apply `NameBoundary` and
+   ASCII word-boundary checks, exclude ordinary-word/lowercase collisions
+   (while preserving official core terms such as `Echo` and `Shield`), and
+   gate single-character CJK names via `classify_single_character_mention`.
    See [reference selection](../translation-reference-admission.md).
 2. Keep the directional system prompts purely static (~265 tokens each,
-   spanning two 128-token provider cache blocks) with zero hardcoded game
-   patch rules. Move dynamic `<reference>` (`<context_notes>`,
-   `<wuwa_glossary>`, and on-demand 1-line `Forte` disambiguation) to the
-   user message ahead of `<document_context>`, `<previous_context_readonly>`,
-   and `<source>`.
-3. Emit compact domain context cards (`Pronouns`, `term:*`-validated
-   `kb_atomic_facts` strictly for explicitly present resonators/characters,
-   and high-precision WuWa-anchored community mechanics/slang) only when a
-   Wuthering Waves anchor is present.
+   aligned to 128-token provider cache blocks) with zero hardcoded game patch
+   rules. Place dynamic `<reference>` (`<context_notes>`, `<wuwa_glossary>`,
+   and on-demand 1-line `Forte` disambiguation) first in the user message,
+   followed by `<user_glossary>`, `<document_context>`, `<memory_references>`,
+   `<previous_context_readonly>`, conditional `<tag_rules>` (so batch-local
+   inline tags never mutate the system message across batches), and
+   delimiter-escaped `<source>`.
+3. Emit compact domain context cards (`Pronouns` and `term:*`-validated
+   `kb_atomic_facts`) strictly for resonators matched by the boundary-checked
+   lexicon scanner when a Wuthering Waves anchor is present.
 4. Split long documents (>5,000 chars) into balanced medium-window streaming
-   batches (`WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000`) that share one pinned
-   document-level `<reference>` prefix across Batch 1..N for provider prefix
-   cache reuse while keeping per-unit `prompt-references-v1` attribution and
-   `/v1` SSE protocols unchanged.
+   batches (`WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000`). For plain documents with
+   `document_memory=True` in the 5,001–50,000 scalar range, scan the full
+   document once to derive one pinned document-level `<reference>` prefix,
+   project per-unit `prompt-references-v1` receipts from that single scan's
+   matched spans, and include the pinned prefix digest (and KB revision) in
+   both `plain` and `batch` `TranslationCache` keys and single-flight locks.
+   Provider prefix cache reuse on Batch 2+ is best-effort and applies only
+   within that pinned-prefix boundary.
 5. Retire superseded paths in the same change: hardcoded prompt patch rules,
    `SPEAKER_PREFIX_RE` line rewriting, online empty `LockedSentence`
    wrapping/scanning, unused `without_cut_names` / `select_spans_batch` /
@@ -83,19 +92,26 @@ The initial blinded comparison used 46 texts on each model (`6fb6455e` → E1-pr
 | Flash | 70 → 55 | 56 → 37 | 23 → 21 | 24 → 31 | −24.8% |
 | Astra | 20 → 14 | 16 → 11 | 6 → 4 | 33 → 38 | −33.3% |
 
-### 2027-01-02 (Track 1 Exp 1–3, 78 independent bilingual texts, HEAD → A1+)
+### 2027-01-02 (Track 1 Exp 1–3 prototype evaluation, 78 independent bilingual texts)
 
-Cross-family blind evaluation on 78 independent unfamiliar bilingual texts
-(Exp 3 head-to-head on 30 texts across chat, mid-length, and long docs):
+The offline Track 1 prototype (`A1+` vs `HEAD`) was evaluated across 78
+independent unfamiliar bilingual texts (Exp 3 head-to-head on 30 texts across
+chat, mid-length, and long documents):
 
-- Required edits: **−48.4%** vs `HEAD` (20 wins / 7 ties / 3 losses)
-- Objective official 4.0 term fidelity: **99.55%**
-- Player chat official-name errors: **0 / 12**
-- Median TTFT: **−59.5%** (1387.2 ms → 561.5 ms)
-- Long-document Batch 2+ prefix cache hit rate: **49.11%** (vs 0% on `HEAD`)
-- Non-Hsin `心` false recall: **0 docs** (vs 4 on `HEAD`); `Cartethyia` speaker
-  typo leaks: **0 docs** (vs 5 on `HEAD`); real-world concert trap (`A3-09`):
-  **0 glossary terms / 0 domain cards** (vs 18 raw hits on `HEAD`).
+- Prototype required edits: **−48.4%** vs `HEAD` (20 wins / 7 ties / 3 losses)
+- Prototype objective official 4.0 term fidelity: **99.55%**
+- Prototype player chat official-name errors: **0 / 12**
+- Prototype median TTFT: **−59.5%** (1387.2 ms → 561.5 ms)
+- Prototype long-document Batch 2+ prefix cache hit rate: **49.11%** on
+  multi-batch medium-window runs (`HEAD` used 11,000-char single batches for
+  those samples and did not emit Batch 2+ calls).
+
+Production Core implementation replaces the prototype's hand-written stopword
+and slang lists with data-driven `terms.db`/`knowledge.db` filtering, unifies
+single-scan span projection for per-unit receipts, and keys `TranslationCache`
+by the pinned prefix digest; production verification is carried by unit/CI
+tests and zero-call 4.0 dual-DB regression checks rather than re-claiming the
+prototype's live-model scores as direct post-refactor measurements.
 
 ## Consequences and migration
 

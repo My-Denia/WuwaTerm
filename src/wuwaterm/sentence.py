@@ -170,6 +170,7 @@ class _PreparedUnit:
     forte_note: bool
     knowledge_revision: str | None
     has_dictionary_refs: bool
+    receipt_references: tuple[GlossaryReference, ...] | None = None
 
 
 def _reject_unexpected_term_placeholders(source_text: str, translated: str) -> str:
@@ -694,13 +695,20 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
-    ) -> tuple[ScanAnalysis, str | None]:
-        """Scan a full multi-batch document once to pin its <reference> prefix."""
+    ) -> tuple[ScanAnalysis, str | None, str]:
+        """Scan a multi-batch document once to pin its <reference> prefix and cache identity."""
         scanner, revision = self._knowledge_runtime.translation_scanner(
             self.service,
             use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
         )
-        return scanner.analyze(document_source, to_chinese=to_chinese), revision
+        analysis = scanner.analyze(document_source, to_chinese=to_chinese)
+        digest = sha256_bytes(json.dumps({
+            "refs": [(r.source, r.zh, r.en, r.category, r.label, r.entity_id) for r in analysis.references],
+            "cards": list(analysis.domain_cards),
+            "forte": analysis.forte_note,
+            "kb_rev": revision,
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        return analysis, revision, digest
 
     def _prepare_unit(
         self,
@@ -711,10 +719,12 @@ class SentenceTranslator:
         retrieval_mode: str | None = None,
         pinned_analysis: ScanAnalysis | None = None,
         pinned_revision: str | None = None,
+        unit_span: tuple[int, int] | None = None,
     ) -> _PreparedUnit:
         text = _protected_visible_query_text(source) if isinstance(source, ProtectedText) else source
         model_text = source.for_model() if isinstance(source, ProtectedText) else text
         if pinned_analysis is not None:
+            local = pinned_analysis.references_in_range(*unit_span) if unit_span is not None else pinned_analysis.references
             return _PreparedUnit(
                 source=text,
                 model_text=model_text,
@@ -722,7 +732,8 @@ class SentenceTranslator:
                 domain_cards=pinned_analysis.domain_cards,
                 forte_note=pinned_analysis.forte_note,
                 knowledge_revision=pinned_revision,
-                has_dictionary_refs=any(ref.entity_id is None for ref in pinned_analysis.references),
+                has_dictionary_refs=any(ref.entity_id is None for ref in local),
+                receipt_references=local if unit_span is not None else None,
             )
         scanner, revision = self._knowledge_runtime.translation_scanner(
             self.service, use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
@@ -958,6 +969,7 @@ class SentenceTranslator:
         offload: Callable[..., Awaitable[Any]] | None = None,
         pinned_analysis: ScanAnalysis | None = None,
         pinned_revision: str | None = None,
+        unit_span: tuple[int, int] | None = None,
     ) -> tuple[str, bool | None]:
         """Translate after dictionary lookup, returning the prepared text's reference signal."""
         effective_config = self._resolve_llm_config(llm_config)
@@ -989,6 +1001,7 @@ class SentenceTranslator:
             retrieval_mode=retrieval_mode,
             pinned_analysis=pinned_analysis,
             pinned_revision=pinned_revision,
+            unit_span=unit_span,
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         budget = (
@@ -1059,6 +1072,7 @@ class SentenceTranslator:
                 references=unit.references,
                 domain_cards=unit.domain_cards,
                 forte_note=unit.forte_note,
+                receipt_references=unit.receipt_references,
                 before_llm_call=before_llm_call,
                 context=context,
                 execution_budget=execution_budget,
@@ -1518,6 +1532,7 @@ class SentenceTranslator:
         references: Sequence[GlossaryReference] = (),
         domain_cards: Sequence[str] = (),
         forte_note: bool = False,
+        receipt_references: Sequence[GlossaryReference] | None = None,
         before_llm_call: LlmCallGuard | None = None,
         context: TranslationContextProtocol | None = None,
         prompt_suffix: str = "",
@@ -1624,6 +1639,7 @@ class SentenceTranslator:
                     references=references,
                     domain_cards=domain_cards,
                     forte_note=forte_note,
+                    receipt_references=receipt_references,
                     context=context,
                     policy=policy,
                     prompt_suffix=prompt_suffix,
@@ -1752,6 +1768,7 @@ class SentenceTranslator:
         group_memory_references: Sequence[Sequence[MemoryReference]] | None = None,
         pinned_analysis: ScanAnalysis | None = None,
         pinned_revision: str | None = None,
+        group_spans: Sequence[tuple[int, int]] | None = None,
     ) -> PreparedBatchRequest:
         """Scan once and attribute only references sent in the combined prompt."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
@@ -1764,18 +1781,22 @@ class SentenceTranslator:
                 op_budget.check_can_continue()
 
         check_active()
-        scanner, revision = self._knowledge_runtime.translation_scanner(
-            self.service,
-            use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
-        )
-        grouped, batch_analysis = scanner.analyze_groups(
-            group_texts,
-            to_chinese=to_chinese,
-            document_text=source_text if pinned_analysis is None else None,
-        )
+        if pinned_analysis is not None and group_spans is not None:
+            grouped = tuple(pinned_analysis.references_in_range(s, e) for s, e in group_spans)
+            active_analysis, active_revision = pinned_analysis, pinned_revision
+        else:
+            scanner, revision = self._knowledge_runtime.translation_scanner(
+                self.service,
+                use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
+            )
+            grouped, batch_analysis = scanner.analyze_groups(
+                group_texts,
+                to_chinese=to_chinese,
+                document_text=source_text if pinned_analysis is None else None,
+            )
+            active_analysis = pinned_analysis if pinned_analysis is not None else batch_analysis
+            active_revision = pinned_revision if pinned_analysis is not None else revision
         check_active()
-        active_analysis = pinned_analysis if pinned_analysis is not None else batch_analysis
-        active_revision = pinned_revision if pinned_analysis is not None else revision
         units = tuple(
             _PreparedUnit(
                 source=source,
@@ -2094,6 +2115,7 @@ async def _call_llm_async(
     references: Sequence[GlossaryReference] = (),
     domain_cards: Sequence[str] = (),
     forte_note: bool = False,
+    receipt_references: Sequence[GlossaryReference] | None = None,
     context: TranslationContextProtocol | None = None,
     policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
@@ -2132,6 +2154,7 @@ async def _call_llm_async(
             references=references,
             domain_cards=domain_cards,
             forte_note=forte_note,
+            receipt_references=receipt_references,
             context=context,
             timeout_seconds=attempt_timeout,
             policy=policy,
@@ -2162,6 +2185,7 @@ async def _call_llm_async(
             references=references,
             domain_cards=domain_cards,
             forte_note=forte_note,
+            receipt_references=receipt_references,
             context=context,
             timeout_seconds=scoped_attempt_timeout,
             policy=policy,
@@ -2184,6 +2208,7 @@ async def _call_llm_async_with_client(
     references: Sequence[GlossaryReference] = (),
     domain_cards: Sequence[str] = (),
     forte_note: bool = False,
+    receipt_references: Sequence[GlossaryReference] | None = None,
     context: TranslationContextProtocol | None = None,
     timeout_seconds: float | None = None,
     policy: RequestPolicy | None = None,
@@ -2235,10 +2260,20 @@ async def _call_llm_async_with_client(
         **cfg_kwargs,
     )
     collector = prompt_references.current_collector()
+    rendered_for_collector = spec.rendered_prompt_references
+    if receipt_references is not None and collector is not None:
+        rec_by_ref = dict(zip(plan.references, rendered_for_collector.items))
+        allowed = {rec for ref in receipt_references if (rec := rec_by_ref.get(ref)) is not None}
+        items = tuple(
+            item for item in rendered_for_collector.items
+            if item in allowed or item.kind in ("user_glossary", "memory_reference")
+        )
+        rev = rendered_for_collector.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
+        rendered_for_collector = prompt_references.RenderedPromptReferences(items=items, knowledge_revision=rev)
     call_handle = (
         collector.begin_call(
             attempt_kind=spec.attempt_kind,
-            rendered=spec.rendered_prompt_references,
+            rendered=rendered_for_collector,
         )
         if collector is not None
         else None

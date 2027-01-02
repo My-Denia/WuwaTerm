@@ -348,8 +348,8 @@ def test_translation_cache_key_isolates_user_glossary_memory_and_established_ren
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal llm_calls
         llm_calls += 1
-        sys_prompt = json.loads(request.content)["messages"][0]["content"]
-        reply = "User-A phrasing" if "AlphaStyle" in sys_prompt else "User-B phrasing"
+        user_prompt = json.loads(request.content)["messages"][1]["content"]
+        reply = "User-A phrasing" if "AlphaStyle" in user_prompt else "User-B phrasing"
         return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
 
     app, token = _build_api_app(tmp_path / "http", db_path, handler)

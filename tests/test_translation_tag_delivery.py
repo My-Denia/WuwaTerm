@@ -119,23 +119,23 @@ def _plan(source: str) -> TranslationPlan:
 
 
 def test_tag_instruction_is_appended_only_with_tags():
-    tagged = build_translation_prompt(_plan(SOURCE_TAGGED)).messages[0]["content"]
-    assert INLINE_TAG_INSTRUCTION.rstrip("\n") in tagged
-    # The source's own attributes stay in the user message, never the system one.
-    assert "<te href=123>" not in tagged
-
-    plain = build_translation_prompt(_plan("暮色里，灯塔亮着。")).messages[0]["content"]
-    assert INLINE_TAG_INSTRUCTION not in plain
+    tagged_msgs = build_translation_prompt(_plan(SOURCE_TAGGED)).messages
+    plain_msgs = build_translation_prompt(_plan("暮色里，灯塔亮着。")).messages
+    # System prompt stays 100% static across tagged/untagged batches for prefix caching.
+    assert tagged_msgs[0]["content"] == plain_msgs[0]["content"]
+    assert INLINE_TAG_INSTRUCTION.rstrip("\n") in tagged_msgs[1]["content"]
+    assert "<te href=123>" not in tagged_msgs[0]["content"]
+    assert INLINE_TAG_INSTRUCTION not in plain_msgs[1]["content"]
 
 
 def test_ano_reading_instruction_only_for_an_ano_source():
     with_ano = build_translation_prompt(
         _plan("暮色里，<ano=聲態>旧灯塔</ano>亮着。")
-    ).messages[0]["content"]
-    assert ANO_READING_INSTRUCTION in with_ano
-
-    without_ano = build_translation_prompt(_plan(SOURCE_TAGGED)).messages[0]["content"]
-    assert ANO_READING_INSTRUCTION not in without_ano
+    ).messages
+    without_ano = build_translation_prompt(_plan(SOURCE_TAGGED)).messages
+    assert with_ano[0]["content"] == without_ano[0]["content"]
+    assert ANO_READING_INSTRUCTION in with_ano[1]["content"]
+    assert ANO_READING_INSTRUCTION not in without_ano[1]["content"]
 
 
 # --------------------------------------------------------------------------
@@ -422,7 +422,7 @@ def test_a_retry_repeats_the_whole_request_and_keeps_names(tmp_path, short, html
         'Hsin said, "Keep the Tideheart."'
     )
     first, second = llm.bodies
-    assert "Tideheart" in first["messages"][0]["content"]
+    assert "Tideheart" in first["messages"][1]["content"]
     assert second["messages"][0]["content"].startswith(first["messages"][0]["content"])
     assert second["messages"][1:] == first["messages"][1:]
     draft = second["messages"][0]["content"].rpartition("\nDraft: ")[2]
