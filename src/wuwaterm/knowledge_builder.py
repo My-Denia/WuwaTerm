@@ -49,6 +49,7 @@ from .domain_knowledge import (
     is_single_latin_word,
     latin_content_words,
 )
+from .english_plural import plural_forms
 from .knowledge_archive import (
     ArchiveExtractionResult,
     EntityCard,
@@ -1362,8 +1363,18 @@ class _CompiledAtomicFact:
     source: str
 
 
+def _strip_corner_brackets(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("【") and stripped.endswith("】") and len(stripped) > 2:
+        return stripped[1:-1].strip()
+    return stripped
+
+
 def _compile_atomic_facts(
-    root: Path, maps: RawTextMaps,
+    root: Path,
+    maps: RawTextMaps,
+    *,
+    entities: Sequence[EntitySpec] = (),
 ) -> tuple[list[EntitySpec], list[_CompiledAtomicFact]]:
     """Join official rows by id. Never infer a relationship from a noun in prose."""
     def pair(key: object) -> tuple[str, str]:
@@ -1372,6 +1383,36 @@ def _compile_atomic_facts(
 
     def label(names: tuple[str, str]) -> str:
         return f"{names[0]}({names[1]})"
+
+    # Authoritative official term pairs (term:* entities) take priority over
+    # heuristic regex alignment in roleskillfighttrick descriptions.
+    term_zh_to_en: dict[str, list[str]] = defaultdict(list)
+    term_en_to_zh: dict[str, set[str]] = defaultdict(set)
+    for spec in entities:
+        if spec.entity_type != "term" and not spec.entity_id.startswith("term:"):
+            continue
+        szh = _strip_corner_brackets(spec.zh)
+        sen = _strip_corner_brackets(spec.en)
+        if szh and sen:
+            if sen not in term_zh_to_en[szh]:
+                term_zh_to_en[szh].append(sen)
+            term_en_to_zh[sen.casefold()].add(szh)
+
+    def _compatible_with_official_term(cand_zh: str, cand_en: str) -> bool:
+        expected_ens = term_zh_to_en.get(cand_zh)
+        if expected_ens:
+            cand_en_cf = cand_en.casefold()
+            allowed_en = {
+                form.casefold()
+                for official_en in expected_ens
+                for form in (official_en, *plural_forms(official_en))
+            }
+            if cand_en_cf not in allowed_en:
+                return False
+        expected_zhs = term_en_to_zh.get(cand_en.casefold())
+        if expected_zhs and cand_zh not in expected_zhs:
+            return False
+        return True
 
     roles = {}
     facts: list[_CompiledAtomicFact] = []
@@ -1405,9 +1446,22 @@ def _compile_atomic_facts(
         for sid in trick.get("SkillDesc") or ():
             key = inputs.get(str(sid), {}).get("Description")
             zh, en, raw_zh, raw_en = _clean_pair(key, maps.zh.texts, maps.en.texts)
-            # Only align a single distinct marked term on both sides. Some
-            # energy tutorials mark only Chinese, but repeat a recovery clause.
-            left = set(re.findall(r"【([一-鿿]{2,10})】", zh))
+            left_ordered = list(dict.fromkeys(re.findall(r"【([一-鿿]{2,10})】", zh)))
+            # 1. Prefer exact official term:* entity pairings verified on both sides.
+            matched_official = False
+            for cand_zh in left_ordered:
+                for official_en in term_zh_to_en.get(cand_zh, ()):
+                    if re.search(rf"\b{re.escape(official_en)}\b", en, re.IGNORECASE):
+                        term = (cand_zh, official_en)
+                        if len(f"{label(role_name)}战斗机制：" + " / ".join(map(label, (*terms, term)))) <= 75:
+                            terms[term] = str(sid)
+                        matched_official = True
+                        break
+            if matched_official:
+                continue
+            # 2. Heuristic alignment only when no official term:* pair matched,
+            #    cross-checked so regex capture can never contradict term:* entities.
+            left = set(left_ordered)
             right = set(re.findall(r"\[([A-Z][A-Za-z' -]{1,32})\]", en))
             if not right and left:
                 highlights = r"<color=Highlight>([^<>]+)</color>"
@@ -1421,8 +1475,9 @@ def _compile_atomic_facts(
                 re.fullmatch(r"[A-Z][A-Za-z' -]{1,32}", word) for word in right
             ):
                 term = left.pop(), right.pop()
-                if len(f"{label(role_name)}战斗机制：" + " / ".join(map(label, (*terms, term)))) <= 75:
-                    terms[term] = str(sid)
+                if _compatible_with_official_term(*term):
+                    if len(f"{label(role_name)}战斗机制：" + " / ".join(map(label, (*terms, term)))) <= 75:
+                        terms[term] = str(sid)
         if terms:
             facts.append(_CompiledAtomicFact(
                 "combat_mechanic", f"{label(role_name)}战斗机制：" + " / ".join(map(label, terms)),
@@ -2205,7 +2260,9 @@ def build_knowledge_database(
         sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
     # Release the two large in-memory TextMaps before the archive and mining
     # passes, which stream the same files from disk themselves.
-    mentions, atomic_facts = _compile_atomic_facts(root / "BinData", textmaps)
+    mentions, atomic_facts = _compile_atomic_facts(
+        root / "BinData", textmaps, entities=entities
+    )
     del textmaps
     archive_mining = extract_archive_and_mining(root, check_cancelled=check_cancelled)
     produced = {spec.entity_type for spec in entities} | {spec.entity_type for spec in mentions}

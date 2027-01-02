@@ -71,18 +71,19 @@ class _Stream(httpx.AsyncByteStream):
 def _build_5group_doc() -> tuple[str, list[str], list[str]]:
     src_groups, tgt_groups = [], []
     for g in range(5):
-        s_paras = [f"## 第{g+1}章 章节标题 {100 + g}"]
-        t_paras = [f"## Chapter {g+1} Title {100 + g}"]
+        s_lines = [f"## 第{g+1}章 章节标题 {100 + g}"]
+        t_lines = [f"## Chapter {g+1} Title {100 + g}"]
         for p in range(1, 9):
-            s_paras.append(
-                f"这是第{g+1}组第{p}段的正文内容。" + "风吹过海面与山谷，留下清晰的回声。" * 12 + "远山。"
+            s_lines.append(
+                f"这是第{g+1}组第{p}段的正文内容。" + "风吹过海面与山谷，留下清晰的回声。" * 6 + "远山。"
             )
-            t_paras.append(
+            t_lines.append(
                 (f"This is group {g+1} paragraph {p} body text. " + "Wind crosses the sea and valley. " * 4).strip()
             )
-        src_groups.append("\n\n".join(s_paras))
-        tgt_groups.append("\n\n".join(t_paras))
+        src_groups.append("\n".join(s_lines))
+        tgt_groups.append("\n".join(t_lines))
     full_src = "\n\n".join(src_groups)
+    assert len(full_src) <= WHOLE_DOC_BATCH_CHAR_LIMIT
     segs = segment_text(full_src, limit=SEGMENT_LIMIT)
     assert len(segs) == 5 and all(full_src[s.core_start : s.core_end] == g for s, g in zip(segs, src_groups))
     return full_src, src_groups, tgt_groups
@@ -91,9 +92,14 @@ def _build_5group_doc() -> tuple[str, list[str], list[str]]:
 def _chunks_for(tgt_groups: list[str], indices: list[int], *, finish: str | None = "stop") -> list[bytes]:
     out: list[bytes] = []
     for pos, gi in enumerate(indices):
-        lines = tgt_groups[gi].split("\n\n")
+        lines = tgt_groups[gi].split("\n")
         for li, line in enumerate(lines):
-            sep = "" if (finish is not None and pos == len(indices) - 1 and li == len(lines) - 1) else "\n\n"
+            if li < len(lines) - 1:
+                sep = "\n"
+            elif finish is not None and pos == len(indices) - 1:
+                sep = ""
+            else:
+                sep = "\n\n"
             out.append(_sse_chunk(line + sep))
     if finish is not None:
         out.extend([_sse_chunk("", finish=finish), b"data: [DONE]\n\n"])
@@ -274,9 +280,9 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
             txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
-                g2 = tgt_groups[2].split("\n\n")
+                g2 = tgt_groups[2].split("\n")
                 chunks = _chunks_for(tgt_groups, [0, 1], finish=None) + [
-                    _sse_chunk(g2[0] + "\n\n"), _sse_chunk(g2[1] + "\n\n"),
+                    _sse_chunk(g2[0] + "\n"), _sse_chunk(g2[1] + "\n"),
                     _sse_chunk("", finish="length"), b"data: [DONE]\n\n",
                 ]
                 s = _Stream(chunks)
@@ -315,9 +321,11 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
             txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
-                g2 = tgt_groups[2].split("\n\n")
+                g2 = tgt_groups[2].split("\n")
+                bad_g2 = g2[:2] + g2[3:]
                 chunks = _chunks_for(tgt_groups, [0, 1], finish=None) + [
-                    _sse_chunk(line + "\n\n") for line in (g2[:2] + g2[3:])
+                    _sse_chunk(line + ("\n\n" if i == len(bad_g2) - 1 else "\n"))
+                    for i, line in enumerate(bad_g2)
                 ] + _chunks_for(tgt_groups, [3, 4])
                 s = _Stream(chunks)
                 streams.append(s)
@@ -333,7 +341,8 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         landed, comp = await drive(h_misalign, DocumentRequest(full_src, False))
         assert [d.target for d in landed] == tgt_groups and len(calls) == 3 and all(s.closed for s in streams)
 
-        # 6. max_units=1 preserves single-unit call; >11,000 chars splits into 2 batches.
+        # 6. max_units=1 preserves single-unit call; >5,000 chars splits into 2 balanced batches
+        #    sharing an identical document-level <reference> prefix for provider cache hits.
         single_calls = []
 
         def h_single(req):
@@ -343,14 +352,29 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         landed, comp = await drive(h_single, DocumentRequest(full_src, False, max_units=1))
         assert len(landed) == 1 and single_calls == [src_groups[0]] and comp.reason == "unit_limit"
 
-        big_src = "\n\n".join(src_groups + [src_groups[0].replace("100", "105"), src_groups[1].replace("101", "106")])
+        # Put 今汐 in group 0 and 声骸 in group 6 so only a document-level pinned prefix
+        # carries both across Batch 1 and Batch 2.
+        big_groups = [
+            src_groups[0].replace("远山。", "今汐远望。"),
+            *src_groups[1:],
+            src_groups[0].replace("100", "105"),
+            src_groups[1].replace("101", "106").replace("远山。", "声骸回响。"),
+        ]
+        big_src = "\n\n".join(big_groups)
         assert len(big_src) > WHOLE_DOC_BATCH_CHAR_LIMIT
         big_calls = []
+        big_systems: list[str] = []
+        big_ref_prefixes: list[str] = []
 
         def h_big(req):
             body = json.loads(req.content)
-            txt = translation_source(body["messages"][-1]["content"])
+            sys_msg = body["messages"][0]["content"]
+            user_msg = body["messages"][-1]["content"]
+            txt = translation_source(user_msg)
             big_calls.append(len(txt))
+            big_systems.append(sys_msg)
+            assert "<reference>\n" in user_msg and "</reference>" in user_msg
+            big_ref_prefixes.append(user_msg.partition("</reference>")[0] + "</reference>")
             assert len(txt) <= WHOLE_DOC_BATCH_CHAR_LIMIT
             if body.get("stream"):
                 s = _Stream([_sse_chunk(txt), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
@@ -359,6 +383,9 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
 
         landed, comp = await drive(h_big, DocumentRequest(big_src, False))
         assert len(landed) == 7 and len(big_calls) == 2 and comp.reason is None
+        assert big_systems[0] == big_systems[1]
+        assert big_ref_prefixes[0] == big_ref_prefixes[1]
+        assert "今汐 -> Jinhsi" in big_ref_prefixes[0] and "声骸 -> Echo" in big_ref_prefixes[0]
 
     try:
         asyncio.run(scenario())
@@ -752,8 +779,8 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
             ref_doc,
             to_chinese=False,
         )
-        assert pair1.zh not in {r.source for r in prep_ref.units[0].locked.references}
-        assert pair0.zh not in {r.source for r in prep_ref.units[1].locked.references}
+        assert pair1.zh not in {r.source for r in prep_ref.units[0].references}
+        assert pair0.zh not in {r.source for r in prep_ref.units[1].references}
 
         ref_events: list[CompletedSegment] = []
         try:

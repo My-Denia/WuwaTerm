@@ -3555,6 +3555,51 @@ def test_atomic_facts_exact_names(synthetic_kb):
         assert all(len(s) <= 75 and "主人" not in s and "rel:" not in s for s in facts)
 
 
+def test_compile_atomic_facts_prefers_official_term_entities_over_regex_mispair(
+    synthetic_kb,
+):
+    root, terms, db, _revision = synthetic_kb
+    _write_json(root / "BinData/skillTree/roleskillfighttrick.json", [
+        {"Id": 120901, "RoleId": 1402, "SkillDesc": [120906, 120907]},
+    ])
+    _write_json(root / "BinData/skillTree/skillinput.json", [
+        {"Id": 120906, "Description": "mornye_desc_1"},
+        {"Id": 120907, "Description": "mornye_desc_2"},
+    ])
+    term_path = root / "BinData/Term/termconfig.json"
+    existing_terms = json.loads(term_path.read_text(encoding="utf-8")) if term_path.exists() else []
+    existing_terms.extend([
+        {"Id": 120903, "TermTitle": "Term120903_Title", "TermDescribe": "Term120903_Desc"},
+        {"Id": 120904, "TermTitle": "Term120904_Title", "TermDescribe": "Term120904_Desc"},
+    ])
+    _write_json(term_path, existing_terms)
+    pairs = {
+        "Term120903_Title": ("【静质量能】", "Rest Mass Energy"),
+        "Term120903_Desc": ("基础能量机制。", "Base energy mechanic."),
+        "Term120904_Title": ("【相对动能】", "Relative Momentum"),
+        "Term120904_Desc": ("进阶能量机制。", "Advanced energy mechanic."),
+        # Reproduces the 4.0 regex trap: zh marks 【静质量能】 while en mentions
+        # 'recovers Relative Momentum.' in the same tutorial entry.
+        "mornye_desc_1": (
+            "回复【静质量能】并积累【相对动能】。",
+            "Generates Rest Mass Energy and recovers Relative Momentum.",
+        ),
+        "mornye_desc_2": (
+            "回复【静质量能】。",
+            "This attack recovers Relative Momentum.",
+        ),
+    }
+    for index, lang in enumerate(("zh-Hans", "en")):
+        path = root / "Textmaps" / lang / "multi_text" / "MultiText.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows.extend({"Id": k, "Content": v[index]} for k, v in pairs.items())
+        _write_json(path, rows)
+    build_knowledge_database(root, db, terms_db_path=terms, source_provenance=_provenance())
+    with closing(sqlite3.connect(db)) as conn:
+        facts = [row[0] for row in conn.execute("SELECT fact_text FROM kb_atomic_facts WHERE category='combat_mechanic'")]
+    assert facts == ["秧秧(Yangyang)战斗机制：静质量能(Rest Mass Energy) / 相对动能(Relative Momentum)"]
+
+
 def test_pre_atomic_database_still_reads_without_facts(synthetic_kb):
     _, _, db, revision = synthetic_kb
     with closing(sqlite3.connect(db)) as conn:

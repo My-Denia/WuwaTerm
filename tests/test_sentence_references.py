@@ -74,7 +74,7 @@ def test_exact_choice_uses_original_rows_before_display_ranking_and_dedup(tmp_pa
     # may have both a contextual and an established source.
     assert translator.service.lookup_exact("母亲").best.entry.en == "Chisa's Mother"
     assert translator.preferred_exact_entry("母亲").en == "Mother"
-    assert translator.prepare_text("伴星任务：你好。") == "Companion Stories: 你好。"
+    assert translator.prepare_text("伴星任务：你好。") == "伴星任务:你好。"
     assert translator.preferred_exact_entry("Duke").zh == "杜克"
     assert translator.preferred_exact_entry("du  ke").zh == "杜柯"
 
@@ -106,10 +106,10 @@ def test_standalone_name_and_collision_hint_respect_the_same_source_pair(tmp_pat
         ("Exile", "流放者", "Exile"),
         ("流放者", "流放者", "Exile"),
     ]
-    assert translator.prepare_text("流放者：你好。") == "Exile Commoner: 你好。"
-    locked = translator._prepare_unit("Where can I find Exile?", to_chinese=True).locked
-    assert not locked.locks
-    assert {ref.zh for ref in locked.references} == {"流放者", "马仔"}
+    assert translator.prepare_text("流放者：你好。") == "流放者:你好。"
+    unit = translator._prepare_unit("Where can I find Exile?", to_chinese=True)
+    # Conflicting speaker variant (马仔 -> Exile) is dropped when canonical echo (流放者 -> Exile) exists.
+    assert {ref.zh for ref in unit.references} == {"流放者"}
 
 
 @pytest.mark.parametrize("derived_count", [1, 6])

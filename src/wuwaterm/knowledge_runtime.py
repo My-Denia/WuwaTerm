@@ -38,7 +38,7 @@ from .knowledge_db import (
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     kb_builder_identity_mismatches,
 )
-from .lookup import DictionarySnapshot, TermService, free_text_exclusions
+from .lookup import DictionarySnapshot, TermService, free_text_exclusions, lowercase_english_pairs
 from .term_matching import UnifiedLexiconScanner
 
 LOGGER = logging.getLogger(__name__)
@@ -472,9 +472,13 @@ class KnowledgeRuntime:
             if cached and cached[0] is snapshot and cached[1] is reader:
                 return cached[2]
             scanner = UnifiedLexiconScanner(
-                snapshot.entries, snapshot.zh_hant_surfaces,
+                snapshot.entries,
+                snapshot.zh_hant_surfaces,
                 free_text_exclusions(snapshot.metadata),
                 reader.translation_lexicon() if reader else (),
+                lowercase_pairs=lowercase_english_pairs(snapshot.metadata),
+                name_boundary=snapshot.name_boundary,
+                domain_data=reader.translation_domain_data() if reader else None,
             )
             self._lexicons[reader is not None] = snapshot, reader, scanner
             return scanner

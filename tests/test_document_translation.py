@@ -149,7 +149,7 @@ def test_recovery_limits_the_entire_source_including_trailing_space(padding):
     )
 
     # Both versions have exactly the same batchable cores.
-    head = ("甲" * 1600 + "\n\n") * 6
+    head = ("甲" * 1600 + "\n\n") * 2
     source = head + "乙" * (WHOLE_DOC_BATCH_CHAR_LIMIT - len(head)) + padding
     first = Done(0, 1602, "First.")
     job = DocumentRequest(source, False, done=(first,), resume=True)
@@ -163,14 +163,14 @@ def test_recovery_limits_the_entire_source_including_trailing_space(padding):
             yield BatchGroupResult(i, UnitResult(TranslationOutcome("llm", "Next.")))
 
     async def single(call):
-        pytest.fail("the remaining six paragraphs fit a single batch")
+        pytest.fail("the remaining paragraphs fit a single batch")
 
     async def run():
         return [event async for event in translate_document(job, single, translate_batch=batch)]
 
     events = asyncio.run(run())
     assert seen == ([((), 1)] if padding else [(("First.",), 0)])
-    assert [e.unit.index for e in events if isinstance(e, CompletedSegment)] == list(range(1, 7))
+    assert [e.unit.index for e in events if isinstance(e, CompletedSegment)] == [1, 2]
     assert events[-1] == Complete(0)
 
 

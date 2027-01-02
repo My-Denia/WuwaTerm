@@ -504,8 +504,10 @@ model again.
 streaming batches and context across a document. If alignment fails, Core
 keeps committed groups, retries the affected group alone, then resumes batching.
 It plans 1,800-scalar `segmentation-v1` units,
-batches contiguous pending newline-separated plain units into one streaming
-call up to 11,000 scalars (bounded by `max_units`), validates alignment
+batches contiguous pending newline-separated plain units into balanced
+medium-window streaming calls up to 5,000 scalars (bounded by `max_units`),
+shares a pinned document-level `<reference>` prefix across batches of long
+documents (>5,000 scalars) for provider prefix-cache reuse, validates alignment
 incrementally before committing each group, and reserves at least one LLM
 concurrency slot for short requests when `llm_max_concurrency >= 2`.
 [ADR 0030](adr/0030-document-translation-engine.md) describes the policy
@@ -515,10 +517,13 @@ clients use it, and it is the only long-text entry:
 `POST /v1/translations` refuses text over 2,000 scalars.
 
 **Translation references.** [ADR 0031](adr/0031-unified-lexicon-and-conditional-glossary-translation.md)
-records the switch to conditional references. The [bilingual scanner](translation-reference-admission.md)
-selects non-overlapping spans. Core keeps source words visible and supplies
-category-labelled choices in `<wuwa_glossary>` after a stable directional
-prefix. The model decides which occurrences fit each sense. The prompt and
+records the conditional reference architecture (`A1+`). The [bilingual scanner](translation-reference-admission.md)
+selects non-overlapping spans with bidirectional `【...】` bracket stripping,
+4.0 dual-DB denoising, single-character mention classification, and zero
+truncation of clean official terms. Core keeps the directional system prompt
+purely static (128-token cache-block aligned) and places dynamic `<reference>`
+(containing `<context_notes>`, `<wuwa_glossary>`, and on-demand `Forte`
+disambiguation) in the user message ahead of `<source>`. The prompt and
 optional `prompt-references-v1` receipt use the same entries. A knowledge
 revision is included only when the companion contributed a reference.
 The separate query API can return descriptions, spans and graph evidence.

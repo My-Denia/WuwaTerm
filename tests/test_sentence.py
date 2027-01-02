@@ -314,7 +314,7 @@ def test_prepare_text_preserves_prose_and_wrapper_like_markers(sample_db):
     assert translator.prepare_text("#spoilersafe Please do not reveal the ending.") == "#spoilersafe Please do not reveal the ending."
     assert translator.prepare_text("[Wuthering Waves 3.7]\n\nBody text.") == "[Wuthering Waves 3.7]\n\nBody text."
     assert translator.prepare_text(wrapped) == "(WW 3.4)\n[spoiler]\n> 洛瑟菈:声骸"
-    assert translator.prepare_text("洛瑟菈：声骸") == "Lucilla: 声骸"
+    assert translator.prepare_text("洛瑟菈：声骸") == "洛瑟菈:声骸"
 
 
 def test_plain_translation_keeps_paragraph_blank_lines_in_user_message(monkeypatch, sample_db):
@@ -498,9 +498,10 @@ def test_chinese_source_terms_reach_the_model_as_contextual_references(monkeypat
     answer = "You said before that Resonators can activate the energy within the black stones and convert it into an energy form they can control."
     result, payload = _reference_payload(monkeypatch, sample_db, source, answer, to_chinese=False)
     assert result == answer
-    sent, system = translation_source(payload["messages"][1]["content"]), payload["messages"][0]["content"]
+    sent, user = translation_source(payload["messages"][1]["content"]), payload["messages"][1]["content"]
     assert "共鸣者" in sent and "__WUWA_TERM_" not in sent
-    assert "<wuwa_glossary>\n共鸣者 -> Resonator" in system
+    assert "<wuwa_glossary>\n共鸣者 -> Resonator" in user
+    assert "<wuwa_glossary>" not in payload["messages"][0]["content"]
 
 
 def test_capitalized_encore_reaches_the_model_as_a_visible_reference(monkeypatch, sample_db):
@@ -508,7 +509,7 @@ def test_capitalized_encore_reaches_the_model_as_a_visible_reference(monkeypatch
     answer = "安可微笑着，人群高喊返场。返场！他们喊道。"
     result, payload = _reference_payload(monkeypatch, sample_db, source, answer, to_chinese=True)
     assert result == answer and translation_source(payload["messages"][1]["content"]) == source
-    assert payload["messages"][0]["content"].count("Encore -> 安可") == 1
+    assert payload["messages"][1]["content"].count("Encore -> 安可") == 1
 
 
 def test_html_llm_prompt_keeps_tag_rules_and_untrusted_source(monkeypatch):
@@ -799,11 +800,14 @@ def test_ordinary_single_characters_and_english_initial_are_not_locked(single_na
     assert locked.locks == () and locked.locked_text == text
 
 
-@pytest.mark.parametrize("text", ["院子里的椿是蓝色的。", "欢迎椿加入队伍。"])
+@pytest.mark.parametrize("text", ["欢迎椿加入队伍。"])
 def test_skipped_single_character_name_is_still_offered_as_a_reference(single_name_db, text):
-    locked = SentenceTranslator(single_name_db)._prepare_unit(text, to_chinese=False).locked
-    assert locked.locks == () and locked.locked_text == text
-    assert ("椿", "椿", "Camellya", "resonator") in {(ref.source, ref.zh, ref.en, ref.category) for ref in locked.references}
+    unit = SentenceTranslator(single_name_db)._prepare_unit(text, to_chinese=False)
+    assert unit.model_text == text
+    assert ("椿", "椿", "Camellya", "resonator") in {(ref.source, ref.zh, ref.en, ref.category) for ref in unit.references}
+    # Ordinary single-char mention without name syntax is filtered out under A1+.
+    ordinary = SentenceTranslator(single_name_db)._prepare_unit("院子里的椿是蓝色的。", to_chinese=False)
+    assert ("椿", "椿", "Camellya", "resonator") not in {(ref.source, ref.zh, ref.en, ref.category) for ref in ordinary.references}
 
 
 @pytest.mark.parametrize("text", ["心·蕾", "释放「椿·蕾」", "红·椿", "红·椿绽放"])
@@ -816,7 +820,7 @@ def test_middle_dot_compound_is_never_a_name(single_name_db, text):
 def test_single_character_speaker_html_and_integrity(monkeypatch, single_name_db):
     translator = SentenceTranslator(single_name_db)
     locked = translator.lock_terms("椿：椿加入队伍。")
-    assert locked.restore(locked.locked_text) == "Camellya: Camellya加入队伍。" and len(locked.locks) == 2
+    assert locked.restore(locked.locked_text) == "Camellya:Camellya加入队伍。" and len(locked.locks) == 2
     english = translator.lock_terms("Camellya joins. Camellyaish stays.")
     assert len(english.locks) == 1 and english.restore(english.locked_text, to_en=False) == "椿 joins. Camellyaish stays."
 
@@ -934,10 +938,10 @@ def test_encore_official_and_uppercase_names_still_lock(sample_db, name):
 
 def test_lowercase_encore_exact_speaker_and_html(monkeypatch, sample_db):
     translator = SentenceTranslator(sample_db)
-    assert translator.prepare_text("encore: hi") == "Encore: hi"
-    assert _locked_pairs(translator, "encore: hi") == [("安可", "Encore")]
+    assert translator.prepare_text("encore: hi") == "encore: hi"
+    assert _locked_pairs(translator, "encore: hi") == []
     html = '<a href="https://example.invalid/encore">The audience asked for an encore.</a>'
-    assert _protected_request(monkeypatch, translator, html, to_chinese=True) == ([("安可", "Encore")], html)
+    assert _protected_request(monkeypatch, translator, html, to_chinese=True) == ([], html)
 
     add_terms(sample_db, [TermRecord("item", "fixture", "20", "20", "返场", "encore")])
     t2 = SentenceTranslator(sample_db)
@@ -1073,10 +1077,10 @@ def test_english_and_zh_exclusions_union_and_specific_behaviors(monkeypatch, exc
         [("维米拉", "Velmira")], '<a href="https://example.invalid/Wren/Velmira">Wren met 维米拉</a>'
     )
 
-    assert translator.prepare_text("wren: hi") == "Wren: hi" and translator.lock_terms("wren: hi").locks == ()
+    assert translator.prepare_text("wren: hi") == "wren: hi" and translator.lock_terms("wren: hi").locks == ()
     set_metadata_value(exclusion_db, EXCLUSIONS_KEY, exclusion_metadata_json([]))
-    assert translator.prepare_text("雷恩：你好") == "Wren: 你好"
-    assert [(zh, en) for _, zh, en in translator.lock_terms("雷恩：你好").locks] == [("雷恩", "Wren")]
+    assert translator.prepare_text("雷恩：你好") == "雷恩:你好"
+    assert translator.lock_terms("雷恩：你好").locks == ()
 
     set_metadata_value(exclusion_db, EXCLUSIONS_KEY, exclusion_metadata_json([("Brook", 12, 0), ("Velmira", 12, 0)]))
     set_metadata_value(exclusion_db, EXCLUSIONS_ZH_KEY, exclusion_metadata_json([]))

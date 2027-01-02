@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from bisect import bisect_left, bisect_right
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
@@ -100,7 +101,7 @@ class TranslationContext:
 
 PROTECTED_MAX_STRUCTURES = 256
 PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS = 32
-WHOLE_DOC_BATCH_CHAR_LIMIT = 11_000
+WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000
 DocumentPlan = tuple[tuple[Segment, ...], set[int]]
 
 
@@ -503,7 +504,7 @@ def _select_batch(
     *,
     remaining_unit_limit: int | None,
 ) -> list[int]:
-    """Collect contiguous pending newline-separated groups up to WHOLE_DOC_BATCH_CHAR_LIMIT."""
+    """Collect contiguous pending newline-separated groups into balanced <=5,000-char batches."""
     first = segments[start_index]
     if (
         first.core_start >= first.core_end
@@ -512,11 +513,13 @@ def _select_batch(
         or (remaining_unit_limit is not None and remaining_unit_limit <= 1)
     ):
         return [start_index]
-    batch = [start_index]
+    # Measure the maximal contiguous batchable run first so long documents
+    # (>WHOLE_DOC_BATCH_CHAR_LIMIT) split into balanced medium-window batches.
+    run = [start_index]
     prev = first
     j = start_index + 1
     while j < len(segments):
-        if remaining_unit_limit is not None and len(batch) >= remaining_unit_limit:
+        if remaining_unit_limit is not None and len(run) >= remaining_unit_limit:
             break
         cand = segments[j]
         if (
@@ -526,12 +529,32 @@ def _select_batch(
             or prev.end != cand.start
             or _has_protected_structures(request, cand)
             or "\n" not in request.source[prev.core_end : cand.core_start]
-            or (cand.core_end - first.core_start) > WHOLE_DOC_BATCH_CHAR_LIMIT
         ):
             break
-        batch.append(j)
+        run.append(j)
         prev = cand
         j += 1
+
+    total_chars = segments[run[-1]].core_end - first.core_start
+    if total_chars <= WHOLE_DOC_BATCH_CHAR_LIMIT:
+        return run
+
+    n_batches = math.ceil(total_chars / WHOLE_DOC_BATCH_CHAR_LIMIT)
+    target = math.ceil(total_chars / n_batches)
+    batch = [start_index]
+    for pos in range(1, len(run)):
+        cand = segments[run[pos]]
+        if (cand.core_end - first.core_start) > WHOLE_DOC_BATCH_CHAR_LIMIT:
+            break
+        cur_len = segments[batch[-1]].core_end - first.core_start
+        remaining_len = segments[run[-1]].core_end - cand.core_start
+        if (
+            n_batches > 1
+            and cur_len >= target * 0.85
+            and remaining_len <= (n_batches - 1) * WHOLE_DOC_BATCH_CHAR_LIMIT
+        ):
+            break
+        batch.append(run[pos])
     return batch
 
 

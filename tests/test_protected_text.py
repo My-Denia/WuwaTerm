@@ -48,8 +48,8 @@ def model_server(monkeypatch):
             # This fixture stands in for the model: apply the dictionary
             # references the request supplied, then corrupt the structure or
             # the placeholders as a real model may.
-            system = payload["messages"][0]["content"]
-            block = system.partition("<wuwa_glossary>\n")[2].partition("</wuwa_glossary>")[0]
+            user_msg = payload["messages"][1]["content"]
+            block = user_msg.partition("<wuwa_glossary>\n")[2].partition("</wuwa_glossary>")[0]
             for line in block.splitlines():
                 source, _, rest = line.partition(" -> ")
                 official = rest.partition(" [")[0]

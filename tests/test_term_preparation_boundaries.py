@@ -110,13 +110,13 @@ def test_protected_request_scans_the_complete_visible_text_once(monkeypatch, sam
     )
     expected_ctx = "Echo Camellya and Echoes use 声骸 &in Black Shores"
     scans = []
-    scan = UnifiedLexiconScanner.scan
+    analyze = UnifiedLexiconScanner.analyze
 
     def record(self, text, *, to_chinese):
         scans.append((text, to_chinese))
-        return scan(self, text, to_chinese=to_chinese)
+        return analyze(self, text, to_chinese=to_chinese)
 
-    monkeypatch.setattr(UnifiedLexiconScanner, "scan", record)
+    monkeypatch.setattr(UnifiedLexiconScanner, "analyze", record)
 
     async def run():
         try:
@@ -129,14 +129,18 @@ def test_protected_request_scans_the_complete_visible_text_once(monkeypatch, sam
     (call,) = calls
     system, user = call["messages"]
     assert translation_source(user["content"]) == protected.for_model()
-    assert "Camellya -> 椿" in system["content"] and "Echo -> 声骸" in system["content"]
+    assert "<wuwa_glossary>" not in system["content"]
+    assert "Camellya -> 椿" in user["content"]
 
-    # The independent batch matcher still accepts visible offsets, including entities.
+    # The offline span matcher still accepts visible offsets, including entities.
     bundle = translator._lockable_bundle()
     segments = [("Echo ", 0), ("Camellya and Echoes ", 5), ("use 声骸 ", 25), ("in Black Shores", 33)]
-    assert bundle.matcher.select_spans_batch(
-        expected_ctx, segments, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings,
-    ) == [
+    assert [
+        bundle.matcher.select_spans(
+            segment, expected_ctx, offset, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings,
+        )
+        for segment, offset in segments
+    ] == [
         select_term_spans(
             segment, bundle.eligible_lockable, expected_ctx, offset, allow_plural_inflection=True,
             nfkc_spellings=bundle.nfkc_spellings, uninflected=bundle.matcher.uninflected,

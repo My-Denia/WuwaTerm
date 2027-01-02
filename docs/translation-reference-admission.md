@@ -2,27 +2,41 @@
 
 ## Current model requests
 
-Core builds one bilingual index per dictionary and validated companion
-knowledge snapshot. Dictionary-only requests use their own index. The
-dictionary supplies official pairs, Traditional Chinese surfaces and eligible
-English plurals. The companion adds names, aliases, camera senses and
-high-confidence phrase pairs. A statistical phrase needs support of at least
-25 and a Dice score of at least 0.75, and cannot add a meaning to an existing
-surface. English phrase matches require an initial capital in both the
-phrase table and the manuscript.
+Core builds one bilingual `UnifiedLexiconScanner` per dictionary and validated
+companion knowledge snapshot. Dictionary-only requests use their own index.
+Surfaces, targets, and canonical names strip surrounding `【...】` brackets
+bidirectionally so bracketed `core_term` mechanics (e.g. `【静质量能】` /
+`Rest Mass Energy`) match cleanly in both directions. The dictionary supplies
+official pairs, Traditional Chinese surfaces and eligible English plurals.
+The companion adds non-`_ctx` names and aliases (including
+`derived_sonata_short` such as `轻云套`), camera senses, high-confidence
+phrase pairs (`support >= 25`, `dice >= 0.75`), resonator pronouns, and
+`term:*`-validated `kb_atomic_facts`. Conflicting `speaker` spelling variants,
+ordinary-word and all-lowercase English collisions, generic low-SNR phrases,
+short lore titles, and unclassified single-character CJK mentions
+(`classify_single_character_mention`) are filtered without imposing any
+truncation cap on clean official references.
 
 The native scanner selects longest non-overlapping matches in each source
 unit. A single glossary line offers up to three distinct translations with
-their game categories. The model can decline a match for an ordinary word,
-another game or a different sense. This applies in both directions. Exact
-dictionary answers and dictionary-only substitution without a model retain
-their existing behavior.
+their game categories. When a Wuthering Waves anchor is present, Core also
+emits compact `<context_notes>` (pronouns and validated `kb_atomic_facts`
+strictly for explicitly present characters, plus triggered community
+mechanics/slang) and, for English-to-Chinese texts explicitly mentioning
+`Forte`, a single-line `Forte` disambiguation note. Exact dictionary answers
+and dictionary-only substitution without a model (`lock_terms`) retain their
+existing behavior.
 
-The source stays in the user message. The system message contains a stable
-directional prefix and only the applicable reference blocks. The optional
-prompt receipt records the pairs sent for each call, including the companion
-revision when it contributed a pair. A reference does not prove that the
-model used it. See [source and structure protection](privacy-and-llm.md#source-text-is-untrusted).
+The directional system message is purely static (spanning two 128-token
+provider cache blocks with zero hardcoded game patch rules). Dynamic
+`<reference>` (and optional `<user_glossary>`, `<document_context>`,
+`<memory_references>`, and `<previous_context_readonly>`) are placed in the
+user message ahead of `<source>`. Multi-batch long documents (>5,000 scalars)
+pin the document-level `<reference>` prefix identically across Batch 1..N so
+subsequent batches hit the provider prefix cache. The optional prompt receipt
+records the pairs sent for each call, including the companion revision when it
+contributed a pair. A reference does not prove that the model used it. See
+[source and structure protection](privacy-and-llm.md#source-text-is-untrusted).
 
 ## Historical design notes
 

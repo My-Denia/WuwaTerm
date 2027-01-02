@@ -76,6 +76,7 @@ from .structural_checks import (
 from .term_matching import (
     CASE_VARIANT_CATEGORIES as CASE_VARIANT_CATEGORIES,
     GlossaryReference,
+    ScanAnalysis,
     exact_lockable_sources as exact_lockable_sources,
     select_term_spans as select_term_spans,
 )
@@ -118,7 +119,6 @@ _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
 
 
 LOGGER = logging.getLogger(__name__)
-SPEAKER_PREFIX_RE = re.compile(r"^(?P<speaker>[^:：\n]{1,40})\s*[:：]\s*(?P<body>.*)$")
 DEFAULT_LLM_MAX_CONCURRENCY = 4
 
 LlmCallGuard = Callable[[], object]
@@ -161,24 +161,46 @@ async def run_offloaded(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedUnit:
-    """One prepared translation unit (locks, references and knowledge)."""
+    """One prepared online translation unit (references, domain cards and knowledge)."""
 
     source: str
-    locked: LockedSentence
+    model_text: str
+    references: tuple[GlossaryReference, ...]
+    domain_cards: tuple[str, ...]
+    forte_note: bool
     knowledge_revision: str | None
+    has_dictionary_refs: bool
+
+
+def _reject_unexpected_term_placeholders(source_text: str, translated: str) -> str:
+    """Reject hallucinated internal term placeholders without scanning clean outputs."""
+    if "__WUWA_TERM_" not in translated:
+        return translated
+    extra = internal_placeholder_counts(
+        translated, term_only=True
+    ) - internal_placeholder_counts(source_text, term_only=True)
+    if extra:
+        raise LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE,
+            reason="invalid_response",
+            detail="duplicate_placeholder",
+            expected_count=0,
+            actual_count=sum(extra.values()),
+        )
+    return translated
 
 
 @dataclass(frozen=True, slots=True)
 class _SegmentRequest:
     """One segment's complete model request, so that a retry can repeat it.
 
-    ``send`` carries everything the first attempt sends: the locked source, the
-    references, the context and the knowledge base. A retry writes the
+    ``send`` carries everything the first attempt sends: the source, the
+    references, domain cards, context and knowledge base. A retry writes the
     translation again and needs all of them, or the new text loses the official
     names and personal terms the first attempt was given.
     """
 
-    locked: LockedSentence
+    model_text: str
     to_chinese: bool
     send: Callable[..., Awaitable[str]]
 
@@ -191,8 +213,8 @@ class _SegmentRequest:
             timeout_seconds=timeout_seconds,
             attempt_kind=attempt_kind,
         )
-        return self.locked.restore(
-            _require_nonblank_llm_output(answer), to_en=not self.to_chinese
+        return _reject_unexpected_term_placeholders(
+            self.model_text, _require_nonblank_llm_output(answer)
         )
 
 
@@ -665,6 +687,21 @@ class SentenceTranslator:
             base_url, _api_key, model = llm_transport.resolve_llm_config()
         return sha256_bytes(f"{base_url}\0{model}".encode("utf-8"))
 
+    def prepare_document_prefix(
+        self,
+        document_source: str,
+        *,
+        to_chinese: bool,
+        context: TranslationContextProtocol | None = None,
+        retrieval_mode: str | None = None,
+    ) -> tuple[ScanAnalysis, str | None]:
+        """Scan a full multi-batch document once to pin its <reference> prefix."""
+        scanner, revision = self._knowledge_runtime.translation_scanner(
+            self.service,
+            use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
+        )
+        return scanner.analyze(document_source, to_chinese=to_chinese), revision
+
     def _prepare_unit(
         self,
         source: str | ProtectedText,
@@ -672,17 +709,34 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
+        pinned_analysis: ScanAnalysis | None = None,
+        pinned_revision: str | None = None,
     ) -> _PreparedUnit:
         text = _protected_visible_query_text(source) if isinstance(source, ProtectedText) else source
+        model_text = source.for_model() if isinstance(source, ProtectedText) else text
+        if pinned_analysis is not None:
+            return _PreparedUnit(
+                source=text,
+                model_text=model_text,
+                references=pinned_analysis.references,
+                domain_cards=pinned_analysis.domain_cards,
+                forte_note=pinned_analysis.forte_note,
+                knowledge_revision=pinned_revision,
+                has_dictionary_refs=any(ref.entity_id is None for ref in pinned_analysis.references),
+            )
         scanner, revision = self._knowledge_runtime.translation_scanner(
             self.service, use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
         )
-        references = scanner.scan(text, to_chinese=to_chinese)
-        locked = LockedSentence(
-            source.for_model() if isinstance(source, ProtectedText) else text, (), references,
-            any(ref.entity_id is None for ref in references),
+        analysis = scanner.analyze(text, to_chinese=to_chinese)
+        return _PreparedUnit(
+            source=text,
+            model_text=model_text,
+            references=analysis.references,
+            domain_cards=analysis.domain_cards,
+            forte_note=analysis.forte_note,
+            knowledge_revision=revision,
+            has_dictionary_refs=any(ref.entity_id is None for ref in analysis.references),
         )
-        return _PreparedUnit(text, locked, revision)
 
     def plan_translation(
         self,
@@ -707,13 +761,15 @@ class SentenceTranslator:
         plan = TranslationPlan(
             source_text=text,
             prepared_text=text,
-            locked_text=unit.locked.locked_text,
-            locks=unit.locked.locks,
-            references=unit.locked.references,
+            locked_text=unit.model_text,
+            locks=(),
+            references=unit.references,
             to_chinese=to_chinese,
             html_mode=False,
             context=context,
             knowledge_revision=unit.knowledge_revision,
+            domain_cards=unit.domain_cards,
+            forte_note=unit.forte_note,
         )
         return None, plan
 
@@ -753,10 +809,7 @@ class SentenceTranslator:
         )
 
     def prepare_text(self, text: str) -> str:
-        text = normalize_prose_text(text)
-        if not text:
-            return ""
-        return "\n".join(self._resolve_speaker_prefix(line) for line in text.splitlines())
+        return normalize_prose_text(text)
 
     def lock_terms(
         self, text: str, *, allow_plural_inflection: bool = False
@@ -903,8 +956,10 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None = None,
         on_draft: Callable[[str], None] | None = None,
         offload: Callable[..., Awaitable[Any]] | None = None,
+        pinned_analysis: ScanAnalysis | None = None,
+        pinned_revision: str | None = None,
     ) -> tuple[str, bool | None]:
-        """Translate after dictionary lookup, returning the prepared text's lock signal."""
+        """Translate after dictionary lookup, returning the prepared text's reference signal."""
         effective_config = self._resolve_llm_config(llm_config)
         is_configured = (
             effective_config.is_configured()
@@ -932,6 +987,8 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             context=context,
             retrieval_mode=retrieval_mode,
+            pinned_analysis=pinned_analysis,
+            pinned_revision=pinned_revision,
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         budget = (
@@ -971,9 +1028,7 @@ class SentenceTranslator:
                 budget=budget,
                 execution_budget=op_budget,
             )
-            # A rewritten speaker prefix or normalized spelling may match
-            # different terms than the original text sent to the model.
-            return result, unit.locked.has_dictionary_locks if text == prepared else None
+            return result, unit.has_dictionary_refs if text == prepared else None
         except LLMTranslationError as exc:
             if propagate_errors:
                 raise
@@ -997,11 +1052,13 @@ class SentenceTranslator:
         """Bind everything one segment's model request sends."""
         async def send(**kwargs: Any) -> str:
             return await self._call_llm_async_limited(
-                unit.locked.locked_text,
-                unit.locked.locks,
+                unit.model_text,
+                (),
                 html_mode=html_mode,
                 to_chinese=to_chinese,
-                references=unit.locked.references,
+                references=unit.references,
+                domain_cards=unit.domain_cards,
+                forte_note=unit.forte_note,
                 before_llm_call=before_llm_call,
                 context=context,
                 execution_budget=execution_budget,
@@ -1011,7 +1068,7 @@ class SentenceTranslator:
                 **kwargs,
             )
 
-        return _SegmentRequest(locked=unit.locked, to_chinese=to_chinese, send=send)
+        return _SegmentRequest(model_text=unit.model_text, to_chinese=to_chinese, send=send)
 
     async def _finalize_translated_text(
         self,
@@ -1025,8 +1082,8 @@ class SentenceTranslator:
     ) -> str:
         """Shared post-processing for both single-unit and streamed batch groups."""
         translated = _require_nonblank_llm_output(translated)
-        restored = request.locked.restore(translated, to_en=not request.to_chinese)
-        regrouped = self._regroup_answer(source_text, restored)
+        checked = _reject_unexpected_term_placeholders(request.model_text, translated)
+        regrouped = self._regroup_answer(source_text, checked)
         verified = await self._post_verified_translation(
             source_text,
             regrouped,
@@ -1420,13 +1477,13 @@ class SentenceTranslator:
         translated = _require_nonblank_llm_output(
             await request.send(timeout_seconds=effective_timeout)
         )
-        restored = request.locked.restore(translated, to_en=not to_chinese)
+        checked = _reject_unexpected_term_placeholders(request.model_text, translated)
         # Regroup the answer against the visible source, as
         # the plain path does against its prepared text. Structural
         # placeholders still ride along on both sides for the restore below,
         # but `line_scalar_counts` weighs each as one scalar, so neither
         # placeholder spelling enters the regroup decision.
-        regrouped = self._regroup_answer(protected.for_model(), restored)
+        regrouped = self._regroup_answer(protected.for_model(), checked)
         final = self._restore_protected_structure(
             protected, regrouped, to_english=not to_chinese
         )
@@ -1459,6 +1516,8 @@ class SentenceTranslator:
         html_mode: bool = False,
         to_chinese: bool = False,
         references: Sequence[GlossaryReference] = (),
+        domain_cards: Sequence[str] = (),
+        forte_note: bool = False,
         before_llm_call: LlmCallGuard | None = None,
         context: TranslationContextProtocol | None = None,
         prompt_suffix: str = "",
@@ -1563,6 +1622,8 @@ class SentenceTranslator:
                     timeout_seconds=attempt_timeout,
                     client=client,
                     references=references,
+                    domain_cards=domain_cards,
+                    forte_note=forte_note,
                     context=context,
                     policy=policy,
                     prompt_suffix=prompt_suffix,
@@ -1689,6 +1750,8 @@ class SentenceTranslator:
         cancel_event: threading.Event | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         group_memory_references: Sequence[Sequence[MemoryReference]] | None = None,
+        pinned_analysis: ScanAnalysis | None = None,
+        pinned_revision: str | None = None,
     ) -> PreparedBatchRequest:
         """Scan once and attribute only references sent in the combined prompt."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
@@ -1705,21 +1768,38 @@ class SentenceTranslator:
             self.service,
             use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
         )
-        grouped = scanner.scan_groups(group_texts, to_chinese=to_chinese)
+        grouped, batch_analysis = scanner.analyze_groups(
+            group_texts,
+            to_chinese=to_chinese,
+            document_text=source_text if pinned_analysis is None else None,
+        )
         check_active()
+        active_analysis = pinned_analysis if pinned_analysis is not None else batch_analysis
+        active_revision = pinned_revision if pinned_analysis is not None else revision
         units = tuple(
-            _PreparedUnit(source, LockedSentence(
-                source, (), refs, any(ref.entity_id is None for ref in refs),
-            ), revision)
+            _PreparedUnit(
+                source=source,
+                model_text=source,
+                references=refs,
+                domain_cards=active_analysis.domain_cards,
+                forte_note=active_analysis.forte_note,
+                knowledge_revision=active_revision,
+                has_dictionary_refs=any(ref.entity_id is None for ref in refs),
+            )
             for source, refs in zip(group_texts, grouped, strict=True)
         )
         policy = self.request_policy(to_chinese=to_chinese, **cfg_kwargs)
         plan = TranslationPlan(
-            source_text=source_text, prepared_text=source_text, locked_text=source_text,
-            locks=(), references=tuple(dict.fromkeys(
-                ref for refs in grouped for ref in refs
-            )),
-            to_chinese=to_chinese, context=context, knowledge_revision=revision,
+            source_text=source_text,
+            prepared_text=source_text,
+            locked_text=source_text,
+            locks=(),
+            references=active_analysis.references,
+            to_chinese=to_chinese,
+            context=context,
+            knowledge_revision=active_revision,
+            domain_cards=active_analysis.domain_cards,
+            forte_note=active_analysis.forte_note,
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
@@ -1737,7 +1817,7 @@ class SentenceTranslator:
             sent_pos = {item: pos for pos, item in enumerate(sent_items)}
             unique_sent = len(sent_pos) == len(sent_items)
             for unit in units:
-                local = {rec_by_ref[ref] for ref in unit.locked.references}
+                local = {rec for ref in unit.references if (rec := rec_by_ref.get(ref)) is not None}
                 if unique_sent:
                     items = tuple(sorted(local, key=sent_pos.__getitem__))
                 else:
@@ -1750,7 +1830,7 @@ class SentenceTranslator:
                 for item in sent_items
             )
             for g_idx, unit in enumerate(units):
-                local = {rec_by_ref[ref] for ref in unit.locked.references}
+                local = {rec for ref in unit.references if (rec := rec_by_ref.get(ref)) is not None}
                 mem_keys = (
                     {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
                     if has_memory and group_memory_references is not None
@@ -1832,7 +1912,7 @@ class SentenceTranslator:
             {"llm_config": effective_config} if effective_config is not None else {}
         )
         spec = prepared.spec
-        splitter = StreamingGroupSplitter(tuple(u.locked.locked_text for u in prepared.units))
+        splitter = StreamingGroupSplitter(tuple(u.model_text for u in prepared.units))
         active_draft_group = -1
         draft_feed: DraftFeed | None = None
         received_delta = False
@@ -1980,19 +2060,6 @@ class SentenceTranslator:
         self.close_knowledge_reader()
         await self._close_llm_client()
 
-    def _resolve_speaker_prefix(self, line: str) -> str:
-        match = SPEAKER_PREFIX_RE.match(line)
-        if not match:
-            return line
-        speaker = match.group("speaker").strip()
-        body = match.group("body").strip()
-        # A dialogue label is part of a sentence. A contextual monster name
-        # may head an isolated lookup but cannot replace a speaker in prose.
-        entry = preferred_exact_entry(self.service, speaker, in_prose=True)
-        if not entry or not entry.en or "\n" in entry.en:
-            return line
-        return f"{entry.en}: {body}" if body else f"{entry.en}:"
-
     def preferred_exact_entry(
         self, query: str, *, service: TermService | None = None
     ) -> TermEntry | None:
@@ -2025,6 +2092,8 @@ async def _call_llm_async(
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
     references: Sequence[GlossaryReference] = (),
+    domain_cards: Sequence[str] = (),
+    forte_note: bool = False,
     context: TranslationContextProtocol | None = None,
     policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
@@ -2061,6 +2130,8 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
+            domain_cards=domain_cards,
+            forte_note=forte_note,
             context=context,
             timeout_seconds=attempt_timeout,
             policy=policy,
@@ -2089,6 +2160,8 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
+            domain_cards=domain_cards,
+            forte_note=forte_note,
             context=context,
             timeout_seconds=scoped_attempt_timeout,
             policy=policy,
@@ -2109,6 +2182,8 @@ async def _call_llm_async_with_client(
     html_mode: bool = False,
     to_chinese: bool = False,
     references: Sequence[GlossaryReference] = (),
+    domain_cards: Sequence[str] = (),
+    forte_note: bool = False,
     context: TranslationContextProtocol | None = None,
     timeout_seconds: float | None = None,
     policy: RequestPolicy | None = None,
@@ -2130,6 +2205,7 @@ async def _call_llm_async_with_client(
         source_text=locked_text, prepared_text=locked_text, locked_text=locked_text,
         locks=locks, references=tuple(references), to_chinese=to_chinese,
         html_mode=html_mode, context=context, knowledge_revision=knowledge_revision,
+        domain_cards=tuple(domain_cards), forte_note=forte_note,
     )
     client_read_timeout = getattr(getattr(client, "timeout", None), "read", None)
     effective_timeout = (

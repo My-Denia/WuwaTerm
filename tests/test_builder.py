@@ -708,7 +708,7 @@ def names_lock(names_db: Path):
     translator = SentenceTranslator(names_db)
 
     def lock(text: str, *, to_chinese: bool):
-        return translator._prepare_unit(translator.prepare_text(text), to_chinese=to_chinese).locked
+        return translator._prepare_unit(translator.prepare_text(text), to_chinese=to_chinese)
 
     return lock
 
@@ -1315,20 +1315,17 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
             assert asyncio.run(translator.translate_async(f"Welcome to {en}.", to_chinese=True)) == f"Welcome to {en}."
             assert asyncio.run(translator.translate_async(f"欢迎来到{zh}。", to_chinese=False)) == f"欢迎来到{zh}。"
             if en not in en_exc:
-                locked_en = translator._prepare_unit(translator.prepare_text(f"Welcome to {en}."), to_chinese=True).locked
-                assert locked_en.locks == ()
-                assert [r.source for r in locked_en.references] == [en]
+                unit_en = translator._prepare_unit(translator.prepare_text(f"Welcome to {en}."), to_chinese=True)
+                assert [r.source for r in unit_en.references] == [en]
             if zh not in zh_exc:
-                locked_zh = translator._prepare_unit(translator.prepare_text(f"欢迎来到{zh}。"), to_chinese=False).locked
-                assert locked_zh.locks == ()
-                assert [r.source for r in locked_zh.references] == [zh]
+                unit_zh = translator._prepare_unit(translator.prepare_text(f"欢迎来到{zh}。"), to_chinese=False)
+                assert [r.source for r in unit_zh.references] == [zh]
         else:
             assert zh not in ref_only and en not in ref_only
             if en not in en_exc:
-                locked_en = translator._prepare_unit(translator.prepare_text(f"Use {en} now."), to_chinese=True).locked
+                unit_en = translator._prepare_unit(translator.prepare_text(f"Use {en} now."), to_chinese=True)
                 # G4: official en->zh terms are soft references, not locks.
-                assert locked_en.locks == ()
-                assert [(r.source, r.zh) for r in locked_en.references] == [(en, zh)]
+                assert [(r.source, r.zh) for r in unit_en.references] == [(en, zh)]
 
 
 def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_words(

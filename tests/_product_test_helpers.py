@@ -155,8 +155,15 @@ def llm_json_response(
 
 def translation_source(message: str) -> str:
     """Read a translation request as a mock provider, preserving source whitespace."""
-    assert message.startswith("<source>\n") and message.endswith("\n</source>")
-    return message.removeprefix("<source>\n").removesuffix("\n</source>")
+    marker = "<source>\n"
+    closing = "\n</source>"
+    assert message.endswith(closing), f"expected trailing </source>: {message!r}"
+    if message.startswith(marker):
+        return message[len(marker):-len(closing)]
+    sep = "\n\n" + marker
+    idx = message.rfind(sep)
+    assert idx != -1, f"missing <source> block in user message: {message!r}"
+    return message[idx + len(sep):-len(closing)]
 
 
 class ScriptedLlm:

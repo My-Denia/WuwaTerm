@@ -127,7 +127,7 @@ def test_direction_script_ratio_handles_mixed_script_inputs(monkeypatch, sample_
     outcome = _run_job(service, translator, "Explain 声骸 in this Echo team rotation setup.")
     assert outcome.kind == KIND_LLM and outcome.to_chinese is True and "声骸" in outcome.text
 
-    assert translator.prepare_text("今汐：好！") == "Jinhsi: 好!"
+    assert translator.prepare_text("今汐：好！") == "今汐:好!"
     speaker = _run_job(service, translator, "今汐：好！")
     assert speaker.kind == KIND_LLM and speaker.to_chinese is False
 
@@ -429,12 +429,12 @@ def test_probe_database_rate_limiter_translator_budgets_and_error_codes(tmp_path
 def test_build_translator_uses_the_g4_translation_policy(sample_db):
     translator = build_translator(sample_db)
     try:
-        locked = translator._prepare_unit("Echo joins the team.", to_chinese=True).locked
+        unit = translator._prepare_unit("Jinhsi joins the team.", to_chinese=True)
     finally:
         translator.close_knowledge_reader()
     # All-soft guidance: an official en->zh term is a reference, not a lock.
-    assert locked.locks == ()
-    assert [reference.source for reference in locked.references] == ["Echo"]
+    assert unit.model_text == "Jinhsi joins the team."
+    assert [reference.source for reference in unit.references] == ["Jinhsi"]
 
 
 def test_build_translator_with_explicit_llm_config_keeps_soft_en_zh(sample_db):
@@ -449,7 +449,8 @@ def test_build_translator_with_explicit_llm_config_keeps_soft_en_zh(sample_db):
         ),
     )
     try:
-        assert translator._prepare_unit("Echo joins the team.", to_chinese=True).locked.locks == ()
+        unit = translator._prepare_unit("Jinhsi joins the team.", to_chinese=True)
+        assert unit.model_text == "Jinhsi joins the team."
     finally:
         translator.close_knowledge_reader()
 

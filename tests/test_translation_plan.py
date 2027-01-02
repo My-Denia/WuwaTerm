@@ -304,10 +304,11 @@ def test_paragraph_repair_passes_its_attempt_kind_and_instruction(
 def test_frozen_directional_prefixes_and_source_envelope():
     import hashlib
 
-    # SHA-256 pins the exact UTF-8 bytes measured with the experiment tokenizer.
+    # SHA-256 pins the exact UTF-8 bytes of the A1+ pure static directional
+    # system prompts (~265 tokens each, spanning two 128-token cache blocks).
     for cn, digest in (
-        (True, "5e210f42a5051355b50a0b4af092deb1e4c814ccbf22d40598bee73488140abf"),  # 163 tokens
-        (False, "238b084b6d8000c8047ae3dd0932aeab526fe9192114573c3a45093111f85f7f"),  # 158 tokens
+        (True, "454b4d1b459a94fd11c7008e0f113610835890254bf1a74cd8a99469161190a8"),
+        (False, "e71619e2e730a22727eac1664d7e53453ccbbdd829f8aed82270bd37b758e7ea"),
     ):
         spec = _spec(_plan("Sample", to_chinese=cn))
         assert hashlib.sha256(spec.system_prompt.encode()).hexdigest() == digest

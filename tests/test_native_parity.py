@@ -417,47 +417,22 @@ def test_native_gate_batch_select_spans_and_snapshot_wiring() -> None:
     for nfkc in (frozenset(), frozenset({"fire", "椿・蕾"})):
         matcher = TermSpanMatcher.build(LOCKABLE, nfkc_spellings=nfkc, include_plural=True, uninflected=frozenset())
         for allow_plural in (False, True):
-            batch_spans = matcher.select_spans_batch(
-                context_doc,
-                segments,
-                allow_plural_inflection=allow_plural,
-                nfkc_spellings=nfkc,
-            )
-            assert len(batch_spans) == len(segments)
-            matched_sources = {sp.source for spans in batch_spans for sp in spans}
-            assert ("ﬁre" in matched_sources) is bool(nfkc)
-            assert ("椿·蕾" in matched_sources) is True
-            nfkc_seg_sources = {sp.source for sp in batch_spans[-1]}
-            assert ("椿·蕾" in nfkc_seg_sources) is bool(nfkc)
-            for (seg_text, seg_off), got_spans in zip(segments, batch_spans, strict=True):
-                single_spans = matcher.select_spans(
+            all_spans = [
+                matcher.select_spans(
                     seg_text,
                     context_doc,
                     seg_off,
                     allow_plural_inflection=allow_plural,
                     nfkc_spellings=nfkc,
                 )
-                assert got_spans == single_spans
-
-
-def test_projected_candidates_require_complete_source_boundaries() -> None:
-    _require_native_module()
-    matcher = TermSpanMatcher.build((("株)店", ("株)店", "Partial")), ("店铺", ("店铺", "Shop"))), uninflected=frozenset())
-    # The longer match starts inside the expansion of ㈱. Reject it before
-    # selecting overlaps, so it cannot suppress the valid shorter term.
-    def scan(boundaries, segments):
-        return matcher.select_projected_spans_batch(
-            "(株)店铺", "㈱店铺", boundaries, segments, frozenset(),
-            allow_plural_inflection=False, nfkc_spellings=frozenset(),
-        )
-
-    mapping = {0: 0, 3: 1, 4: 2, 5: 3}
-    spans, = scan(mapping, [(0, 5)])
-    assert [(s.start, s.end, s.source) for s in spans] == [(3, 5, "店铺")]
-    with pytest.raises(ValueError, match="boundary map"):
-        scan({0: 0, 3: 4, 5: 3}, [(0, 5)])
-    with pytest.raises(ValueError, match="unaligned query segment"):
-        scan(mapping, [(1, 5)])
+                for seg_text, seg_off in segments
+            ]
+            assert len(all_spans) == len(segments)
+            matched_sources = {sp.source for spans in all_spans for sp in spans}
+            assert ("ﬁre" in matched_sources) is bool(nfkc)
+            assert ("椿·蕾" in matched_sources) is True
+            nfkc_seg_sources = {sp.source for sp in all_spans[-1]}
+            assert ("椿·蕾" in nfkc_seg_sources) is bool(nfkc)
 
 
 def test_review_scanner_contract_and_error_handling() -> None:

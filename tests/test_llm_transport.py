@@ -315,8 +315,14 @@ def test_translation_wire_preserves_source_and_omits_reasoning(cn, monkeypatch):
     expected = {
         "model": "m-1",
         "messages": [
-            {"role": "system", "content": f"{prefix}\n\n<wuwa_glossary>\n{line}\n</wuwa_glossary>"},
-            {"role": "user", "content": f"<source>\n{source}\n</source>"},
+            {"role": "system", "content": prefix},
+            {
+                "role": "user",
+                "content": (
+                    f"<reference>\n<wuwa_glossary>\n{line}\n</wuwa_glossary>\n</reference>\n\n"
+                    f"<source>\n{source}\n</source>"
+                ),
+            },
         ],
         "temperature": 0,
     }
