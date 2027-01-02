@@ -143,6 +143,24 @@ export type ConsistencyScanState = null | (SegmentRowSnapshotStamp & {
 } & ({ status: 'ready'; result: ConsistencyScanResult } | { status: 'error' }));
 export type ReviewAttention = { count: number; manualSplits: number; manualDetail: ManualAttentionDetail };
 
+export function syncSettledSlice<T>(
+  settled: { snap: WorkbenchSnapshot; value: T; active: boolean },
+  liveSnap: WorkbenchSnapshot,
+  active: boolean,
+  read: (s: WorkbenchSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean,
+): { snap: WorkbenchSnapshot; value: T; active: boolean } {
+  if (!active) return settled.active ? { ...settled, active: false } : settled;
+  if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch) return settled;
+  const nextVal = read(liveSnap);
+  return { snap: liveSnap, value: isEqual(settled.value, nextVal) ? settled.value : nextVal, active: true };
+}
+
+export function canRevealSemanticShortcut(snapshot: WorkbenchSnapshot, doc: WorkbenchController): boolean {
+  const live = doc.getSnapshot();
+  return live.documentEpoch === snapshot.documentEpoch && live.semantic.placed.length > 0;
+}
+
 export function selectDocumentPromptReference(s: WorkbenchSnapshot) {
   const docRef = s.documentPromptReference;
   return {
@@ -169,17 +187,37 @@ export function hasPairingOverviewChange(prev: WorkbenchSnapshot, next: Workbenc
   if (ps.unlinked === ps.omitted && ps.stale === 0 && ns.unlinked === ns.omitted && ns.stale === 0 && ps.omitted === ns.omitted) {
     return false;
   }
-  if (n.structural) return true;
-  if (
-    ps.total !== ns.total || ps.linked !== ns.linked || ps.unlinked !== ns.unlinked
+  return n.structural
+    || ps.total !== ns.total || ps.linked !== ns.linked || ps.unlinked !== ns.unlinked
     || ps.stale !== ns.stale || ps.omitted !== ns.omitted
     || ps.doubt !== ns.doubt || ps.orphans !== ns.orphans || ps.inferred !== ns.inferred
     || ((ps.stale > 0 || ns.stale > 0) && ps.protected !== ns.protected)
     || (ps.source_non_ws_chars > 0) !== (ns.source_non_ws_chars > 0)
-    || (ps.target_non_ws_chars > 0) !== (ns.target_non_ws_chars > 0)
-  ) return true;
-  return ns.unlinked > ns.omitted && ns.target_non_ws_chars > 0
-    && (n.targetBoundary || !!n.utf16?.some(e => e.side === 'target' && (e.to_u16 > e.from_u16 || e.text.includes('\n'))));
+    || (ps.target_non_ws_chars > 0) !== (ns.target_non_ws_chars > 0);
+}
+
+export function shouldDebouncePairingOverview(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): boolean {
+  if (prev.draft === next.draft || prev.targetRevision === next.targetRevision) return false;
+  const n = summary(next.draft);
+  return !!n && n.stats.unlinked > n.stats.omitted && n.stats.target_non_ws_chars > 0;
+}
+
+export function shouldImmediateReviewAttention(prev: WorkbenchSnapshot, next: WorkbenchSnapshot, askedToCheck: object | null): boolean {
+  return hasNonTypingReviewChange(prev, next)
+    || prev.quickReply !== next.quickReply
+    || isLong(prev.draft) !== isLong(next.draft)
+    || (askedToCheck !== null && summary(prev.draft)?.info === askedToCheck && summary(next.draft)?.info !== askedToCheck);
+}
+
+export function shouldDebounceReviewAttention(prev: WorkbenchSnapshot, next: WorkbenchSnapshot, consistencyState: ConsistencyScanState): boolean {
+  return next.draft !== prev.draft && (
+    next.choices.length > 0 || Object.keys(next.structure.results).length > 0
+    || next.semantic.placed.length > 0 || next.semantic.long.records.length > 0
+    || currentSubtitleQaView(prev).status === 'ready'
+    || (consistencyState !== null && isSegmentRowSnapshotCurrent(prev, consistencyState))
+    || !!summary(next.draft)?.structural || hasPairingOverviewChange(prev, next)
+    || shouldDebouncePairingOverview(prev, next)
+  );
 }
 
 export function sameReviewAttention(a: ReviewAttention, b: ReviewAttention): boolean {

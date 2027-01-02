@@ -11,7 +11,7 @@ import {
   itemDisplayState, runProgress,
 } from '../../lib/semantic-run.js';
 import {
-  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, segmentInputs, restorableHistory, resolveReviewWindow, sessionReviewFeatures, splitAmbiguousSegments,
+  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, resolveReviewWindow, sessionReviewFeatures, splitAmbiguousSegments,
   summarizeTermCandidates, termGroupCounts, termPlan, termSegments, uncheckedTermSegments,
 } from '../../lib/long-review.ts';
 import { layerTwoCounts, layerTwoRows, structureViews } from '../../lib/structure-layer';
@@ -33,6 +33,7 @@ import { usesSharedQuota } from '../../lib/ui-runtime';
 import type { PoolView } from '../../lib/runtime-store';
 import { numberLocale, type UiLanguage } from '../../lib/ui-language';
 import { historyEntryMatchesLive, isRunActive, liveSegmentMatchesView, PRECEDENTS_DEFAULT_ON, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
+import { canRevealSemanticShortcut } from '../../lib/workbench-selector';
 import { receiptAt } from '../../lib/tm-segment';
 import type { Decision, Draft, LongCtx, LongState, Pair, PairView, Placed, PromptReferenceRecord, RecordView, Region, RunItem, RunState, SemanticDecisionKind, SemanticState, Span } from '../../lib/workbench-model';
 import { findMatchingTermbaseEntry, type TermbaseDirection, type TermbaseEntry } from '../../lib/termbase';
@@ -246,8 +247,8 @@ export function SemanticWorkbench(props: Props) {
     [deferredDraft, deferredBasis, deferredFeatures],
   );
   const layer1 = useMemo(
-    () => (deferredSemantic.placed.length > 0 ? structureViews(deferredDraft, deferredStructure) : EMPTY_STRUCTURE_VIEWS),
-    [deferredSemantic.placed.length, deferredDraft, deferredStructure],
+    () => (panelActive && deferredSemantic.placed.length > 0 ? structureViews(deferredDraft, deferredStructure) : EMPTY_STRUCTURE_VIEWS),
+    [panelActive, deferredSemantic.placed.length, deferredDraft, deferredStructure],
   );
   const selectedSegment = long ? semantic.long.progress.current : localSegment;
   const selectSegment = useCallback((index: number | null, view?: PairView) => {
@@ -327,10 +328,10 @@ export function SemanticWorkbench(props: Props) {
   // Layer 1 wins an overlap (Core ADR 0022): an unhandled issue that a structure finding of its segment already describes is not
   // raised again. Its decisions and the saved manuscript are untouched; only the list leaves it out, and says how many it left out.
   const placedRows = useMemo(
-    () => deferredSemantic.placed.length
-      ? layerTwoRows(deferredSemantic, panelActive ? views : segmentInputs(deferredDraft).items, layer1)
-      : EMPTY_PLACED_ROWS,
-    [panelActive, deferredDraft, deferredSemantic, views, layer1],
+    () => (panelActive && deferredSemantic.placed.length
+      ? layerTwoRows(deferredSemantic, views, layer1)
+      : EMPTY_PLACED_ROWS),
+    [panelActive, deferredSemantic, views, layer1],
   );
   const rows = placedRows.filter(r => !r.covered);
   const coveredCount = placedRows.length - rows.length;
@@ -393,16 +394,19 @@ export function SemanticWorkbench(props: Props) {
     const el = event.target as HTMLElement | null;
     const typing = !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT'
       || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes((el as HTMLInputElement).type)));
-    if ((!panelActive && !onReveal) || typing || document.querySelector('dialog[open]') || !rows.length) return;
+    if ((!panelActive && !onReveal) || typing || document.querySelector('dialog[open]')) return;
     const key = event.key.toLowerCase();
     if (key === 'j' || key === 'k') {
       // Leave single letters to the focused control, including custom widgets and editors.
       if (el !== document.body || drawerOpen || document.querySelector('[role="dialog"], .more-actions-menu[open]')) return;
+      if (!panelActive) {
+        if (!canRevealSemanticShortcut(snapshot, doc)) return;
+      } else if (!rows.length) return;
       event.preventDefault();
       onReveal?.();
       setAiOpen(true);
-      move(key === 'j' ? 1 : -1);
-    } else if (event.key === 'Enter' && !onReveal && !(el && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].includes(el.tagName))) { event.preventDefault(); locateActive(); }
+      if (panelActive) move(key === 'j' ? 1 : -1);
+    } else if (event.key === 'Enter' && !onReveal && rows.length && !(el && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].includes(el.tagName))) { event.preventDefault(); locateActive(); }
   }
   useLayoutEffect(() => { keyHandler.current = onKey; });
   useEffect(() => {

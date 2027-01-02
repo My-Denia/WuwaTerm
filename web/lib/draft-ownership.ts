@@ -8,7 +8,7 @@ type Range = { start: number; end: number };
 // Selectors share the native step's already computed summaries. Drafts stay
 // plain cloneable data. No selector can move the journal to an earlier step.
 const summaries = new WeakMap<Texts, ReturnType<typeof summarize>>();
-function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false, replayed = false, targetBoundary = false) {
+function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false, replayed = false) {
   const info = step?.info ?? session.info();
   const stats = step?.stats ?? session.unitStats();
   const windows: import('./long-review.ts').ReviewCache = {};
@@ -18,7 +18,7 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
     session, info, stats, windows, replayed, utf16: step?.utf16_splices, step: step?.step_id ?? 0,
-    structural: step ? step.delta.structural_change : true, targetBoundary, review: step?.review, restoredProtection,
+    structural: step ? step.delta.structural_change : true, review: step?.review, restoredProtection,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
     get digest() { return digest ??= session.stateDigest(); },
     get overview() { return overview ??= session.overview(); },
@@ -33,8 +33,8 @@ const isLiveSession = (session: ManuscriptSessionHandle, info: object) => {
   return live !== undefined && live.info === info && live.epoch === sessionWriteEpoch(session);
 };
 export const summary = (draft: Texts) => summaries.get(draft);
-export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false, replayed = false, targetBoundary = false) {
-  const value = summarize(session, step, protection, replayed, targetBoundary);
+export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false, replayed = false) {
+  const value = summarize(session, step, protection, replayed);
   summaries.set(draft, value);
   current.set(session, { info: value.info, epoch: sessionWriteEpoch(session) });
   return value;

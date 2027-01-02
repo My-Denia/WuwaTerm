@@ -139,7 +139,7 @@ export function scalarToUtf16InSession(session: ManuscriptSessionHandle, side: '
 
 export function resolveCm6Span(cmDoc: CmDocSlice, session: ManuscriptSessionHandle, side: 'source' | 'target', span: Span): [number, number] | null {
   if (!Number.isInteger(span.start) || !Number.isInteger(span.end)
-    || span.start < 0 || span.start >= span.end || span.end > session.textLen(side)) return null;
+    || span.start < 0 || span.start > span.end || span.end > session.textLen(side)) return null;
   const [from, to] = session.mapCoords(side, 'scalar_to_utf16', [span.start, span.end]);
   return to <= cmDoc.length && cmDoc.sliceString(from, to) === span.text ? [from, to] : null;
 }
@@ -152,7 +152,10 @@ export function resolveCm6Highlights(
 ): { from: number; to: number; index: number; item: EditorHighlight }[] {
   if (!highlights?.length || !cmDoc.length) return [];
   const scalarLen = session.textLen(side);
-  const valid = highlights.flatMap((item, index) => (item.start >= 0 && item.start < item.end && item.end <= scalarLen ? [{ index, item }] : []));
+  const valid = highlights.flatMap((item, index) => (
+    Number.isInteger(item.start) && Number.isInteger(item.end) && item.start >= 0 && item.start < item.end && item.end <= scalarLen
+      ? [{ index, item }] : []
+  ));
   if (!valid.length) return [];
   const mapped = session.isBmp(side) ? null : session.mapCoords(side, 'scalar_to_utf16', valid.flatMap(({ item }) => [item.start, item.end]));
   return valid.flatMap(({ index, item }, i) => {

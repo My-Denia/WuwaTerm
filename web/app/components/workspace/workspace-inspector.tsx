@@ -484,11 +484,11 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
   const summaryParts = useMemo(() => (judged ? summarizeReviewParts(judged.report) : null), [judged]);
   const comparison = useMemo(() => (latest && previous ? compareReports(previous, latest) : null), [previous, latest]);
   const direction = directionOf(draft);
-  const sourceLength = sourceChars(draft);
-  const targetLength = targetChars(draft);
+  const sourceLength = active ? sourceChars(draft) : 0;
+  const targetLength = active ? targetChars(draft) : 0;
   const sourceCompatible = active && !!latest?.trusted && latest.direction === direction && latest.source === draft.source;
 
-  const hasConsistencyContent = hasSourceContent(draft) && hasTargetContent(draft);
+  const hasConsistencyContent = active && hasSourceContent(draft) && hasTargetContent(draft);
   const consistencyMatches = consistencyState !== null
     && hasConsistencyContent
     && isSegmentRowSnapshotCurrent(segmentRowStamp, consistencyState)

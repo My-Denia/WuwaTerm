@@ -1,10 +1,10 @@
-import { projection } from '../lib/draft-ownership.ts';
+import { projection, summary } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { ChangeSet, EditorState } from '@codemirror/state';
+import { ChangeSet, EditorSelection, EditorState } from '@codemirror/state';
 import { attachLeaveGuardListeners } from '../app/components/workspace/use-canonical-guard.ts';
 import {
   buildWorkspaceHighlights,
@@ -1008,6 +1008,8 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
     { start: 2, end: 4, kind: 'term-verified', expectedText: '今汐' },
     { start: 7, end: 9, kind: 'term-conflict', expectedText: '声骸' },
     { start: 7, end: 9, kind: 'structure', expectedText: 'MISMATCH' },
+    { start: 1.5, end: 3, kind: 'structure' },
+    { start: Number.NaN, end: 3, kind: 'structure' },
     { start: -1, end: 2, kind: 'structure' },
     { start: 0, end: 99, kind: 'structure' },
   ]);
@@ -1020,6 +1022,12 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
 
   assert.deepEqual(resolveCm6Span(cmDoc, session, 'source', { start: 7, end: 9, text: '声骸' }), [9, 11]);
   assert.equal(resolveCm6Span(cmDoc, session, 'source', { start: 7, end: 9, text: 'wrong' }), null);
+  // Zero-length cursor spans (used by segment jump) are valid at start, after surrogate pairs, and at end.
+  assert.deepEqual(resolveCm6Span(cmDoc, session, 'source', { start: 0, end: 0, text: '' }), [0, 0]);
+  assert.deepEqual(resolveCm6Span(cmDoc, session, 'source', { start: 2, end: 2, text: '' }), [3, 3]);
+  assert.deepEqual(resolveCm6Span(cmDoc, session, 'source', { start: 9, end: 9, text: '' }), [11, 11]);
+  assert.equal(resolveCm6Span(cmDoc, session, 'source', { start: 2, end: 2, text: 'x' }), null);
+  assert.equal(resolveCm6Span(cmDoc, session, 'source', { start: 3, end: 2, text: '' }), null);
   assert.equal(scalarToUtf16InSession(session, 'source', 7), 9);
   assert.equal(scalarToUtf16InSession(session, 'source', -1), null);
   assert.equal(scalarToUtf16InSession(session, 'source', 99), null);
@@ -1033,16 +1041,65 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
   assert.equal(readTextCalls, 0, 'highlights, reveal, caret and scroll sync must never call session.readText');
   assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function', 'draft.source must stay lazy');
 
-  // Guard architectural invariants across CM6, scroll sync, closed Inspector, and hidden SRT QA.
+  // Guard architectural invariants across CM6, scroll sync, closed Inspector, hidden SRT QA, and epoch resync.
   const cm6Src = readFileSync(fileURLToPath(new URL('../app/components/cm6-editor.tsx', import.meta.url)), 'utf8');
   for (const banned of [/\boffsets\s*\(/u, /(?<!\.)\bscalarToUtf16\s*\(/u, /(?<!\.)\butf16ToScalar\s*\(/u, /\bhighlightSegments\b/u]) {
     assert.equal(banned.test(cm6Src), false, `cm6-editor.tsx must not use JS full-text helper ${banned}`);
   }
   const workspaceSrc = readFileSync(fileURLToPath(new URL('../app/components/document-workspace.tsx', import.meta.url)), 'utf8');
   assert.equal(workspaceSrc.includes('{ ...draft, session:'), false, 'handleEditorScroll must not spread draft lazy getters');
-  assert.match(workspaceSrc, /shouldScheduleSubtitleQa\s*=\s*!quick\s*&&\s*reviewOpen\s*&&\s*inspectorTab\s*===\s*'review'/u);
+  assert.match(workspaceSrc, /reviewPanelOpen\s*=\s*!quick\s*&&\s*reviewOpen\s*&&\s*inspectorTab\s*===\s*'review'/u);
+  assert.match(workspaceSrc, /if\s*\(!reviewPanelOpen\)\s*return\s*\(\)\s*=>\s*\{\s*cancel\(\);\s*\};/u, 'closed SRT panel must not subscribe to draft typing');
   const inspectorSrc = readFileSync(fileURLToPath(new URL('../app/components/workspace/workspace-inspector.tsx', import.meta.url)), 'utf8');
   assert.match(inspectorSrc, /useSettledSlice\(doc,\s*s\s*=>\s*s,\s*\{\s*active,/u, 'InspectorReviewPanel must bind useSettledSlice active to visibility');
+  const settledSrc = readFileSync(fileURLToPath(new URL('../lib/use-workbench-selector.ts', import.meta.url)), 'utf8');
+  assert.match(settledSrc, /syncSettledSlice\(settled,\s*doc\.getSnapshot\(\),\s*active/u, 'useSettledSlice must synchronously resync across reveal and documentEpoch changes');
+  const semanticSrc = readFileSync(fileURLToPath(new URL('../app/components/semantic-workbench.tsx', import.meta.url)), 'utf8');
+  assert.match(semanticSrc, /canRevealSemanticShortcut\(snapshot,\s*doc\)/u, 'closed-panel j/k shortcut must verify live documentEpoch and placed issues');
 
+  doc.dispose();
+});
+
+test('programmatic local edits populate utf16 splices and preserve unrelated CM6 selection across astral characters', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  doc.editText('source', '甲乙丙。');
+  doc.editText('target', '😀Alpha beta Alpha');
+  const beforeDraft = doc.getSnapshot().draft;
+
+  // Replace the first 'Alpha' (scalars 1..6, UTF-16 2..7) while CM6 selection sits on the second 'Alpha' (UTF-16 13..18).
+  const res = doc.applyTargetSpansReplacement([{ start: 1, end: 6, text: 'Alpha' }], 'Omega');
+  assert.equal(res.appliedCount, 1);
+  const after = doc.getSnapshot();
+  const utf16 = summary(after.draft)?.utf16;
+  assert.deepEqual(utf16, [{ side: 'target', from_u16: 2, to_u16: 7, text: 'Omega' }]);
+
+  const state = EditorState.create({
+    doc: beforeDraft.target,
+    selection: EditorSelection.range(13, 18),
+  });
+  let changes = ChangeSet.empty(state.doc.length);
+  for (const { from_u16: from, to_u16: to, text: insert } of utf16) {
+    changes = changes.compose(ChangeSet.of({ from, to, insert }, changes.newLength));
+  }
+  const updated = state.update({ changes }).state;
+  assert.equal(updated.doc.toString(), '😀Omega beta Alpha');
+  assert.equal(updated.sliceDoc(updated.selection.main.from, updated.selection.main.to), 'Alpha');
+
+  // Multi-span replacement in one batch produces valid right-to-left UTF-16 splices that replay cleanly.
+  const multiBefore = after.draft.target;
+  const multi = doc.applyTargetSpansReplacement([
+    { start: 1, end: 6, text: 'Omega' },
+    { start: 12, end: 17, text: 'Alpha' },
+  ], 'Z');
+  assert.equal(multi.appliedCount, 2);
+  const multiAfter = doc.getSnapshot();
+  const multiUtf16 = summary(multiAfter.draft)?.utf16;
+  assert.equal(multiUtf16?.length, 2);
+  let multiChanges = ChangeSet.empty(multiBefore.length);
+  for (const { from_u16: from, to_u16: to, text: insert } of multiUtf16) {
+    multiChanges = multiChanges.compose(ChangeSet.of({ from, to, insert }, multiChanges.newLength));
+  }
+  assert.equal(multiChanges.apply(EditorState.create({ doc: multiBefore }).doc).toString(), multiAfter.draft.target);
+  assert.equal(multiAfter.draft.target, '😀Z beta Z');
   doc.dispose();
 });

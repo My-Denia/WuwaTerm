@@ -45,9 +45,10 @@ import { shallowEqual, useSettledSlice, useWorkbenchSelector } from '../../lib/u
 import {
   computeReviewAttention,
   hasNonTypingReviewChange,
-  hasPairingOverviewChange,
   sameReviewAttention,
   selectWorkspaceCore,
+  shouldDebounceReviewAttention,
+  shouldImmediateReviewAttention,
   type ReviewAttention,
 } from '../../lib/workbench-selector';
 import { captureSegmentRowSnapshotStamp, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
@@ -172,14 +173,8 @@ function useReviewAttention(
     active: !quick,
     isEqual: sameReviewAttention,
     deps: [quick, consistencyState, scanRetry, termbaseEntries, lookupMatches, askedToCheck],
-    immediate: hasNonTypingReviewChange,
-    shouldDebounce: (p, n) => n.draft !== p.draft && (
-      n.choices.length > 0 || Object.keys(n.structure.results).length > 0
-      || n.semantic.placed.length > 0 || n.semantic.long.records.length > 0
-      || currentSubtitleQaView(p).status === 'ready'
-      || (consistencyState !== null && isSegmentRowSnapshotCurrent(p, consistencyState))
-      || summary(n.draft)?.structural || hasPairingOverviewChange(p, n)
-    ),
+    immediate: (p, n) => shouldImmediateReviewAttention(p, n, askedToCheck),
+    shouldDebounce: (p, n) => shouldDebounceReviewAttention(p, n, consistencyState),
   });
   return quick ? EMPTY_ATTENTION : attention;
 }
@@ -443,19 +438,27 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     }
   }, [quick, structuredFormat, longDocument]);
 
-  const shouldScheduleSubtitleQa = !quick && reviewOpen && inspectorTab === 'review' && structuredFormat?.kind === 'srt';
+  const reviewPanelOpen = !quick && reviewOpen && inspectorTab === 'review';
+  const srtOpen = !quick && structuredFormat?.kind === 'srt';
 
+  // Run SRT QA once on import/document replacement so the closed review badge reflects initial timing/CPS issues,
+  // and subscribe to live draft typing only while the review panel is open.
   useEffect(() => {
-    if (!shouldScheduleSubtitleQa) return;
-    let cancel = currentSubtitleQaView(doc.getSnapshot()).status === 'ready'
+    if (!srtOpen) return;
+    const snap = doc.getSnapshot();
+    const initialScanNeeded = snap.subtitleQa.structuredFormat !== structuredFormat
+      || snap.subtitleQa.documentEpoch !== documentEpoch;
+    if (!reviewPanelOpen && !initialScanNeeded) return;
+    let cancel = currentSubtitleQaView(snap).status === 'ready'
       ? () => {}
       : scheduleSubtitle(signal => doc.runSubtitleQa({ signal }), 0);
+    if (!reviewPanelOpen) return () => { cancel(); };
     const unsubscribe = doc.subscribeSelector(s => s.draft, () => {
       cancel();
       cancel = scheduleSubtitle(signal => doc.runSubtitleQa({ signal }));
     });
     return () => { unsubscribe(); cancel(); };
-  }, [scheduleSubtitle, shouldScheduleSubtitleQa, doc, structuredFormat, documentEpoch, subtitleQaPreset]);
+  }, [scheduleSubtitle, srtOpen, reviewPanelOpen, doc, structuredFormat, documentEpoch, subtitleQaPreset]);
 
   useEffect(() => {
     if (!shouldScheduleConsistency) return;

@@ -18,6 +18,7 @@ import {
   pairingOverviewSummary,
   selectDocumentPromptReference,
   selectEditorPaneSnapshot,
+  shouldDebouncePairingOverview,
 } from '../../../lib/workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
@@ -200,7 +201,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     active: !open,
     isEqual: shallowEqual,
     immediate: hasPairingOverviewChange,
-    shouldDebounce: () => false,
+    shouldDebounce: shouldDebouncePairingOverview,
   });
   const { proposed, unresolved, omitted } = open && shown ? pairingOverviewSummary(shown) : collapsed;
   const busy = disabled;
