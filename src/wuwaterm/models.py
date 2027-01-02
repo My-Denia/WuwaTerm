@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 
@@ -21,7 +21,7 @@ class TermRecord:
     localizations: tuple[tuple[str, str], ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TermEntry:
     id: int
     category: str
@@ -32,6 +32,8 @@ class TermEntry:
     en: str
     pinyin: str
     pinyin_abbrev: str
+    zh_norm: str = field(default="", repr=False, compare=False, kw_only=True)
+    en_norm: str = field(default="", repr=False, compare=False, kw_only=True)
 
 
 @dataclass(frozen=True)

@@ -376,9 +376,9 @@ def test_best_first_pruning_preserves_exact_upper_bound_ties_across_buckets():
     assert [(h.entry.id, round(h.score, 2)) for h in hits] == [(2, 70.0), (1, 70.0)]
 
 
-def test_kth_heap_stays_bounded_under_repeated_single_pair_upgrades():
-    # 26 rows share one (zh, en) pair with alphabetical prefixes of strictly
-    # decreasing lengths so scores strictly ascend while len(top_scores) < cap.
+def test_repeated_single_pair_upgrades_and_large_limit_ties():
+    # 26 rows share one (zh, en) pair with strictly ascending prefix scores while
+    # len(top_scores) < cap; the dict tracker stays bounded without heapq.heappush.
     entries = [
         TermEntry(
             i, "item", "Item.json", str(i), f"K{i}", "声骸", "Echo",
@@ -387,22 +387,59 @@ def test_kth_heap_stays_bounded_under_repeated_single_pair_upgrades():
         for i in range(26)
     ]
     idx = FuzzyIndex.build(entries)
-    cap = 5
-    max_heap_len = 0
-    real_heappush = heapq.heappush
-
-    def tracking_heappush(heap: list, item: object) -> None:
-        nonlocal max_heap_len
-        real_heappush(heap, item)
-        if len(heap) > max_heap_len:
-            max_heap_len = len(heap)
-
-    with patch("wuwaterm.fuzzy_index.heapq.heappush", side_effect=tracking_heappush):
-        hits = idx.search("shouan", limit=cap)
-
+    with patch("wuwaterm.fuzzy_index.heapq.heappush", side_effect=AssertionError("heappush unused")):
+        hits = idx.search("shouan", limit=5)
     assert len(hits) == 1
     assert (hits[0].entry.id, hits[0].score, hits[0].reason) == (25, 95.5, "pinyin-prefix")
-    assert max_heap_len <= 2 * cap + 1
+
+    # Large limits (> 32) take the static-floor linear path and preserve exact ranking.
+    many = [
+        TermEntry(i, "item", "Item.json", str(i), "K", f"词{i:03}", "abcdefgh" + chr(0x4E00 + i), "", "")
+        for i in reversed(range(80))
+    ]
+    large_hits = FuzzyIndex.build(many).search("abcdefgh", limit=50)
+    assert [h.entry.id for h in large_hits] == list(range(50))
+
+
+def test_prenormalized_term_entry_reuse_fallback_and_cjk_guard(sample_db: Path):
+    plain = TermEntry(1, "core_term", "Core.json", "1", "K1", "「守岸人」", "Shore Keeper", "shouanren", "sar")
+    prenorm = TermEntry(
+        1, "core_term", "Core.json", "1", "K1", "「守岸人」", "Shore Keeper", "shouanren", "sar",
+        zh_norm="「守岸人」", en_norm="shorekeeper",
+    )
+    assert prenorm == plain and hash(prenorm) == hash(plain) and repr(prenorm) == repr(plain)
+
+    # Pre-normalized entries build FuzzyIndex without recomputing normalize_text.
+    non_cjk_punct = TermEntry(
+        2, "item", "Item.json", "2", "K2", "「All Eyes」", "All Eyes", "alleyes", "ae",
+        zh_norm="「alleyes」", en_norm="alleyes",
+    )
+    ascii_stale = TermEntry(
+        3, "speaker", "Talk.json", "3", "K3", "S.I.G.M.A.", "S.I.G.M.A.", "sigma", "sigma",
+        zh_norm="s.i.g.m.a.", en_norm="s.i.g.m.a.",
+    )
+    with patch("wuwaterm.fuzzy_index.normalize_text", side_effect=AssertionError("unexpected normalize")):
+        idx_fast = FuzzyIndex.build([prenorm, non_cjk_punct, ascii_stale])
+    idx_fallback = FuzzyIndex.build([plain, replace(non_cjk_punct, zh_norm="", en_norm=""), replace(ascii_stale, zh_norm="", en_norm="")])
+    for q in ("shouanren", "shouan", "alleyes", "sigma", "Shorekeper"):
+        assert idx_fast.search(q, limit=5) == idx_fallback.search(q, limit=5)
+    assert idx_fast.search("shouanren")[0].reason == "pinyin"
+    assert all(not c.reason.startswith("pinyin") for c in idx_fast.search("alleyes"))
+    assert all(not c.reason.startswith("pinyin") for c in idx_fast.search("sigma"))
+
+    # Snapshot rows loaded from SQLite populate zh_norm/en_norm for both indexes.
+    service = TermService(sample_db)
+    try:
+        snap = service.snapshot()
+        assert snap.entries and all(e.zh_norm and e.en_norm for e in snap.entries)
+        with (
+            patch("wuwaterm.lookup.normalize_text", side_effect=AssertionError("unexpected normalize")),
+            patch("wuwaterm.fuzzy_index.normalize_text", side_effect=AssertionError("unexpected normalize")),
+        ):
+            _ = snap.exact_index
+            _ = snap.fuzzy_index
+    finally:
+        service.close()
 
 
 def test_pinyin_substring_handles_embedded_nul_without_corruption():
