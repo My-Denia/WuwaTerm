@@ -14,10 +14,12 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   const windows: import('./long-review.ts').ReviewCache = {};
   const hint = info.unchanged ?? info.repeated;
   let plan: Plan | undefined;
+  let digest: string | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
     session, info, stats, windows, utf16: step?.utf16_splices, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
+    get digest() { return digest ??= session.stateDigest(); },
     get overview() { return overview ??= session.overview(); },
     get planned() { return plan ??= session.plan() as Plan; },
     query<T>(command: Parameters<ManuscriptSessionHandle['request']>[0]): T { return query(session, command); },

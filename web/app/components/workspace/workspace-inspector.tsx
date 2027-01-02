@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react';
 import type { ConsistencyPropagationRequest, ConsistencyScanResult, OfficialTermIndex } from '../../../lib/consistency-lqa';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -14,8 +14,11 @@ import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-s
 import { selectInspectorState } from '../../../lib/workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
-import type { Draft, PairView, Span } from '../../../lib/workbench-model';
-import type { SegmentRowSnapshotStamp, SegmentStatusRow } from '../../../lib/workbench-segment-filter';
+import type { PairView, Span } from '../../../lib/workbench-model';
+import { buildSegmentStatusRows, captureSegmentRowSnapshotStamp, type SegmentRowSnapshotStamp, type SegmentStatusRow } from '../../../lib/workbench-segment-filter';
+import { isLong, sessionReviewFeatures } from '../../../lib/long-review';
+import { structureViews } from '../../../lib/structure-layer';
+import { semanticSegmentViews } from '../../../lib/semantic-state.js';
 import {
   ConcordancePanel,
   type ConcordancePersisted,
@@ -235,17 +238,10 @@ export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
   </div>;
 }
 
-export type InspectorReviewDraft = {
-  documentEpoch: number;
-  sourceRevision: number;
-  targetRevision: number;
-  draft: Draft;
-};
-
 type InspectorProps = {
   lang: UiLanguage;
   doc: WorkbenchController;
-  reviewDraft: InspectorReviewDraft;
+  reviewDraft: SegmentRowSnapshotStamp;
   pool: PoolView;
   inspectorTab: 'review' | 'terms' | 'memory';
   /** Keep keyboard navigation and the chosen filter while hidden. */
@@ -265,9 +261,6 @@ type InspectorProps = {
   termTrack: (longTerms: ReactNode) => ReactNode;
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
   onActiveSemanticChange: (id: string | null) => void;
-  segmentStatusRows: readonly SegmentStatusRow[];
-  segmentRowStamp: SegmentRowSnapshotStamp;
-  segmentRowsStale: boolean;
   tmBatchBusy: boolean;
   onTranslateSegment: (view: PairView) => void;
   onConfirmSegment: (
@@ -344,15 +337,12 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
   reviewBadgeCount,
   reconciled,
   readyCount,
-  scanReady, retryScan, consistencyScan,
+  scanReady: ready, retryScan, consistencyScan: scan,
   consistencyScanError = false,
   onJumpTo,
   termTrack,
   onPromoteToTermbase,
   onActiveSemanticChange,
-  segmentStatusRows,
-  segmentRowStamp,
-  segmentRowsStale,
   tmBatchBusy,
   onTranslateSegment,
   onConfirmSegment,
@@ -362,14 +352,26 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
   const m = msg(lang);
   const w = m.workspace;
   const inspectorSlice = useWorkbenchSelector(doc, selectInspectorState, shallowEqual);
+  const observing = open && inspectorTab === 'review';
+  const segmentRowStamp = useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) =>
+    observing ? captureSegmentRowSnapshotStamp(s) : reviewDraft, [observing, reviewDraft]), shallowEqual);
   const snapshot = useMemo<WorkbenchSnapshot>(() => ({
-    ...doc.getSnapshot(),
-    ...inspectorSlice,
-    draft: reviewDraft.draft,
-    documentEpoch: reviewDraft.documentEpoch,
-    sourceRevision: reviewDraft.sourceRevision,
-    targetRevision: reviewDraft.targetRevision,
-  }), [doc, inspectorSlice, reviewDraft]);
+    ...doc.getSnapshot(), ...inspectorSlice, ...segmentRowStamp,
+  }), [doc, inspectorSlice, segmentRowStamp]);
+  const scanReady = ready && reviewDraft.draft === snapshot.draft;
+  const consistencyScan = useMemo(() => scanReady ? scan : {
+    issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0,
+  }, [scanReady, scan]);
+  const segmentStatusRows = useMemo(() => {
+    if (!observing) return [];
+    const { draft, semantic, basis, structure, reports, capabilities, run } = snapshot;
+    const pairViews = isLong(draft) || semantic.results.length || semantic.placed.length
+      ? semanticSegmentViews(draft, semantic, basis, sessionReviewFeatures(capabilities)).items as PairView[] : [];
+    return buildSegmentStatusRows({
+      draft, layer1: structureViews(draft, structure), consistencyScan, latestReport: reports.at(-1),
+      semantic, pairViews, tmEntries: tools.tmEntries, pendingSource: doc.pendingTranslateSources(run),
+    });
+  }, [observing, snapshot, consistencyScan, tools.tmEntries, doc]);
   const { choices, phase } = inspectorSlice;
   const [preview, setPreview] = useState<{ request: ConsistencyPropagationRequest; key: number } | null>(null);
   const tabRefs = useRef<Record<'review' | 'terms' | 'memory', HTMLButtonElement | null>>({
@@ -497,7 +499,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
             lang={lang}
             rows={segmentStatusRows}
             snapshotStamp={segmentRowStamp}
-            stale={segmentRowsStale}
+            stale={segmentRowStamp.draft !== doc.getSnapshot().draft}
             activeSegmentIndex={tools.activeTmSegment.index}
             resetSignal={snapshot.resetSignal}
             tmBusy={tmBatchBusy}

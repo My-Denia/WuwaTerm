@@ -39,7 +39,6 @@ import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
 import { matchingSave } from '../../lib/workbench-store';
 import { isSelfHosted } from '../../lib/ui-runtime';
 import { resolveTmAutoReuseBasisFromRuntime, tmDisplayMatchBasis } from '../../lib/tm-live-provenance';
-import { semanticSegmentViews } from '../../lib/semantic-state.js';
 import { semanticMsg } from '../../lib/semantic-messages';
 import type { ManualAttentionDetail } from './semantic-workbench';
 import {
@@ -52,7 +51,7 @@ import {
   type WorkbenchSnapshot,
 } from '../../lib/workbench-controller';
 import { shallowEqual, useWorkbenchSelector } from '../../lib/use-workbench-selector';
-import { buildSegmentStatusRows, captureSegmentRowSnapshotStamp, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp, type SegmentStatusRow } from '../../lib/workbench-segment-filter';
+import { captureSegmentRowSnapshotStamp, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
 import { scalarOffset, type Draft, type Finding, type PairView, type TranslationPart, type PendingStructuredImport, type PendingWorkfile, type Resolution, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import {
   INITIAL_CONCORDANCE_PERSISTED,
@@ -85,8 +84,6 @@ const EMPTY_CONSISTENCY: ConsistencyScanResult = { issues: [], inconsistencies: 
 const EMPTY_FINDINGS: Finding[] = [];
 const EMPTY_RECONCILED: ReturnType<typeof reconcileChoices> = [];
 const EMPTY_READY: Resolution[] = [];
-const EMPTY_PAIR_VIEWS: PairView[] = [];
-const EMPTY_SEGMENT_STATUS_ROWS: SegmentStatusRow[] = [];
 
 const selectWorkspaceCore = (s: WorkbenchSnapshot) => ({
   hasSource: !!s.draft.source,
@@ -216,7 +213,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
   // What only the review panel computes: parts to split by hand and long-document places still to handle.
   const [panelAttention, setPanelAttention] = useState<{ manualSplits: number; openPlaces: number; manualDetail: ManualAttentionDetail }>({ manualSplits: 0, openPlaces: 0, manualDetail: null });
-  const reportAttention = useCallback((manualSplits: number, openPlaces: number, manualDetail: ManualAttentionDetail = null) => setPanelAttention({ manualSplits, openPlaces, manualDetail }), []);
+  const reportAttention = useCallback((manualSplits: number, openPlaces: number, manualDetail: ManualAttentionDetail = null) => {
+    setPanelAttention(prev => prev.manualSplits === manualSplits && prev.openPlaces === openPlaces && prev.manualDetail === manualDetail
+      ? prev : { manualSplits, openPlaces, manualDetail });
+  }, []);
   const [askedToCheck, setAskedToCheck] = useState<object | null>(null);
   const showMismatch = !quick && panelAttention.manualSplits > 0 && (doc.holdsFinishedTranslation()
     || (askedToCheck !== null && summary(draft) && askedToCheck === projection(draft).info));
@@ -473,22 +473,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     : EMPTY_CONSISTENCY;
   const consistencyScanError = consistencyMatchesLive && consistencyState.status === 'error';
   const consistencyScanReady = consistencyMatchesLive && consistencyState.status === 'ready';
-  const segmentStatusRows = useMemo(() => {
-    if (!reviewOpen || !reviewTabActive) return EMPTY_SEGMENT_STATUS_ROWS;
-    const pairViews = longDocument || semantic.results.length || semantic.placed.length
-      ? semanticSegmentViews(draft, semantic, basis, reviewFeatures).items as PairView[]
-      : EMPTY_PAIR_VIEWS;
-    return buildSegmentStatusRows({
-      draft, layer1, consistencyScan, latestReport: latest,
-      semantic, pairViews, tmEntries: tm.tmEntries, pendingSource: doc.pendingTranslateSources(run),
-    });
-  }, [reviewOpen, reviewTabActive, draft, layer1, consistencyScan, longDocument, semantic, basis, reviewFeatures, latest, tm.tmEntries, doc, run]);
-  const segmentRowStamp = effectiveReviewDraft;
-  const segmentRowsStale = !isSegmentRowSnapshotCurrent(
-    { documentEpoch, sourceRevision, targetRevision, draft },
-    segmentRowStamp,
-  );
-
   const sidebarUnsaved = useMemo(() => ({
     termbase: termbase.termbaseDirty,
     memory: tm.tmDirty,
@@ -498,7 +482,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const draftView = useLocalDraftView();
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
   // Only consumers displaying a live version need to invalidate on every edit.
-  const live = quick || reviewOpen || !!structuredFormat || !!latest
+  const live = quick || (reviewOpen && activeTab !== 'review') || !!structuredFormat || !!latest
     || !!activeInspectTrigger || !!copy || !!choices.length || !!pendingImport || !!documentPromptReference
     || !!Object.keys(segmentPromptReferences).length;
   useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) => live ? s.generation : null, [live]));
@@ -1144,7 +1128,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           onExportProofsheet={delimiter => {
             const proofsheetStamp: SegmentRowSnapshotStamp = consistencyMatchesLive && consistencyState !== null
               ? captureSegmentRowSnapshotStamp(consistencyState)
-              : segmentRowStamp;
+              : effectiveReviewDraft;
             const proofsheetStale = !isSegmentRowSnapshotCurrent(
               doc.getSnapshot(),
               proofsheetStamp,
@@ -1181,7 +1165,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           consistencyScan={consistencyScan} consistencyScanError={consistencyScanError}
           onJumpTo={jumpTo} termTrack={termTrack}
           onPromoteToTermbase={termbase.promoteToTermbase} onActiveSemanticChange={setActiveSemanticId}
-          segmentStatusRows={segmentStatusRows} segmentRowStamp={segmentRowStamp} segmentRowsStale={segmentRowsStale}
           tmBatchBusy={tm.tmBatchBusy}
           onTranslateSegment={translateSegment}
           onConfirmSegment={tm.confirmSegment} onBatchConfirmSegments={tm.batchConfirmSegments}

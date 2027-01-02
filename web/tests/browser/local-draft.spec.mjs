@@ -50,6 +50,32 @@ async function openTab(page) {
   await openManuscript(page, { review: false });
 }
 
+test('typing in 500 paragraphs with local drafts off never reads or serializes the document', async ({ page }) => {
+  await openTab(page);
+  const source = '今汐与长离。🌊\n\n'.repeat(500);
+  await fillEditor(page, '#review-source', source);
+  await page.locator('#review-source').evaluate(el => {
+    const view = el.__cm6View;
+    const proto = Object.getPrototypeOf(view.state.doc);
+    const stringify = JSON.stringify, toString = proto.toString;
+    window.fullReads = [];
+    proto.toString = function () {
+      if (this.lines > 500) window.fullReads.push('document');
+      return toString.call(this);
+    };
+    JSON.stringify = function (value, ...args) {
+      if (['save', 'state_digest', 'text'].includes(value?.op)) window.fullReads.push(value.op);
+      if (value?.translation_state) window.fullReads.push('file');
+      return stringify(value, ...args);
+    };
+    view.dispatch({ changes: { from: 1, insert: '新' }, userEvent: 'input.type' });
+  });
+  await page.waitForTimeout(LOCAL_DRAFT_DEBOUNCE_MS + 100);
+  expect(await page.evaluate(() => window.fullReads)).toEqual([]);
+  await expectEditorValue(page, '#review-source', '今新' + source.slice(1));
+  expect((await readStorage(page)).drafts).toHaveLength(0);
+});
+
 test('1. enabling with existing content saves immediately, and restoring drafts keeps replaced drafts on disk (H)', async ({ context, page }) => {
   await openTab(page);
   // Enter manuscript content BEFORE turning the toggle on (catches lock deadlock on enable-with-content).

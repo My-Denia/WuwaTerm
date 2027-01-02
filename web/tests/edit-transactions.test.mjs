@@ -517,12 +517,14 @@ test('52 typed characters use one native step and pending imports release their 
   const handle = doc.session;
   const start = handle.saveStateJson(true);
   const request = t.mock.method(handle, 'request');
+  const edit = t.mock.method(handle, 'editUtf16');
   for (let i = 0; i < MAX_UNDO + 2; i++) {
-    const base = doc.getSnapshot().draft.source;
-    doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
+    const from = 3 + i; // A and the two UTF-16 units of 😀
+    doc.editText('source', { ranges: [{ from, to: from, insert: '字' }] });
   }
-  const operations = request.mock.calls.map(({ arguments: [action] }) => action.op);
-  assert.deepEqual(operations, Array(MAX_UNDO + 2).fill('edit'));
+  assert.deepEqual(edit.mock.calls.map(call => call.arguments.slice(0, 4)),
+    Array.from({ length: MAX_UNDO + 2 }, (_, i) => ['source', i + 3, i + 3, '字']));
+  assert.equal(request.mock.callCount(), 0, 'typing bypasses the JSON command dispatcher');
   const end = doc.session.saveStateJson(true);
   assert.equal(current().step, 1);
   assert.equal(current().stats.source_chars, MAX_UNDO + 4);

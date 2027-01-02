@@ -662,9 +662,8 @@ export function saveSnapshot(input: SaveInput) {
 // Its immutable receipt identifies the exact revision even within that step.
 export function saveMarker(input: SaveInput) {
   const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = input;
-  const { session, info, stats, step } = projection(draft);
+  const { session, info, stats, step, digest } = projection(draft);
   const direction = directionOf(draft);
-  const digest = session.stateDigest();
   return (next: SaveInput) => {
     const live = summary(next.draft);
     if (!live || live.session !== session || next.choices !== choices || next.reports !== reports
@@ -672,7 +671,7 @@ export function saveMarker(input: SaveInput) {
       || next.entityProfiles !== entityProfiles || directionOf(next.draft) !== direction) return false;
     if (live.step === step && live.info === info) return true;
     return live.stats.source_utf16 === stats.source_utf16 && live.stats.target_utf16 === stats.target_utf16
-      && live.stats.total === stats.total && session.stateDigest() === digest;
+      && live.stats.total === stats.total && live.digest === digest;
   };
 }
 
