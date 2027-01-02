@@ -319,7 +319,7 @@ def test_translation_wire_preserves_source_and_omits_reasoning(cn, monkeypatch):
             {
                 "role": "user",
                 "content": (
-                    f"<reference>\n<wuwa_glossary>\n{line}\n</wuwa_glossary>\n</reference>\n\n"
+                    f"<reference>\n<high_confidence_terms>\n{line}\n</high_confidence_terms>\n</reference>\n\n"
                     f"<source>\n{source}\n</source>"
                 ),
             },

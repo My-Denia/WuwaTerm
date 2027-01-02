@@ -8,35 +8,49 @@ Surfaces, targets, and canonical names strip surrounding `【...】` brackets
 bidirectionally so bracketed `core_term` mechanics (e.g. `【静质量能】` /
 `Rest Mass Energy`) match cleanly in both directions. The dictionary supplies
 official pairs, Traditional Chinese surfaces and eligible English plurals.
-The companion adds non-`_ctx` names and aliases (including
-`derived_sonata_short` such as `轻云套` and `community_expression` entries),
-clean bilingual official titles/NPCs from `favor_address`, `term:*`-verified
+The companion adds official names and aliases (including `derived_sonata_short`
+such as `轻云套`, `community_expression` entries, and `community_*_ctx`
+community shorthand marked ambiguous), clean bilingual official titles/NPCs and
+data-driven character pronoun notes from `favor_address`, `term:*`-verified
 `combat_mechanic` pairs, camera senses, and high-confidence phrase pairs
-(`support >= 25`, `dice >= 0.75`). Conflicting `speaker` variants,
-ordinary-word and all-lowercase English collisions (preserving capitalized
-official core terms such as `Echo` and `Shield`), Latin/ASCII partial-word
-matches, `NameBoundary` cuts, and unclassified single-character CJK mentions
-(`classify_single_character_mention`) are filtered without imposing any
-truncation cap on clean official references.
+(`support >= 25`, `dice >= 0.75`).
+
+Only mechanical hygiene guards filter spans out: Latin/ASCII word boundaries
+(`_is_latin_word_char`), 1–2 letter non-uppercase ASCII surfaces, build-time
+conflicting `speaker` deduplication, and `ordinary_word` single-character CJK
+compounds (`classify_single_character_mention`). Legitimate game candidates
+with ambiguity risk—all-lowercase `en->zh` surfaces (preserving lowercase
+display), sentence-start `HOMOGRAPH_ENGLISH_WORDS`, low-exclusivity categories
+(`speaker`, `mentioned_npc`, `lore_story`, `skill`, `item`, `lore_item`,
+`property`, `weapon_passive`, `camera`, `official_phrase`,
+`community_expression`), `free_text_exclusions`, `lowercase_english_pairs`
+(spelled lowercase on `zh->en`), ordinary `cjk_words.txt` / CJK homographs,
+`NameBoundary` cuts, `ambiguous_mention` single-character CJK hits, and
+`community_*_ctx` shorthand—are never hard-dropped; instead they route to
+`<ambiguous_candidates>`. Official entity attributes attach directly to their
+glossary entries (`Meta` pronoun from `favor_address`, `Rover` singular-person
+note, and 3-sense `Forte` disambiguation in `<ambiguous_candidates>`) with zero
+`<context_notes>` cards and zero global prompt bloat.
 
 The native scanner selects longest non-overlapping matches in each source
 unit. A single glossary line offers up to three distinct translations with
-their game categories. Core does not inject runtime `<context_notes>` cards
-or hardcoded `Forte` disambiguation rules; official titles and mechanics reach
-the model only when their exact surface matches the source text. Exact
-dictionary answers and dictionary-only substitution without a model
-(`lock_terms`) retain their existing behavior.
+their game categories. Exact dictionary answers and dictionary-only
+substitution without a model (`lock_terms`) retain their existing behavior.
 
 The directional system message is purely static (aligned to 128-token provider
 cache blocks with zero hardcoded game patch rules). Dynamic `<reference>`
-(`<wuwa_glossary>`) is placed first in the user message, followed by optional
-`<user_glossary>`, `<document_context>`, `<memory_references>`,
-`<previous_context_readonly>`, conditional `<tag_rules>` (so batch-local
-inline tags never mutate the system message across batches), and `<source>`.
-Reserved prompt envelope tags appearing inside untrusted source text (such as
-`<source>`, `</source>`, `<reference>`, `</reference>`) are reversibly
-protected with `ProtectedText` placeholders before sending and restored on
-output. Multi-batch long documents (`5,001–50,000` scalars, plain text with
+(split into `<high_confidence_terms>` and `<ambiguous_candidates>`, with a
+0-anchor context signal on line 1 of `<ambiguous_candidates>` whenever
+`<high_confidence_terms>` is empty) is placed first in the user message,
+followed by optional `<user_glossary>`, `<document_context>`,
+`<memory_references>`, `<previous_context_readonly>`, conditional `<tag_rules>`
+(so batch-local inline tags never mutate the system message across batches),
+and `<source>`. Reserved prompt envelope tags appearing inside untrusted source
+text (such as `<source>`, `</source>`, `<reference>`, `</reference>`,
+`<high_confidence_terms>`, `<ambiguous_candidates>`) are reversibly protected
+with `ProtectedText` placeholders before sending and restored on output.
+Documents up to `10,000` scalars translate in a single whole-document streaming
+batch; multi-batch long documents (`10,001–50,000` scalars, plain text with
 `document_memory=True`) scan once to pin the document-level `<reference>`
 prefix across Batch 1..N (best-effort provider prefix cache reuse), project
 per-unit `prompt-references-v1` receipts from that single scan's matched

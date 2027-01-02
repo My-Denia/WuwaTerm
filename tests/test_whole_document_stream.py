@@ -352,13 +352,14 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         landed, comp = await drive(h_single, DocumentRequest(full_src, False, max_units=1))
         assert len(landed) == 1 and single_calls == [src_groups[0]] and comp.reason == "unit_limit"
 
-        # Put 今汐 in group 0 and 声骸 in group 6 so only a document-level pinned prefix
-        # carries both across Batch 1 and Batch 2.
+        # Put 今汐 in group 0 and 声骸 in the last group across >10,000 chars so only a
+        # document-level pinned prefix carries both across Batch 1 and Batch 2.
         big_groups = [
             src_groups[0].replace("远山。", "今汐远望。"),
             *src_groups[1:],
-            src_groups[0].replace("100", "105"),
-            src_groups[1].replace("101", "106").replace("远山。", "声骸回响。"),
+            *[g.replace(f"{100 + i}", f"{105 + i}") for i, g in enumerate(src_groups)],
+            src_groups[0].replace("100", "110"),
+            src_groups[1].replace("101", "111").replace("远山。", "声骸回响。"),
         ]
         big_src = "\n\n".join(big_groups)
         assert len(big_src) > WHOLE_DOC_BATCH_CHAR_LIMIT
@@ -382,7 +383,7 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
             return httpx.Response(200, json={"choices": [{"message": {"content": txt}, "finish_reason": "stop"}]})
 
         landed, comp = await drive(h_big, DocumentRequest(big_src, False))
-        assert len(landed) == 7 and len(big_calls) == 2 and comp.reason is None
+        assert len(landed) == 12 and len(big_calls) == 2 and comp.reason is None
         assert big_systems[0] == big_systems[1]
         assert big_ref_prefixes[0] == big_ref_prefixes[1]
         assert "今汐 -> Jinhsi" in big_ref_prefixes[0] and "声骸 -> Echo" in big_ref_prefixes[0]
@@ -1085,11 +1086,11 @@ def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
     service = build_term_service(db_path)
     cache = TranslationCache()
 
-    # 7 groups (~7,200 chars > WHOLE_DOC_BATCH_CHAR_LIMIT=5,000) triggering pinned doc prefix.
+    # 11 groups (~11,200 chars > WHOLE_DOC_BATCH_CHAR_LIMIT=10,000) triggering pinned doc prefix.
     g0 = "Snapshot mode records the quiet horizon. " + ("Calm waves drift past the harbor pier. " * 25)
     neutral = [
         f"Section {i}: " + ("She paused beside the lantern while mist settled over the pier. " * 16)
-        for i in range(1, 6)
+        for i in range(1, 10)
     ]
     g6_jinhsi = "Jinhsi stepped forward quietly. " + ("The breeze lingered above the courtyard. " * 25)
     g6_mornye = "Mornye stepped forward quietly. " + ("The breeze lingered above the courtyard. " * 25)
@@ -1174,10 +1175,10 @@ def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
 def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     tmp_path, monkeypatch
 ) -> None:
-    """Two >5,000-char docs with the exact same full-document glossary (both mention
-    standalone 安娜 later) must not share a cache entry when unit 0's projected
-    references differ (安娜 vs 安娜 cut inside 安娜贝尔), keeping per-unit
-    prompt_references and dictionary_miss accurate under max_units=1."""
+    """Two >10,000-char docs with the exact same full-document glossary (both mention
+    standalone 椿 later) must not share a cache entry when unit 0's projected
+    references differ (欢迎椿 name_mention vs 椿 inside ordinary compound 椿树),
+    keeping per-unit prompt_references and dictionary_miss accurate under max_units=1."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
     from wuwaterm.translation_cache import TranslationCache
@@ -1187,18 +1188,18 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     make_terms_db(
         db_path,
         records=[
-            TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "1", "1", "椿", "Camellya"),
             TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
         ],
     )
     service = build_term_service(db_path)
     cache = TranslationCache()
-    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 7))
+    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
     # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share the exact same
-    # full-document glossary {安娜, 今汐}, while scope (0, 4) has core="今天安娜" in both:
-    # Doc A has standalone 安娜 at [2:4]; Doc B has 安娜 cut inside 安娜贝尔 at [2:4].
-    doc_anna = f"今天安娜。\n\n{filler}\n\n今汐也在现场。"
-    doc_annabelle = f"今天安娜贝尔。\n\n{filler}\n\n安娜和今汐也在现场。"
+    # full-document glossary {椿, 今汐}, while scope (0, 3) has core="欢迎椿" in both:
+    # Doc A has standalone 欢迎椿。 at [2:3]; Doc B has 椿 inside ordinary compound 椿树.
+    doc_camellya = f"欢迎椿。\n\n{filler}\n\n今汐也在现场。"
+    doc_tree = f"欢迎椿树。\n\n{filler}\n\n欢迎椿和今汐也在现场。"
     calls = 0
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1220,7 +1221,7 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
         segs: list[CompletedSegment] = []
         try:
             req = DocumentRequest(
-                source, False, scope=((0, 4),), include_prompt_references=True,
+                source, False, scope=((0, 3),), include_prompt_references=True,
                 document_memory=True, max_units=1,
             )
             async with aclosing(document_events(req, acquire)) as evs:
@@ -1233,35 +1234,35 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
         return segs[0]
 
     try:
-        seg_a = asyncio.run(run_first(doc_anna))
-        seg_b = asyncio.run(run_first(doc_annabelle))
-        seg_a_cached = asyncio.run(run_first(doc_anna))
+        seg_a = asyncio.run(run_first(doc_camellya))
+        seg_b = asyncio.run(run_first(doc_tree))
+        seg_a_cached = asyncio.run(run_first(doc_camellya))
     finally:
         service.close()
 
     assert calls == 2
-    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["椿"]
     assert seg_a.result.outcome.dictionary_miss is False
     assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == []
     assert seg_b.result.outcome.dictionary_miss is True
-    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["椿"]
     assert seg_a_cached.result.outcome.dictionary_miss is False
 
 
 def test_batch_cache_replay_preserves_projected_dictionary_miss(tmp_path, monkeypatch) -> None:
     """Batch cache replay must pass the document-projected has_dictionary_refs so a short
-    unit cut inside 安娜贝尔 keeps dictionary_miss=True instead of rescanning detached text."""
+    unit cut inside ordinary compound 心情 keeps dictionary_miss=True instead of rescanning detached text."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
     from wuwaterm.translation_cache import TranslationCache
 
     enable_llm_env(monkeypatch)
     db_path = tmp_path / "terms.db"
-    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna")])
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "心", "Hsin")])
     service = build_term_service(db_path)
     cache = TranslationCache()
-    lead = "山" * 1799 + "\n\n我见到安娜"
-    source = lead + "贝尔。安娜。" + "水" * 5200
+    lead = "山" * 1799 + "\n\n欢迎心"
+    source = lead + "情很好。欢迎心。" + "水" * 9200
     calls = 0
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1404,3 +1405,61 @@ def test_unpinned_batch_cache_replay_preserves_kb_title_dictionary_miss(
         service.close()
 
     assert calls == 2
+
+
+def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambiguity(
+    tmp_path, monkeypatch
+) -> None:
+    """In a >10,000-char pinned-prefix doc under max_units=1, Unit 0's ambiguous hit
+    (椿姐) must still emit its prompt-references-v1 receipt and keep dictionary_miss=True
+    even when a later unit upgrades 椿 to ambiguous=False (欢迎椿来到) in the shared glossary."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "椿", "Camellya")])
+    service = build_term_service(db_path)
+    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
+    source = f"先聊聊椿姐吧。\n\n{filler}\n\n欢迎椿来到港口。"
+    assert len(source) > WHOLE_DOC_BATCH_CHAR_LIMIT
+    seen_users: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_users.append(json.loads(req.content)["messages"][1]["content"])
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
+        )
+
+    async def run_first() -> list[CompletedSegment]:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, scope=((0, 6),), include_prompt_references=True,
+                document_memory=True, max_units=1,
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        return segs
+
+    try:
+        segs = asyncio.run(run_first())
+    finally:
+        service.close()
+
+    assert len(segs) == 1 and len(seen_users) == 1
+    assert "<high_confidence_terms>\n椿 -> Camellya [共鸣者]\n</high_confidence_terms>" in seen_users[0]
+    assert [i["source"] for i in (segs[0].result.prompt_references or {}).get("items", ())] == ["椿"]
+    assert segs[0].result.outcome.dictionary_miss is True

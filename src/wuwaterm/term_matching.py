@@ -19,10 +19,15 @@ from typing import Any
 from .cjk_span import (
     fold_hant,
     SINGLE_CHAR_NAME_MENTION,
+    SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
     native_lexicon_gate,
 )
-from .domain_knowledge import HOMOGRAPH_ENGLISH_WORDS, TrustTier
+from .domain_knowledge import (
+    HOMOGRAPH_ENGLISH_WORDS,
+    TrustTier,
+    is_cjk_common_surface,
+)
 from .english_plural import (
     admits_number_inflection,
     plural_forms,
@@ -641,10 +646,11 @@ def exact_lockable_sources(
 
 # Priority is stable across DB row orders. More specific labels win duplicate pairs.
 _LABELS = (
-    "共鸣者", "武器", "合鸣效果", "鸣潮任务分类", "技能类型", "属性", "游戏专词",
+    "共鸣者", "主角，单数个体", "武器", "合鸣效果", "鸣潮任务分类", "技能类型", "属性", "游戏专词",
     "鸣潮地点", "声骸", "技能", "加载提示标题", "相机", "游戏道具", "角色/说话人",
     "游戏文献/设定", "探索工具", "外观", "称号", "属性词条", "角色标签", "势力",
     "生物", "界面/活动短语", "玩家常用词",
+    "世界观设定/共鸣异能", "角色界面UI页签，如 Forte tab -> 技能页签", "战斗条/技能机制，全称 Forte Circuit",
 )
 _LABEL_RANK = {label: rank for rank, label in enumerate(_LABELS)}
 _CATEGORY_LABELS = {
@@ -659,7 +665,17 @@ _CATEGORY_LABELS = {
     **dict.fromkeys(("lore_doc", "lore_story", "lore_term"), "游戏文献/设定"),
     **dict.fromkeys(("skill", "combat_skill", "resonance_ability", "resonant_chain", "weapon_passive"), "技能"),
 }
-_GRAMMAR = frozenset(("it", "everyone", "nearby", "talk", "旁边", "交谈", "众人"))
+_GRAMMAR = frozenset(("everyone", "nearby", "talk", "旁边", "交谈", "众人"))
+_LOW_EXCLUSIVITY_CATEGORIES = frozenset((
+    "speaker", "mentioned_npc", "lore_story", "skill", "item", "lore_item",
+    "property", "weapon_passive", "camera", "official_phrase", "community_expression",
+))
+_ROVER_SINGULAR_NOTE = "英文单数 they/their/them 指代漂泊者本人时勿译为「他们」，可重复「漂泊者」或用「对方/其」"
+_FORTE_SENSES = (
+    ("共鸣能力", "世界观设定/共鸣异能"),
+    ("技能", "角色界面UI页签，如 Forte tab -> 技能页签"),
+    ("共鸣回路", "战斗条/技能机制，全称 Forte Circuit"),
+)
 
 
 def _term_label(row: TermEntry) -> str:
@@ -682,8 +698,9 @@ class GlossarySense:
     label: str = ""
     entity_id: str | None = None
     trust_tier: TrustTier | None = None
-    uppercase: bool = False
     canonical: str = ""
+    ambiguous: bool = False
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -695,6 +712,8 @@ class GlossaryReference:
     label: str
     entity_id: str | None = None
     trust_tier: TrustTier | None = None
+    ambiguous: bool = False
+    note: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -707,8 +726,33 @@ class ScanAnalysis:
         return tuple(dict.fromkeys(ref for s, e, ref in self.span_refs if s >= start and e <= end))
 
 
-_SPEAKER_RIGHT_PARTICLES = frozenset("的了和与在是要有会也都不就说看给让把被向对从")
 _PROPER_TOKEN_RE = re.compile(r"[A-Z][a-zA-Z]{4,}")
+
+
+def _is_sentence_start(text: str, pos: int) -> bool:
+    i = pos - 1
+    while i >= 0 and text[i] in " \t\"'“‘([{":
+        i -= 1
+    return i < 0 or text[i] in "\n.!?:—#"
+
+
+def _record_ref(
+    items: list[GlossaryReference],
+    seen: dict[tuple[str, str], list[int]],
+    ref: GlossaryReference,
+    *,
+    to_chinese: bool,
+) -> None:
+    key = (ref.source.casefold() if to_chinese else ref.source, ref.zh if to_chinese else ref.en)
+    slots = seen.setdefault(key, [])
+    for pos in slots:
+        old = items[pos]
+        if old.ambiguous == ref.ambiguous or old.source == ref.source:
+            if (old.ambiguous and not ref.ambiguous) or (old.source.islower() and not ref.source.islower()):
+                items[pos] = ref
+            return
+    slots.append(len(items))
+    items.append(ref)
 
 
 def strip_corner_brackets(text: str) -> str:
@@ -872,13 +916,15 @@ class UnifiedLexiconScanner:
             en_val = (canonical or surface) if english else target
             if sense.category == "speaker" and _is_speaker_conflict(zh_val, en_val):
                 return
-            if (zh_val, en_val) in lowercase_pairs and (
-                len(en_val.split()) == 1 or sense.category in ("speaker", "mentioned_npc")
-            ):
-                return
-            if sense.category in ("speaker", "item", "lore_item", "official_phrase"):
-                if (key in excluded_en if english else surface in exclusions or key in exclusions):
-                    return
+            in_lcp = (zh_val, en_val) in lowercase_pairs
+            if in_lcp and not english:
+                target = target.lower()
+            in_excl = key in excluded_en if english else (surface in exclusions or key in exclusions)
+            amb = (
+                sense.ambiguous or in_lcp or in_excl
+                or (not english and is_cjk_common_surface(key))
+                or sense.category in _LOW_EXCLUSIVITY_CATEGORIES
+            )
             table = tables[english]
             if sense.category == "camera" and key not in table:
                 return
@@ -887,13 +933,20 @@ class UnifiedLexiconScanner:
                 if next(iter(bucket.values())).category != "official_phrase":
                     return
             label = sense.label or _CATEGORY_LABELS.get(sense.category, "游戏专词")
+            note = sense.note
+            if english and key == "rover" and target == "漂泊者":
+                label, note = "主角，单数个体", _ROVER_SINGULAR_NOTE
             target_key = target.casefold() if target.isascii() else fold_hant(target)
             old = bucket.get(target_key)
+            merged_amb = amb and (old is None or old.ambiguous)
+            merged_note = note or (old.note if old is not None else "")
             if old is None or _LABEL_RANK[label] < _LABEL_RANK[old.label]:
                 bucket[target_key] = replace(
                     sense, source=surface, target=target, canonical=canonical, label=label,
-                    uppercase=sense.uppercase and (old is None or old.uppercase),
+                    ambiguous=merged_amb, note=merged_note,
                 )
+            elif merged_amb != old.ambiguous or merged_note != old.note:
+                bucket[target_key] = replace(old, ambiguous=merged_amb, note=merged_note)
 
         categories: dict[str, set[str]] = {}
         by_id = {row.id: row for row in entries}
@@ -921,6 +974,9 @@ class UnifiedLexiconScanner:
         # The reader emits entities and aliases before camera senses and gap fillers.
         for english, sense in knowledge_items:
             add(english, sense, single=not english and sense.category == "resonator")
+        if "forte circuit" in tables[1] and "forte" not in tables[1]:
+            for f_zh, f_label in _FORTE_SENSES:
+                add(True, GlossarySense("Forte", f_zh, "core_term", f_label, canonical="Forte", ambiguous=True))
 
         # When a surface carries any canonical non-speaker, non-item sense, drop raw speaker senses.
         for table in tables:
@@ -972,11 +1028,10 @@ class UnifiedLexiconScanner:
             and not (len(raw) == len(nfkc) == len(normalized) and _is_nfkc_1to1_line(raw))
             else None
         )
-        seen: set[tuple[int, int]] = set()
-        seen_group: list[set[tuple[str, str]]] = [set() for _ in groups]
+        seen_group: list[dict[tuple[str, str], list[int]]] = [{} for _ in groups]
         kept_groups: list[list[GlossaryReference]] = [[] for _ in groups]
         combined: list[GlossaryReference] = []
-        seen_combined: set[tuple[str, str]] = set()
+        seen_combined: dict[tuple[str, str], list[int]] = {}
         span_refs: list[tuple[int, int, GlossaryReference]] = []
         for start, end, idx in hits:
             offset, stop = (start, end) if projection is None else next(projection)
@@ -985,53 +1040,41 @@ class UnifiedLexiconScanner:
             if (
                 (_is_latin_word_char(normalized[start]) and start > 0 and _is_latin_word_char(normalized[start - 1]))
                 or (_is_latin_word_char(normalized[end - 1]) and end < len(normalized) and _is_latin_word_char(normalized[end]))
+                or (len(source) <= 2 and source.isascii() and not source.isupper())
             ):
                 continue
             group_text = groups[group_index]
             local_start, local_end = offset - starts[group_index], stop - starts[group_index]
+            span_ambiguous = False
             if not to_chinese:
                 if len(source) == 1 and is_cjk_character(source):
-                    if classify_single_character_mention(group_text, local_start, local_end) != SINGLE_CHAR_NAME_MENTION:
+                    mention = classify_single_character_mention(group_text, local_start, local_end)
+                    if mention == SINGLE_CHAR_ORDINARY_WORD:
                         continue
-                if (
+                    span_ambiguous = mention != SINGLE_CHAR_NAME_MENTION
+                elif (
                     len(source) in (2, 3) and self._name_boundary is not None
                     and all(is_cjk_character(c) for c in source)
                     and self._name_boundary.cuts_longer_name(group_text, local_start, local_end)
                 ):
-                    continue
+                    span_ambiguous = True
+            elif source.islower() or (
+                source.casefold() in HOMOGRAPH_ENGLISH_WORDS and _is_sentence_start(group_text, local_start)
+            ):
+                span_ambiguous = True
 
-            lower_en = to_chinese and source.islower()
-            src_cf = source.casefold() if lower_en else ""
-            choices = [
-                s for s in self._senses[to_chinese][idx]
-                if not (s.uppercase and not source.isupper())
-                and not (to_chinese and s.category == "official_phrase" and not source[0].isupper())
-                and not (lower_en and (s.category not in CASE_VARIANT_CATEGORIES or src_cf in HOMOGRAPH_ENGLISH_WORDS))
-                and not (
-                    not to_chinese and s.category == "speaker"
-                    and local_end < len(group_text) and is_cjk_character(group_text[local_end])
-                    and group_text[local_end] not in _SPEAKER_RIGHT_PARTICLES
-                )
-            ]
-            if not choices:
-                continue
-            display = choices[0].source if to_chinese else source
-            first_hit = (group_index, idx) not in seen
-            if first_hit:
-                seen.add((group_index, idx))
+            choices = self._senses[to_chinese][idx]
+            display = source if (not to_chinese or source.islower()) else choices[0].source
             for sense in choices[:3]:
                 canonical = sense.canonical or display
                 zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
-                ref = GlossaryReference(display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier)
+                ref = GlossaryReference(
+                    display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier,
+                    ambiguous=sense.ambiguous or span_ambiguous, note=sense.note,
+                )
                 span_refs.append((offset, stop, ref))
-                if first_hit:
-                    pair_key = (ref.source, ref.zh if to_chinese else ref.en)
-                    if pair_key not in seen_group[group_index]:
-                        seen_group[group_index].add(pair_key)
-                        kept_groups[group_index].append(ref)
-                    if pair_key not in seen_combined:
-                        seen_combined.add(pair_key)
-                        combined.append(ref)
+                _record_ref(kept_groups[group_index], seen_group[group_index], ref, to_chinese=to_chinese)
+                _record_ref(combined, seen_combined, ref, to_chinese=to_chinese)
 
         return tuple(tuple(g) for g in kept_groups), ScanAnalysis(
             references=tuple(combined),

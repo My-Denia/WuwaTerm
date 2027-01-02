@@ -49,8 +49,10 @@ def model_server(monkeypatch):
             # references the request supplied, then corrupt the structure or
             # the placeholders as a real model may.
             user_msg = payload["messages"][1]["content"]
-            block = user_msg.partition("<wuwa_glossary>\n")[2].partition("</wuwa_glossary>")[0]
+            block = user_msg.partition("<reference>\n")[2].partition("</reference>")[0]
             for line in block.splitlines():
+                if " -> " not in line or line.startswith(("<", "[")):
+                    continue
                 source, _, rest = line.partition(" -> ")
                 official = rest.partition(" [")[0]
                 if len(source) > 1 or state.accept_names:

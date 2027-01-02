@@ -503,7 +503,7 @@ def _should_append_dict_miss(
         kr = getattr(translator, "knowledge_runtime", None)
         if kr is not None:
             scanner, _ = kr.translation_scanner(translator.service, use_knowledge=False)
-            has_dictionary_locks = bool(scanner.scan(prepared, to_chinese=to_chinese))
+            has_dictionary_locks = any(not ref.ambiguous for ref in scanner.scan(prepared, to_chinese=to_chinese))
         else:
             has_dictionary_locks = bool(
                 translator.lock_terms(prepared, allow_plural_inflection=to_chinese).locks
@@ -1160,7 +1160,7 @@ def document_events(
                                     cached.group_has_dictionary_refs[index]
                                     if index < len(cached.group_has_dictionary_refs)
                                     else (
-                                        any(ref.entity_id is None for ref in projected_groups[index])
+                                        any(ref.entity_id is None and not ref.ambiguous for ref in projected_groups[index])
                                         if projected_groups is not None
                                         else None
                                     )
