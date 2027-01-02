@@ -1176,8 +1176,8 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     tmp_path, monkeypatch
 ) -> None:
     """Two >10,000-char docs with the exact same full-document glossary (both mention
-    standalone 心 later) must not share a cache entry when unit 0's projected
-    references differ (欢迎心 name_mention vs 心 inside ordinary compound 心情),
+    standalone 椿 later) must not share a cache entry when unit 0's projected
+    references differ (欢迎椿 name_mention vs 椿 inside ordinary compound 椿树),
     keeping per-unit prompt_references and dictionary_miss accurate under max_units=1."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
@@ -1188,7 +1188,7 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     make_terms_db(
         db_path,
         records=[
-            TermRecord("resonator", "fixture", "1", "1", "心", "Hsin"),
+            TermRecord("resonator", "fixture", "1", "1", "椿", "Camellya"),
             TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
         ],
     )
@@ -1196,10 +1196,10 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     cache = TranslationCache()
     filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
     # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share the exact same
-    # full-document glossary {心, 今汐}, while scope (0, 3) has core="欢迎心" in both:
-    # Doc A has standalone 欢迎心。 at [2:3]; Doc B has 心 inside ordinary compound 心情.
-    doc_xin = f"欢迎心。\n\n{filler}\n\n今汐也在现场。"
-    doc_xinqing = f"欢迎心情。\n\n{filler}\n\n欢迎心和今汐也在现场。"
+    # full-document glossary {椿, 今汐}, while scope (0, 3) has core="欢迎椿" in both:
+    # Doc A has standalone 欢迎椿。 at [2:3]; Doc B has 椿 inside ordinary compound 椿树.
+    doc_camellya = f"欢迎椿。\n\n{filler}\n\n今汐也在现场。"
+    doc_tree = f"欢迎椿树。\n\n{filler}\n\n欢迎椿和今汐也在现场。"
     calls = 0
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1234,18 +1234,18 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
         return segs[0]
 
     try:
-        seg_a = asyncio.run(run_first(doc_xin))
-        seg_b = asyncio.run(run_first(doc_xinqing))
-        seg_a_cached = asyncio.run(run_first(doc_xin))
+        seg_a = asyncio.run(run_first(doc_camellya))
+        seg_b = asyncio.run(run_first(doc_tree))
+        seg_a_cached = asyncio.run(run_first(doc_camellya))
     finally:
         service.close()
 
     assert calls == 2
-    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["心"]
+    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["椿"]
     assert seg_a.result.outcome.dictionary_miss is False
     assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == []
     assert seg_b.result.outcome.dictionary_miss is True
-    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["心"]
+    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["椿"]
     assert seg_a_cached.result.outcome.dictionary_miss is False
 
 
@@ -1411,20 +1411,22 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
     tmp_path, monkeypatch
 ) -> None:
     """In a >10,000-char pinned-prefix doc under max_units=1, Unit 0's ambiguous hit
-    (心池子) must still emit its prompt-references-v1 receipt even when a later unit
-    upgrades 心 to ambiguous=False (欢迎心来到) in the shared document glossary."""
+    (椿姐) must still emit its prompt-references-v1 receipt and keep dictionary_miss=True
+    even when a later unit upgrades 椿 to ambiguous=False (欢迎椿来到) in the shared glossary."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
 
     enable_llm_env(monkeypatch)
     db_path = tmp_path / "terms.db"
-    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "心", "Hsin")])
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "椿", "Camellya")])
     service = build_term_service(db_path)
     filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
-    source = f"先聊聊心池子。\n\n{filler}\n\n欢迎心来到港口。"
+    source = f"先聊聊椿姐吧。\n\n{filler}\n\n欢迎椿来到港口。"
     assert len(source) > WHOLE_DOC_BATCH_CHAR_LIMIT
+    seen_users: list[str] = []
 
-    def handler(_req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_users.append(json.loads(req.content)["messages"][1]["content"])
         return httpx.Response(
             200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
         )
@@ -1441,7 +1443,8 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
         segs: list[CompletedSegment] = []
         try:
             req = DocumentRequest(
-                source, False, include_prompt_references=True, document_memory=True, max_units=1,
+                source, False, scope=((0, 6),), include_prompt_references=True,
+                document_memory=True, max_units=1,
             )
             async with aclosing(document_events(req, acquire)) as evs:
                 async for ev in evs:
@@ -1456,6 +1459,7 @@ def test_pinned_prefix_single_unit_keeps_receipt_when_later_unit_upgrades_ambigu
     finally:
         service.close()
 
-    assert len(segs) == 1
-    assert [i["source"] for i in (segs[0].result.prompt_references or {}).get("items", ())] == ["心"]
+    assert len(segs) == 1 and len(seen_users) == 1
+    assert "<high_confidence_terms>\n椿 -> Camellya [共鸣者]\n</high_confidence_terms>" in seen_users[0]
+    assert [i["source"] for i in (segs[0].result.prompt_references or {}).get("items", ())] == ["椿"]
     assert segs[0].result.outcome.dictionary_miss is True
