@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
-import { matchingSave, workPresent } from '../../../lib/workbench-store';
+import { canonicalDigest, canonicalDigestAsync, leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
+import { matchingSave, rememberSave, saveSnapshot, workPresent } from '../../../lib/workbench-store';
+import { useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
 
 function unloadUrl(anchor: HTMLAnchorElement): string | null {
@@ -23,7 +24,6 @@ export type SidebarUnsavedState = {
 
 export function useCanonicalAndLeaveGuard(options: {
   doc: WorkbenchController;
-  canonicalHash: string | null;
   holdsWork: boolean;
   importedCanonical: string | null;
   downloadedCanonical: string | null;
@@ -32,7 +32,7 @@ export function useCanonicalAndLeaveGuard(options: {
   sidebarUnsaved?: SidebarUnsavedState;
 }) {
   const {
-    doc, canonicalHash, holdsWork,
+    doc, holdsWork,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical = null, checkInFlight, sidebarUnsaved,
   } = options;
   const hasSidebarUnsaved = Boolean(
@@ -44,12 +44,40 @@ export function useCanonicalAndLeaveGuard(options: {
   const stayLeaveButton = useRef<HTMLButtonElement>(null);
   const leaveBypass = useRef(false);
 
+  const [, refresh] = useState(0);
+  const canonicalHash = useWorkbenchSelector(doc, s =>
+    matchingSave(s, s.importedCanonical, s.downloadedCanonical, localDraftSavedCanonical));
+  const candidate = useWorkbenchSelector(doc, s => !canonicalHash &&
+    matchingSave(s, s.importedCanonical, s.downloadedCanonical, localDraftSavedCanonical, true) ? s : null);
+  useEffect(() => {
+    if (!candidate) return;
+    const timer = setTimeout(async () => {
+      if (doc.getSnapshot() !== candidate) return;
+      const file = saveSnapshot(candidate);
+      if (!file || file.capExceeded) return;
+      const hash = await canonicalDigestAsync(file.canonical);
+      if (doc.getSnapshot() !== candidate || !hash) return;
+      const kind = hash === importedCanonical ? 'import' : hash === downloadedCanonical ? 'download'
+        : hash === localDraftSavedCanonical ? 'local' : null;
+      if (kind) {
+        rememberSave(candidate, kind, hash);
+        refresh(n => n + 1);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [candidate, doc, importedCanonical, downloadedCanonical, localDraftSavedCanonical]);
+
   const saveView = manuscriptSaveView({ holdsWork, canonical: canonicalHash ?? '', importedCanonical, downloadedCanonical });
   const shouldGuard = useEffectEvent(() => {
     if (hasSidebarUnsaved || checkInFlight) return true;
     // A browser navigation may precede React's next commit.
     const live = doc.getSnapshot();
-    const hash = matchingSave(live, live.importedCanonical, live.downloadedCanonical, localDraftSavedCanonical);
+    let hash = matchingSave(live, live.importedCanonical, live.downloadedCanonical, localDraftSavedCanonical);
+    if (!hash && matchingSave(live, live.importedCanonical, live.downloadedCanonical, localDraftSavedCanonical, true)) {
+      const file = saveSnapshot(live);
+      if (!file || file.capExceeded) return true;
+      hash = canonicalDigest(file.canonical);
+    }
     if (hash && hash === localDraftSavedCanonical) return false;
     return leaveGuardActive({ view: manuscriptSaveView({
       holdsWork: workPresent(live.draft, live.choices, live.reports, live.semantic, live.formatEnvelope, live.entityProfiles),
@@ -77,25 +105,21 @@ export function useCanonicalAndLeaveGuard(options: {
       event.stopPropagation();
       setPendingLeaveUrl(url);
     }
-    document.addEventListener('click', onClick, true);
-    return () => document.removeEventListener('click', onClick, true);
-  }, []);
-
-  useEffect(() => {
     function onPageShow() { leaveBypass.current = false; setPendingLeaveUrl(null); }
-    window.addEventListener('pageshow', onPageShow);
-    return () => window.removeEventListener('pageshow', onPageShow);
-  }, []);
-
-  useEffect(() => {
     function onBeforeUnload(event: BeforeUnloadEvent) {
       if (leaveBypass.current) return;
       if (!shouldGuard()) return;
       event.preventDefault();
       event.returnValue = '1';
     }
+    document.addEventListener('click', onClick, true);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('click', onClick, true);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
   }, []);
 
   function leaveAnyway() {
@@ -106,7 +130,7 @@ export function useCanonicalAndLeaveGuard(options: {
   }
 
   return {
-    saveView,
+    canonicalHash, saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };
 }

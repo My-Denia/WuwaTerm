@@ -128,13 +128,25 @@ const highlightField = StateField.define<DecorationSet>({
   },
 });
 
+// RangeSet.eq in the pinned state release compares point decorations only.
+// These are marks, including off-screen words and their click attributes.
+function sameMarks(left: DecorationSet, right: DecorationSet) {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  const a = left.iter(), b = right.iter();
+  for (; a.value && b.value; a.next(), b.next()) {
+    if (a.from !== b.from || a.to !== b.to || !a.value.eq(b.value)) return false;
+  }
+  return true;
+}
+
 function visibleMarks(view: EditorView) {
   const marks = view.state.field(highlightField);
   if (!marks.size) return Decoration.none;
   const ranges: Range<Decoration>[] = [];
   let end = -1;
   for (const { from, to } of view.visibleRanges) {
-    marks.between(from, to, (a, b, mark) => { if (b > end) ranges.push(mark.range(a, b)); });
+    marks.between(from, to, (a, b, mark) => { if (a >= end && b > from && a < to) ranges.push(mark.range(a, b)); });
     end = to;
   }
   return Decoration.set(ranges, true);
@@ -298,7 +310,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
   const suppressRaf = useRef<number | null>(null);
   const pendingCaretRef = useRef<{ offset: ScalarOffset; expectedText?: string; baseText: string } | null>(null);
 
-  const captureViewSnapshot = (view: EditorView | null): Cm6HandoffState | null => {
+  const captureViewSnapshot = useCallback((view: EditorView | null): Cm6HandoffState | null => {
     if (!view || composingActiveRef.current) return null;
     const { anchor, head } = view.state.selection.main;
     const sAnchor = point(anchor);
@@ -308,7 +320,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       selection: sAnchor !== null && sHead !== null ? { anchor: sAnchor, head: sHead } : null,
       scrollRatio: readScrollRatio(view.scrollDOM),
     };
-  };
+  }, [point]);
 
   const suppressScrollBriefly = useCallback(() => {
     suppressScroll.current = true;
@@ -362,16 +374,29 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         }));
       }
     };
+    const snapshot = () => {
+      const snap = captureViewSnapshot(view);
+      if (snap) latest.current.onStateSnapshot?.(snap);
+      return snap?.selection;
+    };
+    const reportCursor = () => {
+      const selection = snapshot();
+      if (selection) latest.current.onCursorChange?.(Math.min(selection.anchor, selection.head));
+    };
     const finish = () => {
       composingActiveRef.current = false;
       const changes = pending;
       pending = undefined;
-      if (changes) submit(changes, false, false, true);
+      doc.setComposition(side, false);
+      if (!changes) return;
+      submit(changes, false, false, true);
+      reportCursor();
     };
     let generation = 0;
     const start = () => {
       finish();
       generation++;
+      doc.setComposition(side, true);
       composingActiveRef.current = true;
     };
     const end = () => {
@@ -450,6 +475,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
               if (composingActiveRef.current || update.view.composing || event('input.type.compose')) {
                 pending = pending ? pending.compose(update.changes) : update.changes;
                 if (!composingActiveRef.current) {
+                  doc.setComposition(side, true);
                   composingActiveRef.current = true;
                   if (!update.view.compositionStarted) end();
                 }
@@ -457,12 +483,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
               }
               submit(update.changes, event('input.paste'), event('delete.cut'));
             }
-            if (composingActiveRef.current) return;
-            if (update.selectionSet || update.docChanged) {
-              const snap = captureViewSnapshot(update.view)!;
-              latest.current.onStateSnapshot?.(snap);
-              if (snap.selection) latest.current.onCursorChange?.(Math.min(snap.selection.anchor, snap.selection.head));
-            }
+            if (!composingActiveRef.current && (update.selectionSet || update.docChanged)) reportCursor();
           }),
         ],
       });
@@ -475,19 +496,25 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const state = doc.getSnapshot();
       if (submitting || state.resetSignal !== reset.current || next[side] === before[side]) return;
       const receipt = summary(next);
-      const native = receipt !== summary(before) && receipt?.utf16?.filter(e => e.side === side);
-      let changes = ChangeSet.empty(before[side].length);
+      const prev = summary(before);
+      const sameSession = prev && receipt && receipt.session === prev.session;
+      const native = sameSession && receipt !== prev && receipt.utf16?.filter(e => e.side === side);
+      const edits = sameSession && state.editorSplices?.base === before ? state.editorSplices.edits.filter(e => e.side === side) : undefined;
+      const length = before[side].length;
+      let changes: ChangeSet | undefined;
       if (native && native.length) {
+        changes = ChangeSet.empty(length);
         for (const { from_u16: from, to_u16: to, text: insert } of native) {
+          if (!(0 <= from && from <= to && to <= changes.newLength)) { changes = undefined; break; }
           changes = changes.compose(ChangeSet.of({ from, to, insert }, changes.newLength));
         }
-      } else {
-        const edits = state.editorSplices?.edits.filter(e => e.side === side);
-        const at = edits?.length ? offsets(before[side]) : null;
-        changes = ChangeSet.of(at && edits ? edits.map(e => ({
-          from: at.unit(e.start), to: at.unit(e.end), insert: e.text,
-        })).reverse() : { from: 0, to: changes.length, insert: next[side] }, changes.length);
+      } else if (edits?.length) {
+        const at = offsets(before[side]);
+        if (edits.every(e => 0 <= e.start && e.start <= e.end && e.end <= at.length)) {
+          changes = ChangeSet.of(edits.map(e => ({ from: at.unit(e.start), to: at.unit(e.end), insert: e.text })).reverse(), length);
+        }
       }
+      if (changes?.newLength !== next[side].length) changes = ChangeSet.of({ from: 0, to: length, insert: next[side] }, length);
       if (pending) {
         const mapped = pending.map(changes);
         changes = changes.map(pending, true);
@@ -506,12 +533,9 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       leading.current = false;
     };
     for (const type of takeOverEvents) panes.addEventListener(type, takeOver, { passive: true });
+    Object.defineProperty(view.contentDOM, '__cm6Marks', { get: () => view.state.field(highlightField), configurable: true });
     Object.defineProperty(view.contentDOM, '__cm6View', { value: view, configurable: true });
 
-    const snapshot = () => {
-      const snap = captureViewSnapshot(view);
-      if (snap) latest.current.onStateSnapshot?.(snap);
-    };
     const onBlur = () => {
       if (composingActiveRef.current) finish();
       snapshot();
@@ -542,8 +566,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       if (leading.current || suppressScroll.current || composingActiveRef.current || view.composing) return;
       const ratio = readScrollRatio(view.scrollDOM);
       if (ratio !== null) {
-        const snap = captureViewSnapshot(view);
-        if (snap) latest.current.onStateSnapshot?.(snap);
+        snapshot();
         latest.current.onScrollRatio?.(ratio);
       }
     };
@@ -573,6 +596,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
 
     return () => {
       unsubscribe();
+      doc.setComposition(side, false);
       snapshot();
       view.contentDOM.removeEventListener('compositionstart', start, true);
       view.contentDOM.removeEventListener('compositionend', end);
@@ -580,6 +604,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       view.contentDOM.removeEventListener('blur', onBlur);
       view.scrollDOM.removeEventListener('scroll', onScroll);
       for (const type of takeOverEvents) panes.removeEventListener(type, takeOver);
+      Reflect.deleteProperty(view.contentDOM, '__cm6Marks');
       delete (view.contentDOM as unknown as { __cm6View?: unknown }).__cm6View;
       if (suppressRaf.current !== null) {
         cancelAnimationFrame(suppressRaf.current);
@@ -597,6 +622,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     if (!view) return;
     if (reset.current !== props.resetSignal) {
       reset.current = props.resetSignal;
+      doc.setComposition(side, false);
       composingActiveRef.current = false;
       pendingCaretRef.current = null;
       // Blink's native undo stack retains edited lines after setState.
@@ -628,6 +654,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     const view = viewRef.current;
     if (!view || props.highlights === null) return;
     const marks = buildDecorations(currentText(), view.state.doc.length, props.highlights);
+    if (sameMarks(marks, view.state.field(highlightField))) return;
     view.dispatch({ effects: setHighlightsEffect.of(marks), annotations: externalSync.of(true) });
   }, [props.resetSignal, props.highlights, currentText]);
 
@@ -746,7 +773,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       suppressScrollBriefly();
       scroller.scrollTop = nextTop;
     },
-  }), [suppressScrollBriefly, currentText, selected, point]);
+  }), [suppressScrollBriefly, currentText, selected, captureViewSnapshot]);
 
   return (
     <div

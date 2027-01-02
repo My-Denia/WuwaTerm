@@ -13,6 +13,11 @@
  * @param {string} text @returns {EffectiveDirection}
  */
 export function inferAutoTranslationDirection(text) {
+  return decide(counts(text));
+}
+
+/** @param {string} text */
+function counts(text) {
   const normalized = text.normalize('NFKC');
   // Count in one pass. Matching all letters creates two arrays of
   // individual strings on every keystroke. Keep Core's compatibility
@@ -24,12 +29,20 @@ export function inferAutoTranslationDirection(text) {
     else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) latin++;
     if (c > 0xffff) i++;
   }
+  let letters = 0;
+  for (const char of text) if (/\p{L}/u.test(char)) letters++;
+  // Combining sequences and Hangul Jamo can compose across splice boundaries.
+  return { cjk, latin, letters, independent: !/[\p{M}\u1100-\u11ff]/u.test(text.normalize('NFKD')) };
+}
+
+/** @param {ReturnType<typeof counts>} counts @returns {EffectiveDirection} */
+function decide({ cjk, latin }) {
   if (!cjk) return 'zh';
   return latin > cjk * 4 ? 'zh' : 'en';
 }
 
 /** Inference scans the whole source; drafts are immutable, so the answer is kept per draft. */
-const inferred = /** @type {WeakMap<Directed, EffectiveDirection>} */ (new WeakMap());
+const inferred = /** @type {WeakMap<Directed, ReturnType<typeof counts>>} */ (new WeakMap());
 
 /** A translation or a target correction leaves the source language alone.
  * @param {Directed} before @param {Directed} after
@@ -49,8 +62,23 @@ export function directionOf(draft) {
   if (draft.direction) return draft.direction;
   let answer = inferred.get(draft);
   if (!answer) {
-    answer = /\p{L}/u.test(draft.source) ? inferAutoTranslationDirection(draft.source) : 'en';
+    answer = counts(draft.source);
     inferred.set(draft, answer);
   }
-  return answer;
+  return answer.letters ? decide(answer) : 'en';
+}
+
+/** @param {Directed} before @param {Directed} after @param {string} removed @param {string} inserted */
+export function editDirection(before, after, removed, inserted) {
+  const base = inferred.get(before);
+  if (after.direction || !base?.independent) return;
+  const add = counts(inserted);
+  if (!add.independent) return;
+  const drop = counts(removed);
+  inferred.set(after, {
+    cjk: base.cjk + add.cjk - drop.cjk,
+    latin: base.latin + add.latin - drop.latin,
+    letters: base.letters + add.letters - drop.letters,
+    independent: true,
+  });
 }

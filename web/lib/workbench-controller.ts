@@ -938,6 +938,9 @@ export class WorkbenchController {
   // ---- Document edits & choices ----
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
+  setComposition(side: 'source' | 'target', active: boolean) {
+    if (active || this.rt.composingSide === side) this.rt.composingSide = active ? side : null;
+  }
   editText(side: 'source' | 'target', value: string | Omit<TypedChanges, 'base'>, options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
   setDirection(direction: 'en' | 'zh' | null): void {

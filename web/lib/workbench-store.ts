@@ -666,12 +666,14 @@ export function saveMarker(input: SaveInput) {
   const direction = directionOf(draft);
   return (next: SaveInput) => {
     const live = summary(next.draft);
-    if (!live || live.session !== session || next.choices !== choices || next.reports !== reports
-      || next.semantic !== semantic || next.basis !== basis || next.formatEnvelope !== formatEnvelope
-      || next.entityProfiles !== entityProfiles || directionOf(next.draft) !== direction) return false;
-    if (live.step === step && live.info === info) return true;
-    return live.stats.source_utf16 === stats.source_utf16 && live.stats.target_utf16 === stats.target_utf16
-      && live.stats.total === stats.total && live.digest === digest;
+    if (!live || live.session !== session || live.stats.source_utf16 !== stats.source_utf16
+      || live.stats.target_utf16 !== stats.target_utf16 || live.stats.total !== stats.total) return false;
+    // New edits (including same-size substitutions) never hash the body.
+    if (live.info !== info && (!live.replayed || live.step !== step || live.digest !== digest)) return false;
+    if (next.choices !== choices || next.reports !== reports || next.semantic !== semantic || next.basis !== basis
+      || next.formatEnvelope !== formatEnvelope || next.entityProfiles !== entityProfiles
+      || directionOf(next.draft) !== direction) return 'metadata' as const;
+    return true;
   };
 }
 
@@ -683,14 +685,14 @@ export function rememberSave(input: SaveInput, kind: SaveKind, hash: string | nu
   if (session && hash) markers.set(session, { ...markers.get(session), [kind]: { hash, matches } });
 }
 
-export function matchingSave(input: SaveInput, imported: string | null, downloaded: string | null, local: string | null) {
+export function matchingSave(input: SaveInput, imported: string | null, downloaded: string | null, local: string | null, metadata = false) {
   const session = summary(input.draft)?.session;
   const saved = session && markers.get(session);
   if (!saved) return null;
   for (const key of ['import', 'download', 'local'] as const) {
     const entry = saved[key];
     if (entry && entry.hash === (key === 'import' ? imported : key === 'download' ? downloaded : local)
-      && entry.matches(input)) return entry.hash;
+      && entry.matches(input) === (metadata ? 'metadata' : true)) return entry.hash;
   }
   return null;
 }

@@ -661,7 +661,7 @@ test('source and target revisions move exactly with their own text through edit,
   doc.dispose();
 });
 
-test('a coalesced edit cannot reuse a saved step and unequal lengths never request a digest', () => {
+test('a coalesced edit cannot reuse a saved step and equal-length replacements do not request a digest', () => {
   const doc = createWorkbenchController();
   doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '今' }] });
   const saved = doc.getSnapshot();
@@ -672,6 +672,8 @@ test('a coalesced edit cannot reuse a saved step and unequal lengths never reque
   session.stateDigest = () => { calls++; return digest(); };
   assert.equal(matchingSave(saved, null, null, 'saved'), 'saved');
   doc.editText('source', { ranges: [{ from: 1, to: 1, insert: '汐' }] });
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  doc.editText('source', { ranges: [{ from: 0, to: 2, insert: '甲' }] });
   assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
   assert.equal(calls, 0);
   doc.dispose();

@@ -178,7 +178,18 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
   }, [open]);
   const shown = draft;
-  const { proposed, unresolved, omitted } = projection(shown).overview;
+  const [collapsed, setCollapsed] = useState<{ proposed: number; unresolved: number; omitted: number }>();
+  useEffect(() => {
+    if (open) return;
+    const timer = setTimeout(() => {
+      if (doc.getSnapshot().draft !== shown) return;
+      const { proposed, unresolved, omitted } = projection(shown).overview;
+      setCollapsed({ proposed, unresolved, omitted });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [doc, shown, open]);
+  const { proposed, unresolved, omitted } = open ? projection(shown).overview
+    : collapsed ?? { proposed: 0, unresolved: 0, omitted: 0 };
   const busy = disabled;
   type Side = 'source' | 'target';
   type Range = [number, number];

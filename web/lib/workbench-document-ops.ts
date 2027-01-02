@@ -59,7 +59,7 @@ import {
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT, thrownCode } from './workbench-transport.ts';
-import { directionOf } from './direction.js';
+import { directionOf, editDirection } from './direction.js';
 
 function abortActiveStream(host: WorkbenchHost): void {
   if (host.rt.activeStream) {
@@ -227,6 +227,9 @@ export function editText(
   if (!e) return;
   const ranges = rangesOf(edits);
   const splice = ranges.length === 1 ? ranges[0] : undefined;
+  if (side === 'source' && raw?.length === 1 && !next.direction) {
+    editDirection(from, next, e.start === e.end ? '' : session.readSlice(side, e.start, e.end), e.text);
+  }
   const replacedSource = side === 'source' && splice?.start === 0 && splice.oldEnd === projection(from).stats.source_chars;
   const now = host.clock.now();
   const typing = host.rt.lastTyping;
@@ -645,7 +648,7 @@ function travel(host: WorkbenchHost, redo: boolean) {
     draft.target = replayText(before.target, 'target', restored);
     const legacy = projection(before).restoredProtection;
     if (protection !== undefined) inverse.protection = legacy;
-    project(draft, session, restored, protection ?? legacy);
+    project(draft, session, restored, protection ?? legacy, true);
     patch.draft = draft;
     if (restored.splices.length) patch.editorSplices = { base: before, edits: restored.splices };
     if (fields.semantic) {

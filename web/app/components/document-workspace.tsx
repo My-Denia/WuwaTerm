@@ -36,7 +36,6 @@ import {
 } from '../../lib/semantic-review.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../../lib/document-wire.js';
 import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
-import { matchingSave } from '../../lib/workbench-store';
 import { isSelfHosted } from '../../lib/ui-runtime';
 import { resolveTmAutoReuseBasisFromRuntime, tmDisplayMatchBasis } from '../../lib/tm-live-provenance';
 import { semanticMsg } from '../../lib/semantic-messages';
@@ -188,7 +187,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
     subtitleQa, subtitleQaPresetChoice,
   } = review;
-  const { draft, sourceRevision, targetRevision, generation } = doc.getSnapshot();
+  const { draft, sourceRevision, targetRevision, generation } = useWorkbenchSelector(doc,
+    ({ draft, sourceRevision, targetRevision, generation }) => ({ draft, sourceRevision, targetRevision, generation }),
+    (a, b) => a.draft === b.draft || (!reports.length && !choices.length && structure.phase === 'idle' && !semantic.long.records.length
+      && a.draft.direction === b.draft.direction));
   const { source, target } = draft;
   const direction = directionOf(draft);
   const quick = workspaceMode === 'quick';
@@ -486,10 +488,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     || !!activeInspectTrigger || !!copy || !!choices.length || !!pendingImport || !!documentPromptReference
     || !!Object.keys(segmentPromptReferences).length;
   useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) => live ? s.generation : null, [live]));
-  const canonicalHash = useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) =>
-    matchingSave(s, s.importedCanonical, s.downloadedCanonical, localDraftSavedCanonical), [localDraftSavedCanonical]));
-  const { saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
-    doc, canonicalHash, holdsWork,
+  const { canonicalHash, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+    doc, holdsWork,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
@@ -833,7 +833,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     }, quick, source, target, { rules: sm.layers.rules, categories: sm.categories }),
     // CodeMirror maps the existing marks while their producing review stays the same.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [quick, resetSignal, latest, structure, semantic.placed, semantic.long.records, activeSemanticId, lang],
+    [quick, resetSignal, current, latest, structure, structure.phase === 'done' ? draft : null, semantic.placed, semantic.long.records, activeSemanticId, lang],
   );
 
   const subtitleQaView = quick
@@ -859,7 +859,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     showInspector(tab);
     if (tab === 'terms') setTermbaseOpen(true);
     if (tab === 'memory') {
-      if (cursor.current) setTmCursor({ kind: 'offset', ...cursor.current });
+      if (cursor.current) {
+        setTmCursor({ kind: 'offset', ...cursor.current });
+        cursor.current = null;
+      }
       setTmOpen(true);
     }
   }, [showInspector, setTermbaseOpen, setTmOpen, setTmCursor]);
@@ -909,14 +912,14 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       localizedTerms: prev.localizedTerms?.kind === 'loading' ? { kind: 'idle' } : prev.localizedTerms }));
     jumpTo(lookupOrigin.side, lookupOrigin.span);
     setLookupOrigin(null);
-  } : undefined), [lookupOrigin, draft, lookupRequestManager, jumpTo]);
+  } : undefined), [lookupOrigin, draft, lookupRequestManager, jumpTo, setLookupOrigin]);
   const { loadSelfhostTm } = tm;
   const onRetryLoadTm = useMemo(
     () => (selfHosted ? () => { void loadSelfhostTm(); } : undefined),
     [selfHosted, loadSelfhostTm],
   );
   const onSelectTmSegment = useCallback(
-    (index: number) => { setTmCursor({ kind: 'index', index }); },
+    (index: number) => { cursor.current = null; setTmCursor({ kind: 'index', index }); },
     [setTmCursor],
   );
   const onAutoPropagateOnConfirmChange = useCallback(
@@ -1107,7 +1110,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           onCursorChange={(side, offset) => {
             if (side === 'source') lastSourceCaretRef.current = offset;
             if (side === 'target') lastTargetCaretRef.current = offset;
-            cursor.current = { side, offset };
+            cursor.current = quick || (reviewOpen && inspectorTab === 'memory') ? null : { side, offset };
             if (quick || (reviewOpen && inspectorTab === 'memory')) tm.setTmCursor(prev => (prev?.kind === 'offset' && prev.side === side && prev.offset === offset ? prev : { kind: 'offset', side, offset }));
           }}
           onEditSide={editSide} onCopyTranslation={() => void copyTranslation()}

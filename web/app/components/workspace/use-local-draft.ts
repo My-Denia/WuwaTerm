@@ -20,7 +20,7 @@ import {
   type LocalDraftSummary,
 } from '../../../lib/local-draft';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import { rememberSave, saveMarker, saveSnapshot, type SaveInput } from '../../../lib/workbench-store';
+import { matchingSave, workPresent, rememberSave, saveMarker, saveSnapshot, type SaveInput } from '../../../lib/workbench-store';
 import { canonicalDigestAsync } from '../../../lib/manuscript.js';
 import type { PendingWorkfile } from '../../../lib/workbench-model';
 
@@ -160,9 +160,12 @@ async function saveCurrent(
   runtime: DraftRuntime,
   setView: SetView,
 ): Promise<void> {
-  const { quick, holdsWork, canonicalHash, doc } = runtime.options;
+  const { doc } = runtime.options;
   const saveInput = doc.getSnapshot();
-  if (!runtime.enabled || quick || !holdsWork || sameInput(saveInput, runtime.cleared)) return;
+  const { draft, choices, reports, semantic, formatEnvelope, entityProfiles } = saveInput;
+  if (!runtime.enabled || saveInput.workspaceMode === 'quick' || !workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles)
+    || sameInput(saveInput, runtime.cleared)) return;
+  const canonicalHash = matchingSave(saveInput, saveInput.importedCanonical, saveInput.downloadedCanonical, runtime.attempted);
   stopTimers(runtime);
   if (canonicalHash && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared)) return;
   const before = runtime.seq;
@@ -170,7 +173,7 @@ async function saveCurrent(
   const computed = saveSnapshot(saveInput);
   const matches = computed && saveMarker(saveInput);
   const textDigest = computed?.capExceeded ? null : await canonicalDigestAsync(computed?.canonical);
-  if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== before || runtime.computation !== computation) {
+  if (!runtime.enabled || doc.getSnapshot().workspaceMode === 'quick' || !sameInput(doc.getSnapshot(), saveInput) || runtime.seq !== before || runtime.computation !== computation) {
     return;
   }
 
@@ -345,7 +348,9 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     function schedule() {
       runtime.computation++;
       clearTimeout(runtime.idleTimer);
-      if (sameInput(doc.getSnapshot(), runtime.cleared) || (canonicalHash && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared))) {
+      const live = doc.getSnapshot();
+      const canonicalHash = matchingSave(live, live.importedCanonical, live.downloadedCanonical, runtime.attempted);
+      if (sameInput(live, runtime.cleared) || (canonicalHash && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared))) {
         stopTimers(runtime);
         return;
       }
@@ -363,7 +368,10 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     runtime.lastEpoch = runtime.options.doc.getSnapshot().documentEpoch;
     runtime.cleared = null;
     runtime.options.onSavedCanonicalChange(null);
-    takeDraft(runtime, record, setView);
+    const lock = takeDraft(runtime, record, setView);
+    void lock.then(held => {
+      if (held && runtime.lock === lock) void saveCurrent(runtime, setView);
+    });
     setView(prev => ({
       ...prev,
       status: 'idle',
