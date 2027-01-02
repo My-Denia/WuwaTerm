@@ -467,9 +467,9 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     assert "Claire -> 克莱尔 [角色/说话人]" in usr_e504
     assert "It ->" not in usr_e504 and "Do ->" not in usr_e504 and "do ->" not in usr_e504
 
-    # 2. Mixed English: Rover and Forte Circuit come straight from DB data (no hardcoded
-    # engine notes or synthetic Forte senses), lowercase echo stays ambiguous while Echoes
-    # stays high-confidence, and community_*_ctx ER stays ambiguous.
+    # 2. Mixed English: data-driven Rover singular note and Forte 3-sense disambiguation
+    # from curated_translation_notes.json (active because Rover and Forte Circuit exist in
+    # terms.db), lowercase echo vs mid-sentence Echoes, and community_*_ctx ER.
     _, plan_e506 = translator.plan_translation(
         "Diplomacy was never Rover's forte; natural echo aside, spend ER on Echoes and open the Forte tab for Forte Circuit.",
         to_chinese=True,
@@ -479,12 +479,26 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     usr_e506 = built_e506.messages[1]["content"]
     high_e506 = usr_e506.split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
     amb_e506 = usr_e506.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
-    assert "Rover -> 漂泊者 [游戏专词]" in high_e506
+    assert "Rover -> 漂泊者 [游戏专词; 主角单数个体；英文单数 they/their/them 指代漂泊者本人时勿译为「他们」，可重复「漂泊者」或用「对方/其」]" in high_e506
     assert "Echoes -> 声骸 [游戏专词]" in high_e506
     assert "Forte Circuit -> 共鸣回路 [游戏专词]" in high_e506
     assert "echo -> 声骸 [游戏专词]" in amb_e506
     assert "ER -> 共鸣效率 [玩家常用词]" in amb_e506
-    assert "Forte ->" not in high_e506 and "Forte ->" not in amb_e506 and "forte ->" not in amb_e506
+    assert (
+        "Forte -> 共鸣回路 [游戏专词; 战斗条/技能机制，全称 Forte Circuit] / "
+        "共鸣能力 [游戏专词; 世界观设定/共鸣异能] / "
+        "技能 [游戏专词; 角色界面UI页签，如 Forte tab -> 技能页签]"
+    ) in amb_e506
+    assert "Forte ->" not in high_e506 and "forte ->" not in amb_e506
+    assert sum(1 for item in built_e506.rendered_references.items if item.source.casefold() == "forte") == 3
+
+    # Ordinary English "true forte" stays strictly in <ambiguous_candidates> with 0-anchor signal.
+    _, plan_ordinary_forte = translator.plan_translation("Diplomacy was never his true forte.", to_chinese=True)
+    assert plan_ordinary_forte is not None
+    usr_ord = build_translation_prompt(plan_ordinary_forte).messages[1]["content"]
+    assert "<high_confidence_terms>" not in usr_ord
+    assert "[Context signal: 0 exclusive Wuthering Waves terms detected" in usr_ord
+    assert "forte -> 共鸣回路 [" in usr_ord
 
     # 3. zh->en: lowercase_english_pairs lowercases target, community_*_ctx 深塔 hits ambiguous,
     # single-char name_mention (欢迎椿来到) stays high-confidence while ambiguous_mention (心池子)
@@ -763,3 +777,189 @@ def test_protected_text_and_document_structures_preserve_reserved_delimiters(tmp
         asyncio.run(run())
     finally:
         service.close()
+
+
+def test_data_driven_dossier_pronouns_favor_address_notes_and_jargon(tmp_path):
+    """Verify data-driven KB attributes, curated notes, and player jargon with zero fixture pollution."""
+    from wuwaterm.knowledge_db import (
+        compute_kb_feature_fingerprint,
+        load_curated_translation_notes,
+        read_community_expressions,
+    )
+
+    # Curated notes JSON carries explicit provenance and hashes into the KB feature fingerprint.
+    curated_notes = load_curated_translation_notes()
+    assert curated_notes and all(item.provenance for item in curated_notes)
+    assert len(compute_kb_feature_fingerprint()) == 64
+
+    terms = tmp_path / "terms.db"
+    kb = tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        terms,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "心", "Hsin"),
+            TermRecord("resonator", "fixture", "2", "2", "西格莉卡", "Sigrika"),
+            TermRecord("resonator", "fixture", "3", "3", "莫宁", "Mornye"),
+            TermRecord("resonator", "fixture", "4", "4", "洛瑟菈", "Lucilla"),
+            TermRecord("core_term", "fixture", "5", "5", "漂泊者", "Rover"),
+            TermRecord("core_term", "fixture", "6", "6", "共鸣回路", "Forte Circuit"),
+        ],
+    )
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=[
+            EntitySpec("resonator:1408", "resonator", "fixture", "1408", "心", "Hsin"),
+            EntitySpec("resonator:1409", "resonator", "fixture", "1409", "西格莉卡", "Sigrika"),
+            EntitySpec("resonator:1209", "resonator", "fixture", "1209", "莫宁", "Mornye"),
+            EntitySpec("resonator:1410", "resonator", "fixture", "1410", "洛瑟菈", "Lucilla"),
+            EntitySpec("property:7", "property", "fixture", "7", "攻击", "ATK"),
+            EntitySpec(
+                "community:whimpering_wastes", "community_expression", "community_expressions.json",
+                "whimpering_wastes", "海墟", "Whimpering Wastes", "community_curated",
+                index_english=False,
+            ),
+        ],
+    )
+    with closing(sqlite3.connect(kb)) as db:
+        db.executemany(
+            "INSERT INTO kb_dossiers(card_id, entity_id, entity_type, field_role, "
+            "name_zh, name_hant, name_en, pronoun, relations_json, summary, card_json) "
+            "VALUES (?, ?, 'resonator', 'resonator', ?, '', ?, ?, '[]', '', '{}')",
+            [
+                ("role:1408", "resonator:1408", "心", "Hsin", "she/her"),
+                ("role:1409", "resonator:1409", "西格莉卡", "Sigrika", "she/her"),
+                ("role:1209", "resonator:1209", "莫宁", "Mornye", "she/her"),
+                ("role:1410", "resonator:1410", "洛瑟菈", "Lucilla", "she/her"),
+                # Conflicting multi-gender Rover rows must NOT attach a single-gender pronoun.
+                ("role:1501", "resonator:1501", "漂泊者", "Rover", "he/him"),
+                ("role:1502", "resonator:1502", "漂泊者", "Rover", "she/her"),
+                # Non-official pronoun value must be ignored cleanly.
+                ("role:9999", "resonator:9999", "未知角色", "UnknownRole", "invalid"),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO kb_atomic_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "fa-lucilla-pres", "favor_address", "洛瑟菈(Lucilla)职称:校长(President)",
+                    json.dumps([["洛瑟菈", "lucilla"]], ensure_ascii=False), "[]", 9, "fw1", "洛瑟菈", "Lucilla",
+                ),
+                (
+                    "fa-lucilla-miss", "favor_address", "某人(Someone)称洛瑟菈(Lucilla)为「洛瑟菈女士」(Miss Lucilla)",
+                    json.dumps([["洛瑟菈", "lucilla"]], ensure_ascii=False), "[]", 8, "fw2", "洛瑟菈", "Lucilla",
+                ),
+                (
+                    "fa-mornye-prof", "favor_address", "莫宁(Mornye)职称:教授(Professor)",
+                    json.dumps([["莫宁", "mornye"]], ensure_ascii=False), "[]", 9, "fw3", "莫宁", "Mornye",
+                ),
+                (
+                    "fa-rabelle-prof", "favor_address", "拉贝尔(Rabelle)职称:教授(Professor)",
+                    json.dumps([["拉贝尔", "rabelle"]], ensure_ascii=False), "[]", 9, "fw4", "拉贝尔", "Rabelle",
+                ),
+                (
+                    "fa-anna-lady", "favor_address", "莉莉(Lily)称安娜(Anna)为「安娜小姐」(Lady Anna)",
+                    json.dumps([["安娜", "anna"]], ensure_ascii=False), "[]", 8, "fw5", "安娜", "Anna",
+                ),
+                (
+                    "fa-elaine-lady", "favor_address", "露希尔(Lucielle)称伊蕾因(Elaine)为「伊蕾因小姐」(Lady Elaine)",
+                    json.dumps([["伊蕾因", "elaine"]], ensure_ascii=False), "[]", 8, "fw6", "伊蕾因", "Elaine",
+                ),
+                (
+                    "fa-gordia-det", "favor_address", "露希尔(Lucielle)称格尔黛(Gordia)为「警探」(Detective)",
+                    json.dumps([["格尔黛", "gordia"]], ensure_ascii=False), "[]", 10, "fw7", "格尔黛", "Gordia",
+                ),
+                (
+                    "fa-meta-it", "favor_address", "梅塔(Meta)在莉莉语音中代词为「祂」(it)",
+                    json.dumps([["梅塔", "meta"]], ensure_ascii=False), "[]", 11, "fw8", "梅塔", "Meta",
+                ),
+            ],
+        )
+        db.commit()
+
+    translator = SentenceTranslator(terms, knowledge_db_path=kb)
+
+    # 1. zh->en: kb_dossiers official pronouns + favor_address titles/addresses/pronoun + jargon.
+    zh_text = (
+        "欢迎心来到港口，西格莉卡、莫宁、洛瑟菈和漂泊者都在等拉贝尔、安娜、伊蕾因、格尔黛和梅塔。"
+        "海墟合轴带大攻击、小攻击、大防御、小防御、大生命和小生命。"
+    )
+    zh_unit = translator._prepare_unit(zh_text, to_chinese=False)
+    zh_by_src = {r.source: r for r in zh_unit.references}
+    assert zh_by_src["心"].en == "Hsin" and zh_by_src["心"].note == "官方代词 she/her"
+    assert zh_by_src["西格莉卡"].en == "Sigrika" and zh_by_src["西格莉卡"].note == "官方代词 she/her"
+    assert zh_by_src["莫宁"].en == "Mornye"
+    assert "官方代词 she/her" in zh_by_src["莫宁"].note
+    assert "official title: 教授=Professor" in zh_by_src["莫宁"].note
+    assert zh_by_src["洛瑟菈"].en == "Lucilla"
+    assert "官方代词 she/her" in zh_by_src["洛瑟菈"].note
+    assert "official title: 校长=President" in zh_by_src["洛瑟菈"].note
+    assert "official address: 洛瑟菈女士=Miss Lucilla" in zh_by_src["洛瑟菈"].note
+    assert zh_by_src["漂泊者"].note == ""
+    assert zh_by_src["拉贝尔"].en == "Rabelle" and "official title: 教授=Professor" in zh_by_src["拉贝尔"].note
+    assert zh_by_src["安娜"].en == "Anna" and "official address: 安娜小姐=Lady Anna" in zh_by_src["安娜"].note
+    assert zh_by_src["伊蕾因"].en == "Elaine" and "official address: 伊蕾因小姐=Lady Elaine" in zh_by_src["伊蕾因"].note
+    assert zh_by_src["格尔黛"].en == "Gordia" and "official title: 警探=Detective" in zh_by_src["格尔黛"].note
+    assert zh_by_src["梅塔"].en == "Meta" and zh_by_src["梅塔"].note == "official English pronoun: it"
+    assert "未知角色" not in zh_by_src
+
+    expected_jargon = {
+        "海墟": "Whimpering Wastes",
+        "合轴": "quickswap",
+        "大攻击": "ATK%",
+        "小攻击": "Flat ATK",
+        "大防御": "DEF%",
+        "小防御": "Flat DEF",
+        "大生命": "HP%",
+        "小生命": "Flat HP",
+    }
+    for zh_term, en_term in expected_jargon.items():
+        assert zh_by_src[zh_term].en == en_term
+        assert zh_by_src[zh_term].ambiguous is True
+
+    # Verify packaged community_expressions.json itself includes all 8 new entries.
+    packaged_jargon = {row[1]: (row[2], row[3] if len(row) > 3 else "both") for row in json.loads(read_community_expressions())}
+    for zh_term, en_term in expected_jargon.items():
+        assert packaged_jargon[zh_term] == (en_term, "both" if zh_term == "合轴" else "zh_to_en")
+
+    # 2. en->zh: dossier pronouns must NOT pollute en->zh; favor_address notes attach cleanly;
+    # zh_to_en-only jargon never leaks into en->zh, while bidirectional quickswap matches 合轴/速切.
+    en_unit = translator._prepare_unit(
+        "Hsin, Sigrika, Mornye, Lucilla, Gordia, and Meta tried Whimpering Wastes quickswap with Flat DEF and ATK%.",
+        to_chinese=True,
+    )
+    en_by_src = {r.source: r for r in en_unit.references}
+    assert en_by_src["Hsin"].note == ""
+    assert en_by_src["Sigrika"].note == ""
+    assert "官方代词" not in en_by_src["Mornye"].note and "官方职称: Professor=教授" in en_by_src["Mornye"].note
+    assert "官方代词" not in en_by_src["Lucilla"].note
+    assert "官方职称: President=校长" in en_by_src["Lucilla"].note
+    assert "官方称谓: Miss Lucilla=洛瑟菈女士" in en_by_src["Lucilla"].note
+    assert "官方称谓: Detective=警探" in en_by_src["Gordia"].note
+    assert en_by_src["Meta"].note == "官方中文代词用「祂」"
+    assert "Whimpering Wastes" not in en_by_src and "Flat DEF" not in en_by_src and "ATK%" not in en_by_src
+    assert {r.zh for r in en_unit.references if r.source.casefold() == "quickswap"} == {"合轴", "速切"}
+
+    # 3. Legacy schema DB without kb_dossiers still loads cleanly without error.
+    legacy_kb = tmp_path / "legacy_knowledge.db"
+    make_knowledge_db(
+        legacy_kb,
+        terms_db_revision=revision,
+        entities=[EntitySpec("resonator:1209", "resonator", "fixture", "1209", "莫宁", "Mornye")],
+    )
+    with closing(sqlite3.connect(legacy_kb)) as db:
+        for table in ("kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"):
+            db.execute(f"DROP TABLE {table}")
+        db.commit()
+    legacy_translator = SentenceTranslator(terms, knowledge_db_path=legacy_kb)
+    legacy_refs = legacy_translator._prepare_unit("莫宁来到了学院。", to_chinese=False).references
+    assert [(r.source, r.en, r.note) for r in legacy_refs] == [("莫宁", "Mornye", "")]
+
+    # 4. Small fixture DB without Rover/Forte Circuit or property/community_expression has ZERO pollution.
+    tiny_terms = tmp_path / "tiny_terms.db"
+    tiny_kb = tmp_path / "tiny_kb.db"
+    tiny_rev = make_terms_db(tiny_terms, records=[TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi")])
+    make_knowledge_db(tiny_kb, terms_db_revision=tiny_rev, entities=[EntitySpec("term:1", "term", "fixture", "1", "声骸", "Echo")])
+    tiny_translator = SentenceTranslator(tiny_terms, knowledge_db_path=tiny_kb)
+    assert tiny_translator._prepare_unit("Rover opened the Forte tab.", to_chinese=True).references == ()
+    assert tiny_translator._prepare_unit("海墟合轴大攻击小防御。", to_chinese=False).references == ()

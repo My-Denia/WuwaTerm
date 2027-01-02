@@ -1,0 +1,57 @@
+{
+  "schema_version": "1",
+  "entries": [
+    {
+      "direction": "en_to_zh",
+      "source": "Rover",
+      "target": "漂泊者",
+      "category": "core_term",
+      "note": "主角单数个体；英文单数 they/their/them 指代漂泊者本人时勿译为「他们」，可重复「漂泊者」或用「对方/其」",
+      "ambiguous": false,
+      "requires_term": {
+        "zh": "漂泊者",
+        "en": "Rover"
+      },
+      "provenance": "official_authoritative:wutheringwaves-protagonist-pronoun"
+    },
+    {
+      "direction": "en_to_zh",
+      "source": "Forte",
+      "target": "共鸣能力",
+      "category": "core_term",
+      "note": "世界观设定/共鸣异能",
+      "ambiguous": true,
+      "requires_term": {
+        "zh": "共鸣回路",
+        "en": "Forte Circuit"
+      },
+      "provenance": "official_authoritative:wutheringwaves-ui-and-lore"
+    },
+    {
+      "direction": "en_to_zh",
+      "source": "Forte",
+      "target": "技能",
+      "category": "core_term",
+      "note": "角色界面UI页签，如 Forte tab -> 技能页签",
+      "ambiguous": true,
+      "requires_term": {
+        "zh": "共鸣回路",
+        "en": "Forte Circuit"
+      },
+      "provenance": "official_authoritative:wutheringwaves-ui-and-lore"
+    },
+    {
+      "direction": "en_to_zh",
+      "source": "Forte",
+      "target": "共鸣回路",
+      "category": "core_term",
+      "note": "战斗条/技能机制，全称 Forte Circuit",
+      "ambiguous": true,
+      "requires_term": {
+        "zh": "共鸣回路",
+        "en": "Forte Circuit"
+      },
+      "provenance": "official_authoritative:wutheringwaves-ui-and-lore"
+    }
+  ]
+}

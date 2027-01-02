@@ -65,6 +65,7 @@ from .knowledge_probes import (
     quote_fts5_phrase,
 )
 from .english_plural import plural_forms
+from .models import TermEntry
 from .normalize import has_cjk, normalize_text
 from .term_matching import GlossarySense, strip_corner_brackets
 
@@ -127,6 +128,22 @@ KnowledgeEvidenceKind = Literal["surface", "gloss"]
 KnowledgeRelationDirection = Literal["outgoing", "incoming"]
 
 
+_VALID_DOSSIER_PRONOUNS = frozenset({"she/her", "he/him", "they/them", "it/its"})
+
+
+@dataclass(frozen=True, slots=True)
+class CuratedTranslationNote:
+    direction: Literal["en_to_zh", "zh_to_en"]
+    source: str
+    target: str
+    category: str
+    note: str
+    ambiguous: bool
+    requires_term_zh: str
+    requires_term_en: str
+    provenance: str
+
+
 def read_packaged_curated_aliases_bytes() -> bytes | None:
     resource = importlib.resources.files(__package__ or "wuwaterm").joinpath("curated_aliases.json")
     return resource.read_bytes() if resource.is_file() else None
@@ -134,6 +151,82 @@ def read_packaged_curated_aliases_bytes() -> bytes | None:
 
 def read_community_expressions() -> bytes:
     return importlib.resources.files(__package__ or "wuwaterm").joinpath("community_expressions.json").read_bytes()
+
+
+def read_curated_translation_notes() -> bytes:
+    return importlib.resources.files(__package__ or "wuwaterm").joinpath("curated_translation_notes.json").read_bytes()
+
+
+def load_curated_translation_notes() -> tuple[CuratedTranslationNote, ...]:
+    payload = json.loads(read_curated_translation_notes())
+    raw_entries = payload.get("entries") if isinstance(payload, dict) else None
+    if not isinstance(raw_entries, list):
+        raise KnowledgeBaseError("curated_translation_notes.json must contain an 'entries' list")
+    notes: list[CuratedTranslationNote] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            raise KnowledgeBaseError(f"curated_translation_notes.json entry[{idx}] must be an object")
+        direction = str(item.get("direction", "")).strip()
+        if direction not in ("en_to_zh", "zh_to_en"):
+            raise KnowledgeBaseError(
+                f"curated_translation_notes.json entry[{idx}] has unsupported direction: {direction!r}"
+            )
+        source = str(item.get("source", "")).strip()
+        target = str(item.get("target", "")).strip()
+        category = str(item.get("category", "")).strip() or "core_term"
+        note = str(item.get("note", "")).strip()
+        provenance = str(item.get("provenance", "")).strip()
+        req = item.get("requires_term")
+        req_zh = str(req.get("zh", "")).strip() if isinstance(req, dict) else ""
+        req_en = str(req.get("en", "")).strip() if isinstance(req, dict) else ""
+        if not (source and target and provenance and req_zh and req_en):
+            raise KnowledgeBaseError(
+                f"curated_translation_notes.json entry[{idx}] requires source, target, provenance, and requires_term"
+            )
+        notes.append(
+            CuratedTranslationNote(
+                direction=cast(Literal["en_to_zh", "zh_to_en"], direction),
+                source=source,
+                target=target,
+                category=category,
+                note=note,
+                ambiguous=bool(item.get("ambiguous", False)),
+                requires_term_zh=req_zh,
+                requires_term_en=req_en,
+                provenance=provenance,
+            )
+        )
+    return tuple(notes)
+
+
+def curated_translation_senses(
+    entries: Sequence[TermEntry],
+) -> tuple[tuple[bool, GlossarySense], ...]:
+    """Emit packaged curated notes/senses whose required official pair exists in ``entries``."""
+    if not entries:
+        return ()
+    present_pairs: set[tuple[str, str]] = set()
+    for entry in entries:
+        zh = strip_corner_brackets(entry.zh)
+        en = strip_corner_brackets(entry.en)
+        if zh and en:
+            present_pairs.add((fold_hant(zh), en.casefold()))
+    senses: list[tuple[bool, GlossarySense]] = []
+    for item in load_curated_translation_notes():
+        if (fold_hant(item.requires_term_zh), item.requires_term_en.casefold()) not in present_pairs:
+            continue
+        senses.append((
+            item.direction == "en_to_zh",
+            GlossarySense(
+                item.source,
+                item.target,
+                item.category,
+                canonical=item.source,
+                ambiguous=item.ambiguous,
+                note=item.note,
+            ),
+        ))
+    return tuple(senses)
 
 
 def compute_kb_feature_fingerprint() -> str:
@@ -144,6 +237,7 @@ def compute_kb_feature_fingerprint() -> str:
             "content_version": KB_CONTENT_VERSION,
             "curated_aliases_sha256": hashlib.sha256(raw_bytes or b"").hexdigest(),
             "community_expressions_sha256": hashlib.sha256(read_community_expressions()).hexdigest(),
+            "curated_translation_notes_sha256": hashlib.sha256(read_curated_translation_notes()).hexdigest(),
             "schema_version": KB_SCHEMA_VERSION,
         },
         ensure_ascii=False,
@@ -951,6 +1045,8 @@ class KnowledgeBaseReader:
     def translation_lexicon(self) -> Iterator[tuple[bool, GlossarySense]]:
         """Yield ``(english_source, sense)`` under the caller's pinned read session."""
         linked: set[str] = set()
+        dossier_pronouns_by_pair: dict[tuple[str, str], set[str]] = {}
+        dossier_entries: list[tuple[str, str, str]] = []
         if self._has_structured_tables:
             linked.update(
                 row[0]
@@ -959,16 +1055,64 @@ class KnowledgeBaseReader:
                     "WHERE field_family='loading_tip' AND linked_count > 0"
                 )
             )
+            for eid, name_zh, name_en, pronoun in self._conn.execute(
+                "SELECT entity_id, name_zh, name_en, pronoun FROM kb_dossiers "
+                "WHERE entity_type = 'resonator' AND pronoun != ''"
+            ):
+                p = str(pronoun).strip().lower()
+                if p not in _VALID_DOSSIER_PRONOUNS:
+                    continue
+                zh = str(name_zh).strip()
+                en = str(name_en).strip()
+                if not zh or not en:
+                    continue
+                pair_key = (fold_hant(zh), en.casefold())
+                dossier_pronouns_by_pair.setdefault(pair_key, set()).add(p)
+                dossier_entries.append((str(eid), zh, en))
+        unique_dossier_pronoun: dict[tuple[str, str], str] = {
+            pair: next(iter(ps))
+            for pair, ps in dossier_pronouns_by_pair.items()
+            if len(ps) == 1
+        }
+        emitted_pronoun_pairs: set[tuple[str, str]] = set()
         entities: dict[str, tuple[str, str, str]] = {}
-        for eid, kind, zh, en, tier in self._conn.execute(
-            "SELECT entity_id, entity_type, zh, en, trust_tier FROM kb_entities "
+        for eid, kind, zh, en, en_norm, tier in self._conn.execute(
+            "SELECT entity_id, entity_type, zh, en, en_norm, trust_tier FROM kb_entities "
             "WHERE entity_type NOT IN ('echo_skill', 'cv', 'plot_quest', 'combat_actor')"
         ):
             if not entity_policy(kind, tier).profile_eligible or (kind == "lore_tip" and eid not in linked):
                 continue
             entities[eid] = kind, zh, en
-            yield False, GlossarySense(zh, en, kind, entity_id=eid, trust_tier=tier)
-            yield True, GlossarySense(en, zh, kind, entity_id=eid, trust_tier=tier)
+            zh_note = ""
+            if kind == "resonator":
+                pair_key = (fold_hant(zh), en.casefold())
+                if pronoun := unique_dossier_pronoun.get(pair_key):
+                    zh_note = f"官方代词 {pronoun}"
+                    emitted_pronoun_pairs.add(pair_key)
+            yield False, GlossarySense(zh, en, kind, entity_id=eid, trust_tier=tier, note=zh_note)
+            if en_norm:
+                yield True, GlossarySense(en, zh, kind, entity_id=eid, trust_tier=tier)
+        for eid, zh, en in dossier_entries:
+            pair_key = (fold_hant(zh), en.casefold())
+            if pair_key in emitted_pronoun_pairs:
+                continue
+            if pronoun := unique_dossier_pronoun.get(pair_key):
+                emitted_pronoun_pairs.add(pair_key)
+                yield False, GlossarySense(
+                    zh, en, "resonator", entity_id=eid, trust_tier="official_authoritative",
+                    note=f"官方代词 {pronoun}",
+                )
+        if any(kind in ("community_expression", "property") for kind, _, _ in entities.values()):
+            for key, zh, en, *options in json.loads(read_community_expressions()):
+                eid = f"community:{key}"
+                if eid in entities:
+                    continue
+                direction = options[0] if options else "both"
+                if direction not in ("both", "zh_to_en"):
+                    continue
+                yield False, GlossarySense(zh, en, "community_expression", entity_id=eid, trust_tier="community_curated")
+                if direction == "both":
+                    yield True, GlossarySense(en, zh, "community_expression", entity_id=eid, trust_tier="community_curated")
         for eid, surface, lang, alias, tier in self._conn.execute(
             "SELECT entity_id, alias_surface, lang, alias_kind, trust_tier "
             "FROM kb_aliases WHERE lang IN ('zh', 'en')"
@@ -1002,23 +1146,45 @@ class KnowledgeBaseReader:
                 "WHERE category IN ('favor_address', 'combat_mechanic')"
             ):
                 if cat == "favor_address":
-                    pm = re.search(r"代词为「([^」]+)」\(([^()]+)\)", ftext)
-                    zh_note = f"官方中文代词用「{pm.group(1).strip()}」" if pm else ""
-                    en_note = f"official English pronoun: {pm.group(2).strip()}" if pm else ""
-                    if szh and sen:
-                        eid = f"fact_npc:{szh}:{sen}"
-                        yield False, GlossarySense(szh, sen, "mentioned_npc", "角色/说话人", eid, "official_derived", note=en_note)
-                        yield True, GlossarySense(sen, szh, "mentioned_npc", "角色/说话人", eid, "official_derived", note=zh_note)
+                    zh_notes: list[str] = []
+                    en_notes: list[str] = []
+                    if pm := re.search(r"代词为「([^」]+)」\(([^()]+)\)", ftext):
+                        zh_notes.append(f"官方中文代词用「{pm.group(1).strip()}」")
+                        en_notes.append(f"official English pronoun: {pm.group(2).strip()}")
                     tzh = ten = ""
                     if m := re.search(r"称.+?为「([^」]+)」\(([^()]+)\)", ftext):
-                        tzh, ten = m.group(1).strip(), m.group(2).strip()
-                        if szh and sen and szh not in tzh:
-                            tzh, ten = f"{szh}{tzh}", f"{ten} {sen}"
+                        raw_zh, raw_en = m.group(1).strip(), m.group(2).strip()
+                        if szh and sen and szh not in raw_zh:
+                            tzh, ten = f"{szh}{raw_zh}", f"{raw_en} {sen}"
+                            en_notes.append(f"official title: {raw_zh}={raw_en}")
+                            zh_notes.append(f"官方称谓: {raw_en}={raw_zh}")
+                        else:
+                            tzh, ten = raw_zh, raw_en
+                            en_notes.append(f"official address: {raw_zh}={raw_en}")
+                            zh_notes.append(f"官方称谓: {raw_en}={raw_zh}")
                     elif (m := re.search(r"职称:([^():]+)\(([^()]+)\)", ftext)) and szh and sen:
-                        tzh, ten = f"{szh}{m.group(1).strip()}", f"{m.group(2).strip()} {sen}"
+                        title_zh, title_en = m.group(1).strip(), m.group(2).strip()
+                        tzh, ten = f"{szh}{title_zh}", f"{title_en} {sen}"
+                        en_notes.append(f"official title: {title_zh}={title_en}")
+                        zh_notes.append(f"官方职称: {title_en}={title_zh}")
+                    if szh and sen:
+                        eid = f"fact_npc:{szh}:{sen}"
+                        yield False, GlossarySense(
+                            szh, sen, "mentioned_npc", "角色/说话人", eid, "official_derived",
+                            note="; ".join(en_notes),
+                        )
+                        yield True, GlossarySense(
+                            sen, szh, "mentioned_npc", "角色/说话人", eid, "official_derived",
+                            note="; ".join(zh_notes),
+                        )
                     if tzh and ten:
                         eid = f"fact_title:{tzh}:{ten}"
-                        yield False, GlossarySense(tzh, ten, "character_title", "角色/说话人", eid, "official_derived")
+                        dossier_p = unique_dossier_pronoun.get((fold_hant(szh), sen.casefold())) if szh and sen else None
+                        title_en_note = f"官方代词 {dossier_p}" if dossier_p else ""
+                        yield False, GlossarySense(
+                            tzh, ten, "character_title", "角色/说话人", eid, "official_derived",
+                            note=title_en_note,
+                        )
                         yield True, GlossarySense(ten, tzh, "character_title", "角色/说话人", eid, "official_derived")
                 elif "战斗机制：" in ftext:
                     # Emit either term:*-verified singular pairs or unconflicted kb_atomic_facts mechanics.

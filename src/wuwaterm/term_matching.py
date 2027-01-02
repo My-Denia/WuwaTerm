@@ -843,6 +843,18 @@ def _project_hits(
         folded = limit + 1
 
 
+def _merge_notes(existing: str, incoming: str) -> str:
+    if not incoming:
+        return existing
+    if not existing or incoming == existing:
+        return incoming
+    parts = [p.strip() for p in existing.split("; ") if p.strip()]
+    for piece in (p.strip() for p in incoming.split("; ") if p.strip()):
+        if piece not in parts:
+            parts.append(piece)
+    return "; ".join(parts)
+
+
 class UnifiedLexiconScanner:
     """Two directional automata built once per validated dictionary/KB pair."""
 
@@ -953,7 +965,7 @@ class UnifiedLexiconScanner:
                 if (key, target_key) in explicit_amb_keys[english]
                 else amb and (old is None or old.ambiguous)
             )
-            merged_note = note or (old.note if old is not None else "")
+            merged_note = _merge_notes(old.note if old is not None else "", note)
             if old is None or _LABEL_RANK[label] < _LABEL_RANK[old.label]:
                 bucket[target_key] = replace(
                     sense, source=surface, target=target, canonical=canonical, label=label,

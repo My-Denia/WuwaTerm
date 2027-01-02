@@ -2,8 +2,16 @@
   ["build", "0+1", "S0R1"],
   ["score", "凹分", "retry for a higher score"],
   ["swap", "速切", "quickswap"],
+  ["quickswap", "合轴", "quickswap"],
   ["rotation", "排轴", "rotation", "zh_to_en"],
   ["main", "主C", "main DPS"],
   ["sub", "副C", "sub-DPS"],
-  ["signature", "专武", "signature weapon"]
+  ["signature", "专武", "signature weapon"],
+  ["whimpering_wastes", "海墟", "Whimpering Wastes", "zh_to_en"],
+  ["atk_pct", "大攻击", "ATK%", "zh_to_en"],
+  ["flat_atk", "小攻击", "Flat ATK", "zh_to_en"],
+  ["def_pct", "大防御", "DEF%", "zh_to_en"],
+  ["flat_def", "小防御", "Flat DEF", "zh_to_en"],
+  ["hp_pct", "大生命", "HP%", "zh_to_en"],
+  ["flat_hp", "小生命", "Flat HP", "zh_to_en"]
 ]
