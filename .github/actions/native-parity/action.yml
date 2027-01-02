@@ -14,7 +14,7 @@ runs:
         shopt -s nullglob
         wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
         test "${#wheels[@]}" -eq 1
-        python -m pip install --upgrade pip pytest httpx 'rapidfuzz>=3.10,<4' cachetools tenacity
+        python -m pip install --upgrade pip pytest httpx 'rapidfuzz>=3.10,<4' cachetools
         python -m pip install --force-reinstall "${wheels[0]}"
         export PYTHONPATH=src
         python - <<'PY'
