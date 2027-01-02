@@ -15,7 +15,7 @@ struct Trace {
 
 fn changed(doc: Document, value: impl Serialize, delta: Option<EditDelta>) -> Result<Trace> {
     let stats = doc.unit_stats();
-    let mut info = json!(doc.info_for(stats.segmented, stats.linked != 0, doc.progress(None)));
+    let mut info = json!(doc.info_for(stats.segmented, stats.linked != 0, doc.progress()));
     if let Some(delta) = delta {
         info["delta"] = json!(delta);
     }

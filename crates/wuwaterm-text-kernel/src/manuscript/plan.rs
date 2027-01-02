@@ -172,6 +172,26 @@ fn repeated_tail(body: &Rope, before: Span, [start, end]: Span) -> Option<Span> 
     None
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FULL_WORK_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static SUMMARY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct UnlinkedGap {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) pending: usize,
+    pub(super) ready: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Summary {
+    pub(super) candidates: Vec<usize>,
+    pub(super) gaps: Vec<UnlinkedGap>,
+}
+
 // One decision per linked unit or contiguous unpaired region. The action
 // bar can stop at the first safe write without asking for any translations,
 // proposals, warnings or insertion coordinates.
@@ -185,18 +205,13 @@ enum Work {
 }
 
 impl Document {
-    fn work<'a>(
-        &'a self,
-        summary: Option<&'a [usize]>,
-    ) -> impl Iterator<Item = (usize, Span, Work)> + 'a {
+    fn work(&self) -> impl Iterator<Item = (usize, Span, Work)> + '_ {
+        #[cfg(test)]
+        FULL_WORK_SCANS.with(|n| n.set(n.get() + 1));
         let (s, t) = (&self.source, &self.target);
         let (mut i, mut gap_end, mut contested) = (0, 0, false);
         let mut previous: Option<(Span, usize)> = None;
-        let mut selected = summary.map(|indices| indices.iter().copied());
         std::iter::from_fn(move || {
-            if let Some(indices) = &mut selected {
-                i = indices.next()?;
-            }
             let first = i;
             if first >= self.units.len() {
                 return None;
@@ -264,7 +279,85 @@ impl Document {
     }
 
     pub(super) fn summary_candidate(&self, unit: &Unit) -> bool {
-        unit.stale() || !matches!(self.answer_shape(unit), AnswerShape::Other)
+        unit.t.is_some() && (unit.stale() || !matches!(self.answer_shape(unit), AnswerShape::Other))
+    }
+
+    pub(super) fn build_summary(&self) -> Summary {
+        #[cfg(test)]
+        SUMMARY_BUILDS.with(|n| n.set(n.get() + 1));
+        let mut candidates = Vec::new();
+        let mut gaps = Vec::new();
+        let mut gap: Option<UnlinkedGap> = None;
+        for i in 0..self.units.len() {
+            let u = self.at(i);
+            if u.t.is_some() {
+                if let Some(g) = gap.take()
+                    && (g.pending > 0 || g.ready > 0)
+                {
+                    gaps.push(g);
+                }
+                if self.summary_candidate(&u) {
+                    candidates.push(i);
+                }
+            } else {
+                let g = gap.get_or_insert(UnlinkedGap {
+                    start: i,
+                    end: i,
+                    pending: 0,
+                    ready: 0,
+                });
+                g.end = i + 1;
+                match u.record.origin {
+                    Pending => g.pending += 1,
+                    Ready => g.ready += 1,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(g) = gap
+            && (g.pending > 0 || g.ready > 0)
+        {
+            gaps.push(g);
+        }
+        Summary { candidates, gaps }
+    }
+
+    fn unlinked_gap_state(
+        &self,
+        prev_linked: Option<usize>,
+        next_linked: Option<usize>,
+    ) -> (Span, bool) {
+        let (s, t) = (&self.source, &self.target);
+        let before = prev_linked.map(|prev| {
+            let u = self.at(prev);
+            [core(s, u.s).unwrap()[1], u.t.unwrap()[1]]
+        });
+        let after = next_linked.map(|next| {
+            let u = self.at(next);
+            [core(s, u.s).unwrap()[0], core(t, u.t.unwrap()).unwrap()[0]]
+        });
+        let lo = before.map_or(0, |p| p[1]);
+        let hi = after.map_or(t.len_chars(), |p| p[1]);
+        let blocked = lo > hi
+            || before.zip(after).is_some_and(|(l, r)| {
+                s.slice(l[0]..r[0]).chars().any(line_break)
+                    && !t.slice(lo..hi).chars().any(line_break)
+            });
+        ([lo, hi], blocked)
+    }
+
+    pub(super) fn unit_fillable(
+        &self,
+        index: usize,
+        prev_linked: Option<usize>,
+        next_linked: Option<usize>,
+    ) -> bool {
+        let u = self.at(index);
+        if u.t.is_some() || matches!(u.record.origin, Omitted | Doubt) {
+            return false;
+        }
+        let ([lo, hi], blocked) = self.unlinked_gap_state(prev_linked, next_linked);
+        !blocked && (u.record.origin == Ready || !ink(&self.target, [lo, hi]))
     }
 
     fn answer_shape(&self, unit: &Unit) -> AnswerShape {
@@ -336,13 +429,11 @@ impl Document {
         }
     }
 
-    pub(super) fn progress(
-        &self,
-        selected: Option<&[usize]>,
-    ) -> (bool, bool, Option<DeliveryCheck>) {
+    #[cfg(test)]
+    pub(super) fn progress(&self) -> (bool, bool, Option<DeliveryCheck>) {
         let mut pending = false;
         let mut check = None;
-        for (i, _, work) in self.work(selected) {
+        for (i, _, work) in self.work() {
             match work {
                 Work::Done if check.is_none() => check = self.delivery_check(i),
                 Work::Done | Work::Omit => (),
@@ -355,14 +446,46 @@ impl Document {
         (pending, false, check)
     }
 
+    pub(super) fn progress_from_summary(
+        &self,
+        summary: &Summary,
+        has_doubt: bool,
+    ) -> (bool, bool, Option<DeliveryCheck>) {
+        let mut pending = has_doubt;
+        let mut check = None;
+        for &i in &summary.candidates {
+            let u = self.at(i);
+            if u.stale() {
+                if u.record.origin == Machine && !u.protected() {
+                    return (true, true, None);
+                }
+                pending = true;
+            } else if check.is_none() {
+                check = self.delivery_check(i);
+            }
+        }
+        for gap in &summary.gaps {
+            let prev_linked = gap.start.checked_sub(1);
+            let next_linked = (gap.end < self.units.len()).then_some(gap.end);
+            let ([lo, hi], blocked) = self.unlinked_gap_state(prev_linked, next_linked);
+            if !blocked && (gap.ready > 0 || (gap.pending > 0 && !ink(&self.target, [lo, hi]))) {
+                return (true, true, None);
+            }
+            pending = true;
+        }
+        (pending, false, check)
+    }
+
     // Only the pairing view and the full plan need candidate coordinates.
     fn compare(&self, plan: &mut Plan, range: Span, free: Span, pairs: bool) -> &'static str {
         let written = core(&self.target, free).unwrap();
-        if self
-            .iter()
-            .any(|u| u.t.is_some_and(|span| overlap(span, written)))
-            || self.orphans.iter().any(|&o| overlap(o, written))
-        {
+        let pos = self.partition(Target, |span| span[1] <= written[0]);
+        let target_overlap = self
+            .target_index()
+            .order
+            .get(pos)
+            .is_some_and(|&i| overlap(self.at(i).t.unwrap(), written));
+        if target_overlap || self.orphans.iter().any(|&o| overlap(o, written)) {
             return "ambiguous";
         }
         let src = self.range(range);
@@ -435,7 +558,7 @@ impl Document {
         let s = &self.source;
         let mut floor = 0;
         let mut first_done = None;
-        for (i, span, work) in self.work(None) {
+        for (i, span, work) in self.work() {
             let unit = self.at(i);
             if let Some([x, y]) = unit.t {
                 if describe && x < floor {
@@ -1067,5 +1190,82 @@ mod tests {
         let check = doc_exact.delivery_check(0).unwrap();
         assert_eq!(check.index, 0);
         assert_eq!(check.repeat, None);
+    }
+
+    #[test]
+    fn compare_target_overlap_matches_linear_scan_across_gaps_and_crossings() {
+        // Adjacent non-overlapping linked targets around an unpaired gap must NOT
+        // be mistaken for an overlap (boundary [0, 3] vs [3, 6] vs [6, 9]).
+        let mut adjacent = ManuscriptSession::reopen(
+            &"1".repeat(32),
+            "一 二 三",
+            "AAABBBCCC",
+            Some(vec![([0, 1], Some([0, 3])), ([4, 5], Some([6, 9]))]),
+            vec![],
+        )
+        .unwrap();
+        let adj_overview = adjacent.overview().clone();
+        assert_eq!(adj_overview.proposed, 1);
+        assert_eq!(adj_overview.unresolved, 1);
+        assert!(adj_overview.notices.iter().all(|n| n.kind != "ambiguous"));
+
+        // Edit Target inside unit 0 so gaps[Target] is non-zero, then compare with fresh.
+        adjacent
+            .edit(Edit::text(Target, 1, 1, "x".into()), false)
+            .unwrap();
+        let fresh_adj = ManuscriptSession::from_document(adjacent.materialized_doc());
+        assert_eq!(json!(adjacent.overview()), json!(fresh_adj.overview()));
+        assert_eq!(
+            adjacent.plan(false).unwrap(),
+            fresh_adj.plan(false).unwrap()
+        );
+
+        // Multiple unpaired gaps with loose target text (counted, short, align).
+        let multi = ManuscriptSession::reopen(
+            &"2".repeat(32),
+            "一\n\n二\n\n三\n\n四\n\n五\n\n六\n\n七",
+            "One\n\nTwo\n\nThree\n\nFourA\n\nFourB\n\nFive\n\nSeven",
+            Some(vec![
+                ([0, 1], Some([0, 3])),
+                ([6, 7], Some([10, 15])),
+                ([12, 13], Some([31, 35])),
+                ([18, 19], Some([37, 42])),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        let multi_ov = multi.overview();
+        assert_eq!(multi_ov.proposed, 1);
+        assert!(multi_ov.notices.iter().any(|n| n.kind == "align"));
+
+        // Crossed linked target strictly inside an unpaired gap's written target range
+        // must be flagged "ambiguous" with 0 proposals.
+        let mut crossed = ManuscriptSession::reopen(
+            &"3".repeat(32),
+            "甲\n\n乙\n\n丙\n\n丁",
+            "AA\n\nxx\n\nBB\n\nyy\n\nCC",
+            Some(vec![
+                ([0, 1], Some([0, 2])),
+                ([6, 7], Some([16, 18])),
+                ([9, 10], Some([8, 10])),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        let crossed_ov = crossed.overview().clone();
+        assert_eq!(crossed_ov.proposed, 0);
+        assert_eq!(crossed_ov.unresolved, 1);
+        assert!(crossed_ov.notices.iter().any(|n| n.kind == "ambiguous"));
+
+        // Shift target gap and re-verify against materialized document.
+        crossed
+            .edit(Edit::text(Target, 1, 1, "z".into()), false)
+            .unwrap();
+        let fresh_crossed = ManuscriptSession::from_document(crossed.materialized_doc());
+        assert_eq!(json!(crossed.overview()), json!(fresh_crossed.overview()));
+        assert_eq!(
+            crossed.plan(true).unwrap(),
+            fresh_crossed.plan(true).unwrap()
+        );
     }
 }

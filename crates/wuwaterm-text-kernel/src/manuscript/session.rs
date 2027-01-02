@@ -168,7 +168,7 @@ enum UndoEntry {
         cut: Option<Arc<Cut>>,
         insertion: Option<edit::Insertion>,
     },
-    Snapshot(Box<Document>, OnceLock<Vec<usize>>),
+    Snapshot(Box<Document>, OnceLock<plan::Summary>),
 }
 
 #[derive(Clone)]
@@ -266,7 +266,7 @@ impl Change {
 #[derive(Clone)]
 pub struct ManuscriptSession {
     doc: Document,
-    summary: OnceLock<Vec<usize>>,
+    summary: OnceLock<plan::Summary>,
     info: OnceLock<ManuscriptInfo>,
     overview: OnceLock<Overview>,
     state_digest: OnceLock<String>,
@@ -330,6 +330,11 @@ impl ManuscriptSession {
         };
         session.info();
         session
+    }
+
+    #[cfg(test)]
+    pub(super) fn materialized_doc(&self) -> Document {
+        self.doc.materialized()
     }
 
     pub fn fork(&self) -> Self {
@@ -578,6 +583,7 @@ impl ManuscriptSession {
                         *index = Arc::new(TargetIndex {
                             order: index.order.clone(),
                             ranks: vec![],
+                            source_order: vec![],
                             crossed: vec![],
                         });
                     }
@@ -593,6 +599,7 @@ impl ManuscriptSession {
                         .filter_map(|(i, u)| u.t.map(|_| i));
                     order.splice(first..*gap, links);
                     *gap = first + units.iter().filter(|u| u.t.is_some()).count();
+                    self.summary.take();
                 } else if *reindex {
                     // A changed source directory may renumber target ranks.
                     if doc.gaps[Target as usize].1 != 0 {
@@ -621,6 +628,16 @@ impl ManuscriptSession {
                             }
                         }
                     }
+                    if !*reindex
+                        && rows[range.clone()]
+                            .iter()
+                            .zip(units.iter())
+                            .any(|(old, new)| {
+                                old.t.is_none() && old.record.origin != new.record.origin
+                            })
+                    {
+                        self.summary.take();
+                    }
                     for u in &rows[range.clone()] {
                         self.stats.adjust(u, false);
                     }
@@ -641,14 +658,14 @@ impl ManuscriptSession {
                 *chars = *chars - count(&removed) + count(&e.text);
                 e.apply(body);
                 self.stats.refresh(doc);
-                if let Some(indices) = self.summary.get_mut() {
+                if let Some(summary) = self.summary.get_mut() {
                     for i in range.clone() {
                         let include = doc.summary_candidate(&doc.at(i));
-                        match indices.binary_search(&i) {
+                        match summary.candidates.binary_search(&i) {
                             Ok(j) if !include => {
-                                indices.remove(j);
+                                summary.candidates.remove(j);
                             }
-                            Err(j) if include => indices.insert(j, i),
+                            Err(j) if include => summary.candidates.insert(j, i),
                             _ => {}
                         }
                     }
@@ -1232,18 +1249,296 @@ impl ManuscriptSession {
             return None;
         }
         let u = d.at(index);
-        let anchor = u.t.is_none().then(|| {
-            (0..index)
-                .rev()
-                .find_map(|i| core(&d.target, d.at(i).t?))
-                .map_or(0, |r| r[1])
-        });
+        let (anchor, fillable) = if u.t.is_none() {
+            let linked = d.linked_source_order();
+            let pos = linked.partition_point(|&i| i < index);
+            let prev_linked = pos.checked_sub(1).map(|p| linked[p]);
+            let next_linked = linked.get(pos).copied();
+            let anchor = prev_linked
+                .and_then(|i| core(&d.target, d.at(i).t?))
+                .map_or(0, |r| r[1]);
+            (
+                Some(anchor),
+                d.unit_fillable(index, prev_linked, next_linked),
+            )
+        } else {
+            (None, false)
+        };
         Some(Focus::Unit {
             index,
             anchor,
-            row: d.memory_row(&u, &mut None),
+            row: d.memory_row_with(&u, fillable),
             prev: index.checked_sub(1).and_then(source),
             next: source(index + 1),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_info_matches_fresh(s: &ManuscriptSession) {
+        let actual = json!(s.info());
+        let fresh = ManuscriptSession::from_document(s.doc.materialized());
+        let expected = json!(fresh.info());
+        let reference = json!(s.doc.info_for(
+            s.stats.segmented,
+            s.stats.linked != 0,
+            s.doc.progress(),
+        ));
+        assert_eq!(actual, expected);
+        assert_eq!(actual, reference);
+    }
+
+    #[test]
+    fn half_translated_info_updates_incrementally_without_full_work_scan() {
+        let long_orig = "A".repeat(36);
+        let source =
+            format!("{long_orig}\n\n第二段原文\n\n跳过段\n\n疑点段\n\n未译段一\n\n未译段二");
+        // Unit offsets in `source`:
+        // 0: 0..36 (Machine, Original delivery check)
+        // 1: 38..43 (Hand)
+        // 2: 45..48 (Omitted)
+        // 3: 50..53 (Doubt)
+        // 4: 55..59 (Pending)
+        // 5: 61..65 (Pending)
+        let target = format!("{long_orig}\n\nSecond line\n\nLoose target text");
+        let mut s = ManuscriptSession::open_json(
+            &json!({
+                "op": "open",
+                "key": "1".repeat(32),
+                "source": source,
+                "target": target,
+                "units": [
+                    {"start": 0, "end": 36, "left": 0, "right": 36, "drafted": true},
+                    {"start": 38, "end": 43, "left": 38, "right": 49, "human": true}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        s.request_json(
+            &json!({
+                "op": "align",
+                "action": "omit",
+                "pairs": [{"source": {"start": 45, "end": 48}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        s.request_json(
+            &json!({
+                "op": "align",
+                "action": "release",
+                "pairs": [{"source": {"start": 50, "end": 53}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Warm summary and verify initial state: resumable is false (loose target blocks Pending)
+        // and delivery_check surfaces unit 0.
+        assert!(s.stats.unlinked > 0 && s.stats.unlinked < s.stats.total);
+        assert!(!s.info().resumable);
+        assert!(s.info().pending);
+        assert_eq!(s.info().delivery.unchanged.as_ref().unwrap().index, 0);
+        assert_info_matches_fresh(&s);
+
+        let check_no_scan = |s: &ManuscriptSession| {
+            assert_eq!(plan::FULL_WORK_SCANS.with(|n| n.get()), 0);
+            assert_eq!(plan::SUMMARY_BUILDS.with(|n| n.get()), 0);
+            let _ = s.info();
+            assert_eq!(plan::FULL_WORK_SCANS.with(|n| n.get()), 0);
+            assert_eq!(plan::SUMMARY_BUILDS.with(|n| n.get()), 0);
+            assert_info_matches_fresh(s);
+            plan::FULL_WORK_SCANS.with(|n| n.set(0));
+            plan::SUMMARY_BUILDS.with(|n| n.set(0));
+        };
+
+        plan::FULL_WORK_SCANS.with(|n| n.set(0));
+        plan::SUMMARY_BUILDS.with(|n| n.set(0));
+
+        // 1. Edit Hand target (stays non-stale)
+        let t1 = s.doc.at(1).t.unwrap()[0] + 2;
+        s.edit(Edit::text(Target, t1, t1, "!".into()), false)
+            .unwrap();
+        check_no_scan(&s);
+
+        // 2. Edit Hand source (becomes stale -> Review("rewrite"))
+        let s1 = s.doc.at(1).s[0] + 1;
+        s.edit(Edit::text(Source, s1, s1, "改".into()), false)
+            .unwrap();
+        check_no_scan(&s);
+
+        // 3. Edit Machine source (becomes stale -> Work::Replace -> resumable = true, no delivery check)
+        let s0 = s.doc.at(0).s[0] + 2;
+        s.edit(Edit::text(Source, s0, s0, "B".into()), false)
+            .unwrap();
+        assert!(s.info().resumable);
+        assert!(s.info().delivery.unchanged.is_none());
+        check_no_scan(&s);
+
+        // 4. Edit Pending source (unlinked unit)
+        let s4 = s.doc.at(4).s[0] + 1;
+        s.edit(Edit::text(Source, s4, s4, "增".into()), false)
+            .unwrap();
+        check_no_scan(&s);
+
+        // 5. Edit Doubt source (unlinked unit)
+        let s3 = s.doc.at(3).s[0] + 1;
+        s.edit(Edit::text(Source, s3, s3, "疑".into()), false)
+            .unwrap();
+        check_no_scan(&s);
+
+        // 6. Undo all 5 edits and redo all 5 edits with zero full scans.
+        for _ in 0..5 {
+            s.undo().unwrap();
+            check_no_scan(&s);
+        }
+        assert!(!s.info().resumable);
+        assert_eq!(s.info().delivery.unchanged.as_ref().unwrap().index, 0);
+        for _ in 0..5 {
+            s.redo().unwrap();
+            check_no_scan(&s);
+        }
+
+        // 7. Also test deleting the loose target text (empty range patch) so Pending flips to Insert!
+        s.undo().unwrap(); // undo doubt edit
+        s.undo().unwrap(); // undo pending edit
+        s.undo().unwrap(); // undo machine edit (now resumable == false)
+        let loose_start = s.doc.at(1).t.unwrap()[1];
+        let loose_end = s.text_len(Target);
+        plan::FULL_WORK_SCANS.with(|n| n.set(0));
+        plan::SUMMARY_BUILDS.with(|n| n.set(0));
+        assert!(!s.info().resumable);
+        s.edit(
+            Edit::text(Target, loose_start, loose_end, String::new()),
+            false,
+        )
+        .unwrap();
+        assert!(s.info().resumable);
+        check_no_scan(&s);
+        s.undo().unwrap();
+        assert!(!s.info().resumable);
+        check_no_scan(&s);
+    }
+
+    #[test]
+    fn focus_matches_plan_and_anchor_without_full_work_scan() {
+        let verify_all_offsets = |s: &ManuscriptSession| {
+            let expected_rows = s.doc.memory();
+            let check_focus = |side: Option<Side>, at: usize| {
+                plan::FULL_WORK_SCANS.with(|n| n.set(0));
+                let actual = s.focus(side, at);
+                assert_eq!(
+                    plan::FULL_WORK_SCANS.with(|n| n.get()),
+                    0,
+                    "focus({side:?}, {at}) triggered full work scan"
+                );
+                if let Some(Focus::Unit {
+                    index, anchor, row, ..
+                }) = actual
+                {
+                    let u = s.doc.at(index);
+                    let expected_anchor = u.t.is_none().then(|| {
+                        (0..index)
+                            .rev()
+                            .find_map(|i| core(&s.doc.target, s.doc.at(i).t?))
+                            .map_or(0, |r| r[1])
+                    });
+                    assert_eq!(anchor, expected_anchor, "anchor mismatch at {side:?}:{at}");
+                    assert_eq!(
+                        json!(row),
+                        json!(expected_rows[index]),
+                        "row mismatch at {side:?}:{at}"
+                    );
+                }
+            };
+            for idx in 0..=s.stats.total {
+                check_focus(None, idx);
+            }
+            for at in 0..=s.text_len(Source) {
+                check_focus(Some(Source), at);
+            }
+            for at in 0..=s.text_len(Target) {
+                check_focus(Some(Target), at);
+            }
+        };
+
+        // Case 1: Mixed linked, leading/trailing Pending, Omitted, Ready, Doubt, and loose target.
+        let src1 = "首段\n\n二段\n\n三段\n\n四段\n\n五段\n\n六段\n\n七段\n\n八段\n\n九段";
+        let tgt1 = "Two\n\nFive\n\nLoose\n\nSeven";
+        let mut s1 = ManuscriptSession::reopen(
+            &"1".repeat(32),
+            src1,
+            tgt1,
+            Some(vec![
+                ([4, 6], Some([0, 3])),
+                ([16, 18], Some([5, 9])),
+                ([24, 26], Some([18, 23])),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        s1.request_json(
+            &json!({
+                "op": "align",
+                "action": "omit",
+                "pairs": [{"source": {"start": 8, "end": 10}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        s1.request_json(
+            &json!({
+                "op": "align",
+                "action": "pending",
+                "pairs": [{"source": {"start": 12, "end": 14}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        s1.request_json(
+            &json!({
+                "op": "align",
+                "action": "release",
+                "pairs": [{"source": {"start": 28, "end": 30}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        verify_all_offsets(&s1);
+
+        // Case 2: Crossed links with unlinked units inside and after the crossing.
+        let src2 = "甲甲\n\n乙乙\n\n丙丙\n\n丁丁\n\n戊戊\n\n己己";
+        let tgt2 = "CCC\n\nAAA\n\nEEE";
+        let s2 = ManuscriptSession::reopen(
+            &"2".repeat(32),
+            src2,
+            tgt2,
+            Some(vec![
+                ([0, 2], Some([5, 8])),
+                ([8, 10], Some([0, 3])),
+                ([16, 18], Some([10, 13])),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        assert!(!s2.doc.target_index().ranks.is_empty());
+        verify_all_offsets(&s2);
+
+        // Case 3: Empty target boundary with Pending and Omitted units.
+        let mut s3 = ManuscriptSession::open(&"3".repeat(32), "一二\n\n三四\n\n五六", "").unwrap();
+        s3.request_json(
+            &json!({
+                "op": "align",
+                "action": "omit",
+                "pairs": [{"source": {"start": 4, "end": 6}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        verify_all_offsets(&s3);
     }
 }

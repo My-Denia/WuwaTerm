@@ -274,8 +274,10 @@ impl Session {
 #[derive(Debug)]
 struct TargetIndex {
     order: Vec<usize>,
-    // Only non-monotone translations need the inverse permutation.
+    // Only non-monotone translations need the inverse permutation and
+    // source-sorted linked indices.
     ranks: Vec<usize>,
+    source_order: Vec<usize>,
     crossed: Vec<bool>,
 }
 
@@ -514,6 +516,15 @@ impl Document {
             .get_or_init(|| state::digest(&self.source, &self.target))
     }
 
+    fn linked_source_order(&self) -> &[usize] {
+        let idx = self.target_index();
+        if idx.ranks.is_empty() {
+            &idx.order
+        } else {
+            &idx.source_order
+        }
+    }
+
     fn target_index(&self) -> &Arc<TargetIndex> {
         self.target_index.get_or_init(|| {
             let linked = || {
@@ -524,9 +535,11 @@ impl Document {
             };
             let mut order: Vec<_> = linked().collect();
             let mut ranks = vec![];
+            let mut source_order = vec![];
             let mut crossed = vec![];
             let start = |&i: &usize| self.units[i].t.unwrap()[0];
             if !order.is_sorted_by_key(start) {
+                source_order = order.clone();
                 order.sort_unstable_by_key(start);
                 ranks.resize(self.units.len(), 0);
                 for (rank, &i) in order.iter().enumerate() {
@@ -546,6 +559,7 @@ impl Document {
             Arc::new(TargetIndex {
                 order,
                 ranks,
+                source_order,
                 crossed,
             })
         })

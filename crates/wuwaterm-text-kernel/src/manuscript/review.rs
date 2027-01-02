@@ -838,7 +838,7 @@ impl Document {
     /// The same occurrence drives navigation, manual adoption, propagation
     /// and automatic reuse. Displaying a stale translation is allowed,
     /// confirming it or replacing it implicitly is not.
-    pub(super) fn memory_row(&self, u: &Unit, pending: &mut Option<plan::Plan>) -> MemoryRow {
+    pub(super) fn memory_row_with(&self, u: &Unit, fillable: bool) -> MemoryRow {
         let source = core(&self.source, u.s).unwrap();
         let target = u.t.and_then(|t| core(&self.target, t));
         let trusted = u.trust();
@@ -854,11 +854,16 @@ impl Document {
             automatic: !u.human() && receipt.is_some(),
             receipt: u.record.receipt.clone().filter(|_| trusted),
             previous: u.record.correction_from.clone().filter(|_| trusted),
-            fillable: target.is_none()
-                && pending
-                    .get_or_insert_with(|| self.plan(plan::View::Slots))
-                    .allows(source),
+            fillable,
         }
+    }
+
+    pub(super) fn memory_row(&self, u: &Unit, pending: &mut Option<plan::Plan>) -> MemoryRow {
+        let fillable = u.t.is_none()
+            && pending
+                .get_or_insert_with(|| self.plan(plan::View::Slots))
+                .allows(core(&self.source, u.s).unwrap());
+        self.memory_row_with(u, fillable)
     }
 
     pub(super) fn memory(&self) -> Vec<MemoryRow> {

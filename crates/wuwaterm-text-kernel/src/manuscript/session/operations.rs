@@ -24,21 +24,13 @@ impl ManuscriptSession {
     pub fn info(&self) -> &ManuscriptInfo {
         self.info.get_or_init(|| {
             let d = &self.doc;
-            let selected = (self.stats.unlinked == 0).then(|| {
-                self.summary
-                    .get_or_init(|| {
-                        (0..self.stats.total)
-                            .filter(|&i| d.summary_candidate(&d.at(i)))
-                            .collect()
-                    })
-                    .as_slice()
-            });
             // All pending rows form one vacancy. The plan can only compare
             // existing target ink or insert into an empty target.
             let progress = if self.stats.total > 0 && self.stats.pending == self.stats.total {
                 (true, self.stats.target_non_ws_chars == 0, None)
             } else {
-                d.progress(selected)
+                let summary = self.summary.get_or_init(|| d.build_summary());
+                d.progress_from_summary(summary, self.stats.doubt != 0)
             };
             d.info_for(self.stats.segmented, self.stats.linked != 0, progress)
         })
