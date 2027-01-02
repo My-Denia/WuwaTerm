@@ -62,7 +62,7 @@ import type {
 import { semanticExport, semanticFromWorkfile } from './workbench-persistence.ts';
 import {
   applyEol,
-  canonicalOf, matchingSave, rememberSave, saveMarker, saveSnapshot,
+  canonicalOf, rememberSave, saveMarker, saveSnapshot,
   cleanSnapshot,
   detectEol,
   effectiveSubtitleQaPreset,
@@ -108,15 +108,13 @@ function sameCanonicalState(a: CanonicalStateRefs, b: CanonicalStateRefs): boole
 }
 
 function importConfirmState(host: WorkbenchHost, cachedCanonicalHash?: string | null) {
-  const state = host.getState();
-  const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = state;
+  const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = host.getState();
   const holdsWork = workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles);
   if (importedCanonical === null) return { done: true as const, needsConfirm: holdsWork || downloadedCanonical !== null };
   const judge = (canonical: string | null) => leaveGuardActive({
     view: manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical }),
   });
-  const matched = cachedCanonicalHash?.length === 64 ? cachedCanonicalHash : matchingSave(state, importedCanonical, downloadedCanonical, null);
-  if (matched) return { done: true as const, needsConfirm: judge(matched) };
+  if (cachedCanonicalHash?.length === 64) return { done: true as const, needsConfirm: judge(cachedCanonicalHash) };
   return {
     done: false as const,
     canonicalText: () => canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }),
