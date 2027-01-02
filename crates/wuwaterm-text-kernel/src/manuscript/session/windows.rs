@@ -49,7 +49,6 @@ impl Window {
 #[derive(Clone)]
 pub(super) struct ReviewTable {
     windows: Vec<Window>,
-    pending: Option<Vec<SegmentPair>>,
     unpaired: bool,
     inferred: bool,
     version: &'static str,
@@ -97,7 +96,6 @@ impl ReviewUpdates {
             self.rebuild = true;
             if self.result.window_structural_change {
                 t.windows.clear();
-                t.pending = None;
             } else if let [e] = inverse {
                 self.change = review::Changes::new(vec![[e.start, e.end, e.text.chars().count()]])
                     .ok()
@@ -110,14 +108,13 @@ impl ReviewUpdates {
         let t = s.review.as_ref()?;
         let mut result = self.result;
         if self.rebuild {
-            // A Step always promises the exact new count. Defer the window
-            // directory, links, keys and hashes until a reader needs them.
-            let mut next = ReviewTable::new(s, t.limit, t.merge);
-            result.window_count = next.count();
+            // A Step always promises the exact new count and keeps the window
+            // directory ready for incremental edits; projections stay lazy.
+            let next = ReviewTable::new(s, t.limit, t.merge);
+            result.window_count = next.windows.len();
             result.window_structural_change |=
                 t.windows.len() != result.window_count || t.version != next.version;
             if !result.window_structural_change {
-                next.prepare(&s.doc);
                 let change = self.change;
                 // Anchored windows can have stale absolute starts. Their lengths
                 // still partition each old body. Map each new fragment back
@@ -159,7 +156,7 @@ impl ReviewUpdates {
             }
             s.review = Some(next);
         } else {
-            result.window_count = t.count();
+            result.window_count = t.windows.len();
         }
         if result.window_structural_change {
             result.changed_windows.clear();
@@ -177,37 +174,19 @@ thread_local! {
 }
 
 impl ReviewTable {
-    fn count(&self) -> usize {
-        self.pending.as_ref().map_or(self.windows.len(), Vec::len)
-    }
-
     fn new(s: &ManuscriptSession, limit: usize, merge: bool) -> Self {
         #[cfg(test)]
         PARTITIONS.with(|n| n.set(n.get() + 1));
-        let partition = s
-            .doc
+        let d = &s.doc;
+        let partition = d
             .review_partition(limit, merge)
             .expect("positive segment limit");
-        Self {
-            windows: vec![],
-            pending: Some(partition.pairs),
-            unpaired: partition.unpaired,
-            inferred: s.doc.inferred,
-            version: partition.version,
-            merge,
-            limit,
-        }
-    }
-
-    fn prepare(&mut self, d: &Document) {
-        let Some(pairs) = self.pending.take() else {
-            return;
-        };
-        let ordered = !self.unpaired
-            && self.version == SEGMENTATION_VERSION
+        let ordered = !partition.unpaired
+            && partition.version == SEGMENTATION_VERSION
             && d.target_index().order.len() == d.units.len()
             && d.target_index().ranks.is_empty();
-        self.windows = pairs
+        let windows = partition
+            .pairs
             .into_iter()
             .map(|pair| {
                 let units = d.range([pair.source.core_start, pair.source.core_end]);
@@ -224,6 +203,14 @@ impl ReviewTable {
                 }
             })
             .collect();
+        Self {
+            windows,
+            unpaired: partition.unpaired,
+            inferred: d.inferred,
+            version: partition.version,
+            merge,
+            limit,
+        }
     }
 
     // Unpaired review uses blank-line paragraphs, while pending manuscript
@@ -494,9 +481,7 @@ impl ManuscriptSession {
         {
             self.review = Some(ReviewTable::new(self, limit, merge));
         }
-        let t = self.review.as_mut().unwrap();
-        t.prepare(&self.doc);
-        Ok((&self.doc, t))
+        Ok((&self.doc, self.review.as_mut().unwrap()))
     }
 
     pub fn review_slice(&mut self, from: usize, to: usize) -> Result<ReviewSlice> {
@@ -689,7 +674,7 @@ mod tests {
     fn shortening_a_row_can_admit_the_next_rows_first_fragment() {
         let long = "戊己庚辛。壬癸子丑寅。";
         let mut s = aligned(&[("甲乙。", "甲乙丙丁。"), (long, long)]);
-        assert_eq!(s.review.as_ref().unwrap().count(), 3);
+        assert_eq!(s.review.as_ref().unwrap().windows.len(), 3);
         let delta = check_edit(&mut s, Edit::text(Target, 1, 3, String::new()));
         assert!(delta.window_structural_change);
         assert_eq!(delta.window_count, 2);
@@ -742,7 +727,6 @@ mod tests {
         compare(&mut s);
         let check = |s: &mut ManuscriptSession| {
             let table = s.review.as_ref().unwrap();
-            assert!(table.pending.is_none());
             assert_eq!(table.windows.len(), 3);
             assert!(table.windows[0].cache.is_some() && table.windows[2].cache.is_some());
             compare(s);
@@ -909,5 +893,251 @@ mod tests {
         let updated = s.review_keys().unwrap();
         assert_eq!(keys[..2], updated[..2]);
         assert_ne!(keys[2], updated[2]);
+    }
+
+    fn assert_review_matches_fresh(s: &mut ManuscriptSession, limit: usize) {
+        let before_partitions = PARTITIONS.with(|n| n.get());
+        let actual_range = s.review_range(limit, true, 0, usize::MAX).unwrap();
+        let actual_keys = s.review_keys().unwrap();
+        let actual_hashes = s.review_hashes(0, usize::MAX).unwrap();
+        assert_eq!(PARTITIONS.with(|n| n.get()), before_partitions);
+        let mut fresh = ManuscriptSession::from_document(s.doc.materialized());
+        assert_eq!(s.state_digest(), fresh.state_digest());
+        assert_eq!(
+            json!(actual_range),
+            json!(fresh.review_range(limit, true, 0, usize::MAX).unwrap())
+        );
+        assert_eq!(actual_keys, fresh.review_keys().unwrap());
+        assert_eq!(actual_hashes, fresh.review_hashes(0, usize::MAX).unwrap());
+    }
+
+    #[test]
+    fn typing_after_structural_target_paste_does_not_repartition() {
+        let source = vec!["甲".repeat(1000); 4].join("\n\n");
+        let target = vec!["A".repeat(1000); 4].join("\n\n");
+        let mut s = ManuscriptSession::open(&"1".repeat(32), &source, "").unwrap();
+        let initial = s.review_slice(0, 0).unwrap();
+        assert_eq!(initial.total, 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        let paste = s
+            .edit(Edit::text(Target, 0, 0, target), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(paste.window_structural_change);
+        assert_eq!(paste.window_count, 4);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        for i in 0..5 {
+            let delta = s
+                .edit(Edit::text(Target, 1050 + i, 1050 + i, "b".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 4);
+            assert_eq!(delta.changed_windows, [1]);
+        }
+        for i in 0..5 {
+            let delta = s
+                .edit(Edit::text(Source, 2050 + i, 2050 + i, "乙".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 4);
+            assert_eq!(delta.changed_windows, [2]);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s, SEGMENT_LIMIT);
+    }
+
+    #[test]
+    fn paragraph_split_merge_and_history_keep_incremental_typing_fast() {
+        let limit = 20;
+        let source = format!("{}\n\n{}", "甲".repeat(20), "乙".repeat(10));
+        let target = format!("{}\n\n{}", "A".repeat(20), "B".repeat(10));
+        let mut s = ManuscriptSession::open(&"1".repeat(32), &source, &target).unwrap();
+        assert_eq!(s.review_range(limit, true, 0, 0).unwrap().total, 2);
+
+        PARTITIONS.with(|n| n.set(0));
+        let split = s
+            .edit_batch(
+                vec![
+                    Edit::text(Source, 10, 10, "\n\n".into()),
+                    Edit::text(Target, 10, 10, "\n\n".into()),
+                ],
+                false,
+            )
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(split.window_structural_change);
+        assert_eq!(split.window_count, 3);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        for (edit, expected_window) in [
+            (Edit::text(Target, 5, 5, "x".into()), 0),
+            (Edit::text(Source, 17, 17, "丙".into()), 1),
+            (Edit::text(Target, 30, 30, "y".into()), 2),
+        ] {
+            let delta = s.edit(edit, false).unwrap().review.unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 3);
+            assert_eq!(delta.changed_windows, [expected_window]);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s.fork(), limit);
+
+        PARTITIONS.with(|n| n.set(0));
+        for _ in 0..3 {
+            let delta = s.undo().unwrap().review.unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 3);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+
+        let undone_split = s.undo().unwrap().review.unwrap();
+        assert!(undone_split.window_structural_change);
+        assert_eq!(undone_split.window_count, 2);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        let redone_split = s.redo().unwrap().review.unwrap();
+        assert!(redone_split.window_structural_change);
+        assert_eq!(redone_split.window_count, 3);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        let after_redo = s
+            .edit(Edit::text(Target, 17, 17, "z".into()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(!after_redo.window_structural_change);
+        assert_eq!(after_redo.window_count, 3);
+        assert_eq!(after_redo.changed_windows, [1]);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s.fork(), limit);
+
+        s.undo().unwrap();
+        PARTITIONS.with(|n| n.set(0));
+        let merged = s
+            .edit_batch(
+                vec![
+                    Edit::text(Source, 10, 12, String::new()),
+                    Edit::text(Target, 10, 12, String::new()),
+                ],
+                false,
+            )
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(merged.window_structural_change);
+        assert_eq!(merged.window_count, 2);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        for edit in [
+            Edit::text(Target, 27, 27, "w".into()),
+            Edit::text(Source, 27, 27, "丁".into()),
+        ] {
+            let delta = s.edit(edit, false).unwrap().review.unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 2);
+            assert_eq!(delta.changed_windows, [1]);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s.fork(), limit);
+
+        s.undo().unwrap();
+        s.undo().unwrap();
+        PARTITIONS.with(|n| n.set(0));
+        let undone_merge = s.undo().unwrap().review.unwrap();
+        assert!(undone_merge.window_structural_change);
+        assert_eq!(undone_merge.window_count, 3);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        let after_undo_merge = s
+            .edit(Edit::text(Source, 17, 17, "戊".into()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(!after_undo_merge.window_structural_change);
+        assert_eq!(after_undo_merge.window_count, 3);
+        assert_eq!(after_undo_merge.changed_windows, [1]);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s, limit);
+    }
+
+    #[test]
+    fn typing_after_paired_structural_rebuild_uses_incremental_update() {
+        let long = "戊己庚辛。壬癸子丑寅。";
+        let mut s = aligned(&[("甲乙。", "甲乙丙丁。"), (long, long), ("日月星。", "Sun.")]);
+        assert_eq!(s.review.as_ref().unwrap().windows.len(), 4);
+
+        PARTITIONS.with(|n| n.set(0));
+        let shrunk = s
+            .edit(Edit::text(Target, 1, 3, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(shrunk.window_structural_change);
+        assert_eq!(shrunk.window_count, 3);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        for i in 0..3 {
+            let delta = s
+                .edit(Edit::text(Target, 16 + i, 16 + i, "s".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 3);
+            assert_eq!(delta.changed_windows, [2]);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s, 8);
+    }
+
+    #[test]
+    fn clearing_paired_target_keeps_unpaired_source_typing_incremental() {
+        let mut s = aligned(&[
+            ("甲乙丙丁戊己。", "ABCDEF."),
+            ("一二三四五六。", "GHIJKL."),
+            ("春夏秋冬星月。", "MNOPQR."),
+        ]);
+        assert!(!s.review.as_ref().unwrap().unpaired);
+        assert_eq!(s.review.as_ref().unwrap().windows.len(), 3);
+
+        PARTITIONS.with(|n| n.set(0));
+        let cleared = s
+            .edit(Edit::text(Target, 0, 21, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(cleared.window_structural_change);
+        assert_eq!(cleared.window_count, 1);
+        assert!(s.review.as_ref().unwrap().unpaired);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        for i in 0..5 {
+            let delta = s
+                .edit(Edit::text(Source, 3 + i, 3 + i, "新".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.window_count, 1);
+            assert_eq!(delta.changed_windows, [0]);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s, 8);
     }
 }

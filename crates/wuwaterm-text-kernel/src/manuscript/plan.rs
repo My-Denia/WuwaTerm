@@ -1025,3 +1025,47 @@ impl Document {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine_doc(source: &str, target: &str) -> Document {
+        let mut doc = Document::empty("1".repeat(32), source.into(), target.into()).unwrap();
+        let s_len = source.chars().count();
+        let t_len = target.chars().count();
+        doc.attach([0, s_len], [0, t_len], Machine, vec![], None);
+        doc
+    }
+
+    #[test]
+    fn original_answer_shape_requires_at_least_min_letters_alphabetic_chars() {
+        let short = "A".repeat(MIN_LETTERS - 1);
+        let doc_short = machine_doc(&short, &short);
+        assert!(matches!(
+            doc_short.answer_shape(&doc_short.at(0)),
+            AnswerShape::Other
+        ));
+        assert!(doc_short.delivery_check(0).is_none());
+
+        // 31 letters + non-alphabetic padding passes `y - x >= MIN_LETTERS`
+        // (37 >= 32) but must still fail the alphabetic count check.
+        let padded_below = format!("{short} 12345");
+        let doc_below = machine_doc(&padded_below, &padded_below);
+        assert!(matches!(
+            doc_below.answer_shape(&doc_below.at(0)),
+            AnswerShape::Other
+        ));
+        assert!(doc_below.delivery_check(0).is_none());
+
+        let exact = format!("{} 12345", "A".repeat(MIN_LETTERS));
+        let doc_exact = machine_doc(&exact, &exact);
+        assert!(matches!(
+            doc_exact.answer_shape(&doc_exact.at(0)),
+            AnswerShape::Original
+        ));
+        let check = doc_exact.delivery_check(0).unwrap();
+        assert_eq!(check.index, 0);
+        assert_eq!(check.repeat, None);
+    }
+}
