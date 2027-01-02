@@ -7,6 +7,29 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.30 - 2027-01-02
+
+- Translation now uses two-tier confidence references
+  (`<high_confidence_terms>` and `<ambiguous_candidates>` with a 0-anchor
+  signal), whole-document batching up to 10,000 characters, per-entry
+  `Meta` pronoun, `Rover` singular-person, and three-sense `Forte` attributes,
+  and recovered `community_*_ctx` shorthand (#1148, #1158).
+- Core fuzzy lookup reuses pre-normalized term columns with simpler linear
+  pruning, optimizes batch preparation and cache keys, and replaces
+  `EntityGraph` lookups with native SQLite. `tenacity` is no longer a Core
+  runtime dependency (#1142, #1144, #1146, #1147, #1149, #1155).
+- The native text kernel (wheel 0.4.33) adds incremental UTF-16 coordinates,
+  slices, and state digests, patches local manuscript edits while reusing
+  unaffected review windows, prepares `ReviewTable` windows on rebuild to
+  stop permanent repartition loops, and eliminates five `O(N)`/`O(U^2)`
+  manuscript hot-path traps (#1141, #1143, #1151, #1154).
+- Standalone Core bundles Web 1.1.24 (`83ae71b7`), and self-host setup
+  defaults to Web 1.1.24, Windows 1.1.19, and Telegram 0.22.0.
+  Telegram 0.22.0 moves to SQLite schema 4 (WAL metadata plus lazy
+  `<stem>.bodies.db`). Stop Telegram and back up the full state directory
+  before upgrading; legacy JSON or schema 1 states must upgrade through
+  0.21.0 first, and 0.22.0 cannot roll back to 0.21.0 once migrated.
+
 ## 1.0.29 - 2027-01-02
 
 - Glossary scanning maps normalized text back to source offsets only on
