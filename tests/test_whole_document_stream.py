@@ -71,18 +71,19 @@ class _Stream(httpx.AsyncByteStream):
 def _build_5group_doc() -> tuple[str, list[str], list[str]]:
     src_groups, tgt_groups = [], []
     for g in range(5):
-        s_paras = [f"## 第{g+1}章 章节标题 {100 + g}"]
-        t_paras = [f"## Chapter {g+1} Title {100 + g}"]
+        s_lines = [f"## 第{g+1}章 章节标题 {100 + g}"]
+        t_lines = [f"## Chapter {g+1} Title {100 + g}"]
         for p in range(1, 9):
-            s_paras.append(
-                f"这是第{g+1}组第{p}段的正文内容。" + "风吹过海面与山谷，留下清晰的回声。" * 12 + "远山。"
+            s_lines.append(
+                f"这是第{g+1}组第{p}段的正文内容。" + "风吹过海面与山谷，留下清晰的回声。" * 6 + "远山。"
             )
-            t_paras.append(
+            t_lines.append(
                 (f"This is group {g+1} paragraph {p} body text. " + "Wind crosses the sea and valley. " * 4).strip()
             )
-        src_groups.append("\n\n".join(s_paras))
-        tgt_groups.append("\n\n".join(t_paras))
+        src_groups.append("\n".join(s_lines))
+        tgt_groups.append("\n".join(t_lines))
     full_src = "\n\n".join(src_groups)
+    assert len(full_src) <= WHOLE_DOC_BATCH_CHAR_LIMIT
     segs = segment_text(full_src, limit=SEGMENT_LIMIT)
     assert len(segs) == 5 and all(full_src[s.core_start : s.core_end] == g for s, g in zip(segs, src_groups))
     return full_src, src_groups, tgt_groups
@@ -91,9 +92,14 @@ def _build_5group_doc() -> tuple[str, list[str], list[str]]:
 def _chunks_for(tgt_groups: list[str], indices: list[int], *, finish: str | None = "stop") -> list[bytes]:
     out: list[bytes] = []
     for pos, gi in enumerate(indices):
-        lines = tgt_groups[gi].split("\n\n")
+        lines = tgt_groups[gi].split("\n")
         for li, line in enumerate(lines):
-            sep = "" if (finish is not None and pos == len(indices) - 1 and li == len(lines) - 1) else "\n\n"
+            if li < len(lines) - 1:
+                sep = "\n"
+            elif finish is not None and pos == len(indices) - 1:
+                sep = ""
+            else:
+                sep = "\n\n"
             out.append(_sse_chunk(line + sep))
     if finish is not None:
         out.extend([_sse_chunk("", finish=finish), b"data: [DONE]\n\n"])
@@ -274,9 +280,9 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
             txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
-                g2 = tgt_groups[2].split("\n\n")
+                g2 = tgt_groups[2].split("\n")
                 chunks = _chunks_for(tgt_groups, [0, 1], finish=None) + [
-                    _sse_chunk(g2[0] + "\n\n"), _sse_chunk(g2[1] + "\n\n"),
+                    _sse_chunk(g2[0] + "\n"), _sse_chunk(g2[1] + "\n"),
                     _sse_chunk("", finish="length"), b"data: [DONE]\n\n",
                 ]
                 s = _Stream(chunks)
@@ -315,9 +321,11 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
             txt = translation_source(json.loads(req.content)["messages"][-1]["content"])
             calls.append(txt)
             if len(calls) == 1:
-                g2 = tgt_groups[2].split("\n\n")
+                g2 = tgt_groups[2].split("\n")
+                bad_g2 = g2[:2] + g2[3:]
                 chunks = _chunks_for(tgt_groups, [0, 1], finish=None) + [
-                    _sse_chunk(line + "\n\n") for line in (g2[:2] + g2[3:])
+                    _sse_chunk(line + ("\n\n" if i == len(bad_g2) - 1 else "\n"))
+                    for i, line in enumerate(bad_g2)
                 ] + _chunks_for(tgt_groups, [3, 4])
                 s = _Stream(chunks)
                 streams.append(s)
@@ -333,7 +341,8 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         landed, comp = await drive(h_misalign, DocumentRequest(full_src, False))
         assert [d.target for d in landed] == tgt_groups and len(calls) == 3 and all(s.closed for s in streams)
 
-        # 6. max_units=1 preserves single-unit call; >11,000 chars splits into 2 batches.
+        # 6. max_units=1 preserves single-unit call; >5,000 chars splits into 2 balanced batches
+        #    sharing an identical document-level <reference> prefix for provider cache hits.
         single_calls = []
 
         def h_single(req):
@@ -343,14 +352,29 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         landed, comp = await drive(h_single, DocumentRequest(full_src, False, max_units=1))
         assert len(landed) == 1 and single_calls == [src_groups[0]] and comp.reason == "unit_limit"
 
-        big_src = "\n\n".join(src_groups + [src_groups[0].replace("100", "105"), src_groups[1].replace("101", "106")])
+        # Put 今汐 in group 0 and 声骸 in group 6 so only a document-level pinned prefix
+        # carries both across Batch 1 and Batch 2.
+        big_groups = [
+            src_groups[0].replace("远山。", "今汐远望。"),
+            *src_groups[1:],
+            src_groups[0].replace("100", "105"),
+            src_groups[1].replace("101", "106").replace("远山。", "声骸回响。"),
+        ]
+        big_src = "\n\n".join(big_groups)
         assert len(big_src) > WHOLE_DOC_BATCH_CHAR_LIMIT
         big_calls = []
+        big_systems: list[str] = []
+        big_ref_prefixes: list[str] = []
 
         def h_big(req):
             body = json.loads(req.content)
-            txt = translation_source(body["messages"][-1]["content"])
+            sys_msg = body["messages"][0]["content"]
+            user_msg = body["messages"][-1]["content"]
+            txt = translation_source(user_msg)
             big_calls.append(len(txt))
+            big_systems.append(sys_msg)
+            assert "<reference>\n" in user_msg and "</reference>" in user_msg
+            big_ref_prefixes.append(user_msg.partition("</reference>")[0] + "</reference>")
             assert len(txt) <= WHOLE_DOC_BATCH_CHAR_LIMIT
             if body.get("stream"):
                 s = _Stream([_sse_chunk(txt), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
@@ -359,6 +383,9 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
 
         landed, comp = await drive(h_big, DocumentRequest(big_src, False))
         assert len(landed) == 7 and len(big_calls) == 2 and comp.reason is None
+        assert big_systems[0] == big_systems[1]
+        assert big_ref_prefixes[0] == big_ref_prefixes[1]
+        assert "今汐 -> Jinhsi" in big_ref_prefixes[0] and "声骸 -> Echo" in big_ref_prefixes[0]
 
     try:
         asyncio.run(scenario())
@@ -485,7 +512,7 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
 def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
     enable_llm_env(monkeypatch)
     full_src, src_groups, tgt_groups = _build_5group_doc()
-    src2 = "\n\n".join(src_groups[:2])
+    src3 = "\n\n".join(src_groups[:3])
     service = build_term_service(sample_db)
 
     async def scenario():
@@ -499,7 +526,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/event-stream"},
-                    stream=_Stream(_chunks_for(tgt_groups, [0, 1]), gate=release),
+                    stream=_Stream(_chunks_for(tgt_groups, [0, 1, 2]), gate=release),
                 )
             return httpx.Response(
                 200,
@@ -515,7 +542,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
             yield DocumentRuntime(service, tr)
 
         async def run_long():
-            async with aclosing(document_events(DocumentRequest(src2, False), acquire)) as evs:
+            async with aclosing(document_events(DocumentRequest(src3, False), acquire)) as evs:
                 return [event async for event in evs if isinstance(event, (CompletedSegment, Complete))]
 
         tasks = [asyncio.create_task(run_long()) for _ in range(2)]
@@ -531,7 +558,7 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
             release.set()
             for events in await asyncio.gather(*tasks):
                 assert events[-1] == Complete(1)
-                assert [(e.unit.index, e.done.target) for e in events[:-1]] == list(enumerate(tgt_groups[:2]))
+                assert [(e.unit.index, e.done.target) for e in events[:-1]] == list(enumerate(tgt_groups[:3]))
         finally:
             release.set()
             for task in tasks:
@@ -752,8 +779,8 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
             ref_doc,
             to_chinese=False,
         )
-        assert pair1.zh not in {r.source for r in prep_ref.units[0].locked.references}
-        assert pair0.zh not in {r.source for r in prep_ref.units[1].locked.references}
+        assert pair1.zh not in {r.source for r in prep_ref.units[0].references}
+        assert pair0.zh not in {r.source for r in prep_ref.units[1].references}
 
         ref_events: list[CompletedSegment] = []
         try:
@@ -1033,3 +1060,347 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     assert events[-1].reason == "error"
     assert events[-1].error is not None
     assert events[-1].error.error_code == "llm_unavailable"
+
+
+@pytest.mark.parametrize("max_units", [None, 1], ids=["batch", "plain_single"])
+def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
+    tmp_path, monkeypatch, max_units
+) -> None:
+    """Two 7-group docs sharing identical neutral groups must not collide in TranslationCache,
+    and per-unit prompt_references must project strictly onto each segment's source span."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
+            TermRecord("resonator", "fixture", "2", "2", "莫宁", "Mornye"),
+            TermRecord("core_term", "fixture", "3", "3", "抓拍", "Snapshot"),
+        ],
+    )
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+
+    # 7 groups (~7,200 chars > WHOLE_DOC_BATCH_CHAR_LIMIT=5,000) triggering pinned doc prefix.
+    g0 = "Snapshot mode records the quiet horizon. " + ("Calm waves drift past the harbor pier. " * 25)
+    neutral = [
+        f"Section {i}: " + ("She paused beside the lantern while mist settled over the pier. " * 16)
+        for i in range(1, 6)
+    ]
+    g6_jinhsi = "Jinhsi stepped forward quietly. " + ("The breeze lingered above the courtyard. " * 25)
+    g6_mornye = "Mornye stepped forward quietly. " + ("The breeze lingered above the courtyard. " * 25)
+    doc_jinhsi = "\n\n".join([g0, *neutral, g6_jinhsi])
+    doc_mornye = "\n\n".join([g0, *neutral, g6_mornye])
+
+    seen_requests: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sys_msg, user_msg = body["messages"][0]["content"], body["messages"][1]["content"]
+        seen_requests.append((sys_msg, user_msg))
+        tag = "JH" if "Jinhsi -> 今汐" in user_msg else ("MN" if "Mornye -> 莫宁" in user_msg else "NONE")
+        src = translation_source(user_msg)
+        paras = [f"[{tag}] {p[:18]}" for p in src.split("\n\n")]
+        out = "\n\n".join(paras)
+        if body.get("stream"):
+            chunks = [_sse_chunk(out), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks))
+        return httpx.Response(200, json={"choices": [{"message": {"content": out}, "finish_reason": "stop"}]})
+
+    async def run_doc(source: str) -> list[CompletedSegment]:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, True, include_prompt_references=True, document_memory=True, max_units=max_units
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        return segs
+
+    try:
+        segs_a = asyncio.run(run_doc(doc_jinhsi))
+        calls_after_a = len(seen_requests)
+        assert calls_after_a == 1 if max_units == 1 else calls_after_a >= 2
+        # All batches/units of Doc A share identical system message and pinned <reference> prefix.
+        ref_prefix_a = seen_requests[0][1].split("</reference>")[0] + "</reference>"
+        for sys_m, usr_m in seen_requests:
+            assert sys_m == seen_requests[0][0]
+            assert usr_m.startswith(ref_prefix_a)
+
+        # Doc B shares groups 0..5 verbatim with Doc A; cache MUST NOT return Doc A's [JH] translations!
+        segs_b = asyncio.run(run_doc(doc_mornye))
+        calls_after_b = len(seen_requests)
+        assert calls_after_b > calls_after_a
+
+        # Repeating Doc A hits TranslationCache with 0 additional LLM calls.
+        segs_a_again = asyncio.run(run_doc(doc_jinhsi))
+        assert len(seen_requests) == calls_after_b
+    finally:
+        service.close()
+
+    assert all(s.done.target.startswith("[JH]") for s in segs_a)
+    assert all(s.done.target.startswith("[MN]") for s in segs_b)
+    assert [s.done.target for s in segs_a_again] == [s.done.target for s in segs_a]
+
+    # Per-unit receipt projection: Group 0 has Snapshot only (no Jinhsi/Mornye leak), Group 1 is empty, Group 6 has resonator only.
+    def sources(seg: CompletedSegment) -> list[str]:
+        return [item["source"] for item in (seg.result.prompt_references or {}).get("items", ())]
+
+    assert sources(segs_a[0]) == ["Snapshot"]
+    assert sources(segs_b[0]) == ["Snapshot"]
+    if len(segs_a) >= 2:
+        assert "Jinhsi" not in sources(segs_a[0])
+        assert "Mornye" not in sources(segs_b[0])
+        assert sources(segs_a[-1]) == ["Jinhsi"]
+        assert sources(segs_b[-1]) == ["Mornye"]
+
+
+def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
+    tmp_path, monkeypatch
+) -> None:
+    """Two >5,000-char docs with the exact same full-document glossary (both mention
+    standalone 安娜 later) must not share a cache entry when unit 0's projected
+    references differ (安娜 vs 安娜 cut inside 安娜贝尔), keeping per-unit
+    prompt_references and dictionary_miss accurate under max_units=1."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
+        ],
+    )
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 7))
+    # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share the exact same
+    # full-document glossary {安娜, 今汐}, while scope (0, 4) has core="今天安娜" in both:
+    # Doc A has standalone 安娜 at [2:4]; Doc B has 安娜 cut inside 安娜贝尔 at [2:4].
+    doc_anna = f"今天安娜。\n\n{filler}\n\n今汐也在现场。"
+    doc_annabelle = f"今天安娜贝尔。\n\n{filler}\n\n安娜和今汐也在现场。"
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "Translated."}, "finish_reason": "stop"}]}
+        )
+
+    async def run_first(source: str) -> CompletedSegment:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, scope=((0, 4),), include_prompt_references=True,
+                document_memory=True, max_units=1,
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        assert len(segs) == 1
+        return segs[0]
+
+    try:
+        seg_a = asyncio.run(run_first(doc_anna))
+        seg_b = asyncio.run(run_first(doc_annabelle))
+        seg_a_cached = asyncio.run(run_first(doc_anna))
+    finally:
+        service.close()
+
+    assert calls == 2
+    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_a.result.outcome.dictionary_miss is False
+    assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == []
+    assert seg_b.result.outcome.dictionary_miss is True
+    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert seg_a_cached.result.outcome.dictionary_miss is False
+
+
+def test_batch_cache_replay_preserves_projected_dictionary_miss(tmp_path, monkeypatch) -> None:
+    """Batch cache replay must pass the document-projected has_dictionary_refs so a short
+    unit cut inside 安娜贝尔 keeps dictionary_miss=True instead of rescanning detached text."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna")])
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    lead = "山" * 1799 + "\n\n我见到安娜"
+    source = lead + "贝尔。安娜。" + "水" * 5200
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        out = "Mountain paragraph.\n\nI saw Annabelle."
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_Stream([_sse_chunk(out), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]),
+        )
+
+    async def run_once() -> list[CompletedSegment]:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, scope=((0, len(lead)),), include_prompt_references=True, document_memory=True
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        return segs
+
+    try:
+        first = asyncio.run(run_once())
+        second = asyncio.run(run_once())
+    finally:
+        service.close()
+
+    assert calls == 1 and len(first) == len(second) == 2
+    assert first[1].result.outcome.dictionary_miss is True
+    assert second[1].result.outcome.dictionary_miss is True
+
+
+@pytest.mark.parametrize("include_refs", [True, False], ids=["with_refs", "without_refs"])
+def test_unpinned_batch_cache_replay_preserves_kb_title_dictionary_miss(
+    tmp_path, monkeypatch, include_refs
+) -> None:
+    """Non-pinned batches (<=5,000 chars) whose final short unit matches a KB-only title
+    (莫宁教授 / 安娜小姐) must preserve dictionary_miss=True on cache replay instead of
+    rescanning the detached short unit with use_knowledge=False."""
+    import sqlite3
+    from contextlib import closing
+    from tests.conftest import make_knowledge_db, make_terms_db
+    from wuwaterm.knowledge_builder import EntitySpec
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    kb_path = tmp_path / "knowledge.db"
+    rev = make_terms_db(
+        db_path,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "莫宁", "Mornye"),
+            TermRecord("resonator", "fixture", "2", "2", "安娜", "Anna"),
+        ],
+    )
+    make_knowledge_db(
+        kb_path,
+        terms_db_revision=rev,
+        entities=[EntitySpec("term:1", "term", "fixture", "1", "声骸", "Echo")],
+    )
+    with closing(sqlite3.connect(kb_path)) as db:
+        db.executemany(
+            "INSERT INTO kb_atomic_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "f-prof", "favor_address", "莫宁(Mornye)职称:教授(Professor)",
+                    json.dumps([["莫宁", "mornye"]], ensure_ascii=False), "[]", 9, "fw1", "莫宁", "Mornye",
+                ),
+                (
+                    "f-anna", "favor_address", "莉莉(Lily)称安娜(Anna)为「安娜小姐」(Lady Anna)",
+                    json.dumps([["安娜", "anna"]], ensure_ascii=False), "[]", 8, "fw2", "安娜", "Anna",
+                ),
+            ],
+        )
+        db.commit()
+
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        out = "Mountain paragraph.\n\nWater paragraph.\n\nProfessor Mornye"
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_Stream([_sse_chunk(out), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]),
+        )
+
+    async def run_doc(tail: str) -> tuple[list[CompletedSegment], list[CompletedSegment]]:
+        source = "山" * 1799 + "\n\n" + "水" * 1799 + f"\n\n{tail}"
+        tr = SentenceTranslator(
+            db_path,
+            service=service,
+            knowledge_db_path=kb_path,
+            llm_transport=httpx.MockTransport(handler),
+            llm_max_concurrency=2,
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        async def once() -> list[CompletedSegment]:
+            segs: list[CompletedSegment] = []
+            req = DocumentRequest(source, False, include_prompt_references=include_refs)
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+            return segs
+
+        try:
+            return await once(), await once()
+        finally:
+            await tr.aclose()
+
+    try:
+        for tail in ("莫宁教授", "安娜小姐"):
+            first, second = asyncio.run(run_doc(tail))
+            assert len(first) == len(second) == 3
+            assert first[2].result.outcome.dictionary_miss is True
+            assert second[2].result.outcome.dictionary_miss is True
+    finally:
+        service.close()
+
+    assert calls == 2

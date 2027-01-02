@@ -64,8 +64,9 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
+from .english_plural import plural_forms
 from .normalize import has_cjk, normalize_text
-from .term_matching import GlossarySense
+from .term_matching import GlossarySense, strip_corner_brackets
 
 KB_SCHEMA_VERSION = "1"
 KB_BUILDER_VERSION = "6"
@@ -922,6 +923,7 @@ class KnowledgeBaseReader:
                 f"{sorted(EXPECTED_KB_STRUCTURED_TABLES - present_structured)!r} missing"
             )
         self._has_structured_tables = bool(present_structured)
+        self._has_atomic_tables = "kb_atomic_facts" in existing_tables
         return metadata
 
     @property
@@ -971,7 +973,7 @@ class KnowledgeBaseReader:
             "SELECT entity_id, alias_surface, lang, alias_kind, trust_tier "
             "FROM kb_aliases WHERE lang IN ('zh', 'en')"
         ):
-            if eid not in entities:
+            if eid not in entities or alias.endswith("_ctx"):
                 continue
             kind, zh, en = entities[eid]
             english = lang == "en"
@@ -981,6 +983,68 @@ class KnowledgeBaseReader:
                 "玩家常用词" if alias.startswith("community_") else "", eid, tier,
                 uppercase=english and len(short) <= 2 and short.isascii() and short.isupper(),
             )
+        if self._has_atomic_tables:
+            # Sink clean official bilingual titles/NPCs (favor_address) and term:*-verified
+            # combat_mechanic pairs into the normal lexicon without injecting <context_notes>.
+            term_zh_to_en: dict[str, list[str]] = {}
+            term_en_to_zh: dict[str, list[tuple[str, str]]] = {}
+            for kind, zh, en in entities.values():
+                if kind == "term":
+                    szh, sen = strip_corner_brackets(zh), strip_corner_brackets(en)
+                    if szh and sen:
+                        if sen not in term_zh_to_en.setdefault(szh, []):
+                            term_zh_to_en[szh].append(sen)
+                        for form in (sen, *plural_forms(sen)):
+                            b = term_en_to_zh.setdefault(form.casefold(), [])
+                            if (szh, sen) not in b:
+                                b.append((szh, sen))
+            for cat, ftext, szh, sen in self._conn.execute(
+                "SELECT category, fact_text, subject_zh, subject_en FROM kb_atomic_facts "
+                "WHERE category IN ('favor_address', 'combat_mechanic')"
+            ):
+                if cat == "favor_address":
+                    if szh and sen:
+                        eid = f"fact_npc:{szh}:{sen}"
+                        yield False, GlossarySense(szh, sen, "mentioned_npc", "角色/说话人", eid, "official_derived")
+                        yield True, GlossarySense(sen, szh, "mentioned_npc", "角色/说话人", eid, "official_derived")
+                    tzh = ten = ""
+                    if m := re.search(r"称.+?为「([^」]+)」\(([^()]+)\)", ftext):
+                        tzh, ten = m.group(1).strip(), m.group(2).strip()
+                        if szh and sen and szh not in tzh:
+                            tzh, ten = f"{szh}{tzh}", f"{ten} {sen}"
+                    elif (m := re.search(r"职称:([^():]+)\(([^()]+)\)", ftext)) and szh and sen:
+                        tzh, ten = f"{szh}{m.group(1).strip()}", f"{m.group(2).strip()} {sen}"
+                    if tzh and ten:
+                        eid = f"fact_title:{tzh}:{ten}"
+                        yield False, GlossarySense(tzh, ten, "character_title", "角色/说话人", eid, "official_derived")
+                        yield True, GlossarySense(ten, tzh, "character_title", "角色/说话人", eid, "official_derived")
+                elif "战斗机制：" in ftext:
+                    # Emit either term:*-verified singular pairs or unconflicted kb_atomic_facts mechanics.
+                    for part in ftext.partition("战斗机制：")[2].split(" / "):
+                        if not (m := re.fullmatch(r"(.+?)\(([^()]+)\)", part.strip())):
+                            continue
+                        pzh, pen = m.group(1).strip(), m.group(2).strip()
+                        pen_cf = pen.casefold()
+                        zh_t, en_o = term_zh_to_en.get(pzh, ()), term_en_to_zh.get(pen_cf, ())
+                        zh_bad = bool(zh_t) and pen_cf not in {f.casefold() for t in zh_t for f in (t, *plural_forms(t))}
+                        en_bad = bool(en_o) and pzh not in {z for z, _ in en_o}
+                        pairs: list[tuple[str, str]] = []
+                        if not zh_bad and not en_bad:
+                            # Normalize plural mechanic spellings (e.g. 符文/Runes) back to the official singular term:*.
+                            canonical_en = next(
+                                (t for t in zh_t if pen_cf in {f.casefold() for f in (t, *plural_forms(t))}),
+                                pen,
+                            )
+                            pairs.append((pzh, canonical_en))
+                        else:
+                            if zh_bad and len(zh_t) == 1:
+                                pairs.append((pzh, zh_t[0]))
+                            if zh_bad and en_bad and len(en_o) == 1 and en_o[0] not in pairs:
+                                pairs.append(en_o[0])
+                        for cz, ce in pairs:
+                            eid = f"fact_mech:{cz}:{ce}"
+                            yield False, GlossarySense(cz, ce, "core_term", entity_id=eid, trust_tier="official_derived")
+                            yield True, GlossarySense(ce, cz, "core_term", entity_id=eid, trust_tier="official_derived")
         if not self._has_structured_tables:
             return
         for zh, en in self._conn.execute("SELECT surface_zh, en_norm FROM kb_senses WHERE key_family='Camera'"):

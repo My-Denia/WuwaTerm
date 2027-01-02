@@ -468,7 +468,7 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
     )
     assert resp_no_kb.status_code == 200, resp_no_kb.text
     assert len(base_captured) == 1
-    assert "<wuwa_glossary>\n" not in base_captured[0]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" not in base_captured[0]["messages"][1]["content"]
 
     kb_captured: list[dict] = []
     app_kb, store_kb, _ = _mock_llm_app(
@@ -490,10 +490,11 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
     prot_body = prot_resp.json()
     assert prot_body["protected_used"] is True
     assert prot_body["translated_segments"] == ["", "夜归", "释放了", "冷凝", "技能。"]
-    sys_prompt = kb_captured[-1]["messages"][0]["content"]
-    assert "<wuwa_glossary>\n" in sys_prompt
-    assert "Midnight Rangers" in sys_prompt
-    assert "Glacio" in sys_prompt
+    user_prompt = kb_captured[-1]["messages"][1]["content"]
+    assert "<wuwa_glossary>\n" not in kb_captured[-1]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" in user_prompt
+    assert "Midnight Rangers" in user_prompt
+    assert "Glacio" in user_prompt
     source = translation_source(kb_captured[-1]["messages"][1]["content"])
     assert "夜归" in source and "冷凝" in source and "__WUWA_TERM_" not in source
 
@@ -535,7 +536,7 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
         token=token_kb,
     )
     assert off_resp.status_code == 200, off_resp.text
-    assert "<wuwa_glossary>\n" not in kb_captured[-1]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" not in kb_captured[-1]["messages"][1]["content"]
 
     lex_resp = post(
         app_kb,
@@ -545,7 +546,7 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
     )
     assert lex_resp.status_code == 200, lex_resp.text
     assert set(lex_resp.json()) == _TRANSLATION_EXACT_5_KEYS
-    assert "<wuwa_glossary>\n" in kb_captured[-1]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" in kb_captured[-1]["messages"][1]["content"]
 
     # Application-layer retrieval_mode checks for both plain and protected functions.
     service = TermService(terms_db)
@@ -599,7 +600,7 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
             )
         )
         assert ok_prot_off.kind == KIND_LLM
-        assert "<wuwa_glossary>\n" not in app_captured[-1]["messages"][0]["content"]
+        assert "<wuwa_glossary>\n" not in app_captured[-1]["messages"][1]["content"]
 
         # Direct translate_protected_async byte-equality check when knowledge_db_path=None.
         protected_obj = ProtectedText(
@@ -608,20 +609,20 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
         )
         app_captured.clear()
         asyncio.run(tr_no_kb_app.translate_protected_async(protected_obj, to_chinese=False))
-        prompt_without_kb = app_captured[-1]["messages"][0]["content"]
+        prompt_without_kb = app_captured[-1]["messages"][1]["content"]
         assert "<wuwa_glossary>\n" not in prompt_without_kb
         asyncio.run(
             tr_kb_app.translate_protected_async(
                 protected_obj, to_chinese=False, retrieval_mode="off"
             )
         )
-        assert app_captured[-1]["messages"][0]["content"] == prompt_without_kb
+        assert app_captured[-1]["messages"][1]["content"] == prompt_without_kb
         asyncio.run(
             tr_kb_app.translate_protected_async(
                 protected_obj, to_chinese=False, retrieval_mode="auto"
             )
         )
-        assert "<wuwa_glossary>\n" in app_captured[-1]["messages"][0]["content"]
+        assert "<wuwa_glossary>\n" in app_captured[-1]["messages"][1]["content"]
 
         # Direct core-layer check: hit-capable CJK terms inside ProtectedStructure.original
         # must NEVER enter retrieval or prompt even when calling translate_protected_async directly.
@@ -641,8 +642,9 @@ def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
         direct_sys = app_captured[-1]["messages"][0]["content"]
         direct_user = app_captured[-1]["messages"][1]["content"]
         assert "<wuwa_glossary>\n" not in direct_sys
-        assert "Camellya" not in direct_sys
-        assert "Midnight Rangers" not in direct_sys
+        assert "<wuwa_glossary>\n" not in direct_user
+        assert "Camellya" not in direct_user
+        assert "Midnight Rangers" not in direct_user
         assert "data-tag" not in direct_sys
         assert "data-tag" not in direct_user
     finally:
@@ -787,10 +789,10 @@ def test_zero_cost_core_inplace_upgrade_replacement_across_three_client_shapes(
     assert v2_tg_tr.json()["protected_used"] is True
     assert len(v2_prompts) == 3
     for idx, prompt_payload in enumerate(v2_prompts):
-        sys_text = prompt_payload["messages"][0]["content"]
-        assert "<wuwa_glossary>\n" in sys_text, f"client #{idx} missing KB block"
-        assert "Midnight Rangers" in sys_text
-        assert "Glacio" in sys_text
+        user_text = prompt_payload["messages"][1]["content"]
+        assert "<wuwa_glossary>\n" in user_text, f"client #{idx} missing KB block"
+        assert "Midnight Rangers" in user_text
+        assert "Glacio" in user_text
 
 
 def test_knowledge_query_filters_categories_before_top_k_truncation(
@@ -2151,4 +2153,4 @@ def test_knowledge_query_abstention_is_independent_of_soft_translation_reference
     assert tr_resp.status_code == 200
     assert set(tr_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert len(captured) == 1
-    assert "Discord -> 异响空灵 [武器]" in captured[0]["messages"][0]["content"]
+    assert "Discord -> 异响空灵 [武器]" in captured[0]["messages"][1]["content"]

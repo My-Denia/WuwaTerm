@@ -1,11 +1,11 @@
-"""Prepare offline dictionary substitutions and mask withdrawn names."""
+"""Prepare offline dictionary substitutions."""
 
 from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
 
-from .normalize import has_cjk, match_view
+from .normalize import has_cjk
 from .protected_text import PLACEHOLDER_PREFIX
 from .term_matching import GlossaryReference, TermSpan, TermSpanMatcher
 
@@ -37,34 +37,6 @@ def _span_matches_surface_set(span: TermSpan, surfaces: frozenset[str]) -> bool:
         and not has_cjk(span.source)
         and span.official[1] in surfaces
     )
-
-
-def without_cut_names(text: str, matcher: TermSpanMatcher) -> str:
-    """Mask withdrawn dictionary names without changing retrieval offsets."""
-    if not has_cjk(text):
-        return text
-    normalized, original, _ = match_view(text)
-    if normalized == text:
-        spans = matcher.select_spans(
-            text, text, 0, allow_plural_inflection=False,
-            nfkc_spellings=matcher.nfkc_spellings, withdrawn=True,
-        )
-    else:
-        spans, = matcher.select_projected_spans_batch(
-            normalized, text, original, [(0, len(normalized))],
-            getattr(matcher.lockable, "excluded_sources", frozenset()),
-            allow_plural_inflection=False, nfkc_spellings=matcher.nfkc_spellings,
-            withdrawn=True,
-        )
-    if not spans:
-        return text
-    masked = list(text)
-    for span in spans:
-        start, end = span.start, span.end
-        if original:
-            start, end = original[start], original[end]
-        masked[start:end] = "\ufffc" * (end - start)
-    return "".join(masked)
 
 
 def prepare_term_segment(

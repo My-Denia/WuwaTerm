@@ -420,12 +420,16 @@ def test_ambiguous_encore_contexts_provide_non_locking_candidates(tmp_path: Path
     async def scenario(t: SentenceTranslator):
         exact_b1, plan_b1 = t.plan_translation("The audience shouted Encore after the show.", to_chinese=True)
         assert exact_b1 is None and plan_b1 is not None and plan_b1.locks == ()
+        spec_b1 = t.build_request_spec(plan_b1)
+        assert "Encore -> 安可 [共鸣者]" in spec_b1.user_prompt
+        assert "ordinary prose" in spec_b1.system_prompt
         assert await t.translate_async("The audience shouted Encore after the show.", to_chinese=True) == "观众要求返场。"
 
+        # Lowercase 'encore' in ordinary prose is filtered out by A1+ denoising.
         exact_b2, plan_b2 = t.plan_translation("The audience demanded an encore.", to_chinese=True)
         assert exact_b2 is None and plan_b2 is not None and plan_b2.locks == () and "__WUWA_TERM_" not in plan_b2.locked_text
         spec_b2 = t.build_request_spec(plan_b2)
-        assert "Encore -> 安可 [共鸣者]" in spec_b2.system_prompt
+        assert "Encore -> 安可" not in spec_b2.user_prompt
         assert "ordinary prose" in spec_b2.system_prompt
         assert "__WUWA_TERM_" not in spec_b2.user_prompt
 

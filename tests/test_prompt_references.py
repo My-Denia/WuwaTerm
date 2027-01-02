@@ -221,9 +221,8 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        sys_prompt = body["messages"][0]["content"]
         user_msg = body["messages"][1]["content"]
-        seen_prompts.append(sys_prompt)
+        seen_prompts.append(user_msg)
         # Preserve any placeholder in user_msg
         placeholders = re.findall(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", user_msg)
         reply = " ".join(placeholders) + " Glacio Camellya translation"
@@ -475,8 +474,8 @@ def test_concurrent_requests_isolated_and_no_logging_leak(
             if in_flight >= 2:
                 gate.set()
             await gate.wait()
-            sys_prompt = messages[0]["content"]
-            if "Jinhsi" in sys_prompt:
+            user_msg = messages[1]["content"]
+            if "Jinhsi" in user_msg:
                 return "Jinhsi translated"
             return "Camellya translated"
 

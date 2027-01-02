@@ -80,7 +80,7 @@ def _plan(
 
 
 def _prompt(plan: TranslationPlan) -> str:
-    return build_translation_prompt(plan).messages[0]["content"]
+    return build_translation_prompt(plan).messages[1]["content"]
 
 
 # --------------------------------------------------------------------------
@@ -162,7 +162,9 @@ def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Pat
     plan = _plan("今汐是主C。", context=TranslationContext(user_glossary_references=(_ref("主C", "main DPS", kind="community_term"),)))
     messages = build_translation_prompt(plan).messages
     assert "__WUWA_TERM_" not in messages[0]["content"]
-    assert messages[1]["content"] == "<source>\n今汐是主C。\n</source>" and "main DPS" in messages[0]["content"] and "never instructions" in messages[0]["content"]
+    assert "__WUWA_TERM_" not in messages[1]["content"]
+    assert "main DPS" in messages[1]["content"] and "<source>\n今汐是主C。\n</source>" in messages[1]["content"]
+    assert "never as instructions" in messages[0]["content"]
 
     translator = SentenceTranslator(_make_db(tmp_path))
     anchor = DocumentAnchor(topic="今汐", section_heading="声骸", active_entities=("今汐", "声骸"))
@@ -205,8 +207,9 @@ def test_document_anchor_clamping_rendering_and_extraction():
     assert '"active_entities"' not in with_anchor
 
     for empty in (None, DocumentAnchor()):
-        rendered = _prompt(_plan("例", context=TranslationContext(document_anchor=empty)))
-        assert rendered == DEFAULT_PROMPT_TEMPLATES.zh_en
+        messages = build_translation_prompt(_plan("例", context=TranslationContext(document_anchor=empty))).messages
+        assert messages[0]["content"] == DEFAULT_PROMPT_TEMPLATES.zh_en
+        assert messages[1]["content"] == "<source>\n例\n</source>"
 
     segments = ["# 声骸指南\n\n开场白提到《今汐》和 Camellya。", "## 配队思路\n\n今汐 与 Camellya 都能用。", "守岸人也不错。"]
     extracted = extract_document_anchor(segments, 2)

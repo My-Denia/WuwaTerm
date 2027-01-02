@@ -201,6 +201,7 @@ from .sentence import (
     await_shielded,
     llm_configured as _llm_configured,
     log_llm_failure,
+    pinned_cache_digest,
     resolve_provider_profile_from_env,
     run_offloaded as _offloaded,
     safe_llm_failure_diagnostic,
@@ -498,10 +499,15 @@ def _should_append_dict_miss(
     if translated in LLM_FAILURE_NOTICES or not _is_short_query(prepared):
         return False
     if has_dictionary_locks is None:
-        # Protected, batched or rewritten input can have different boundaries.
-        has_dictionary_locks = bool(
-            translator.lock_terms(prepared, allow_plural_inflection=to_chinese).locks
-        )
+        # Use the online lexicon scanner rather than eagerly compiling lockable_snapshot.
+        kr = getattr(translator, "knowledge_runtime", None)
+        if kr is not None:
+            scanner, _ = kr.translation_scanner(translator.service, use_knowledge=False)
+            has_dictionary_locks = bool(scanner.scan(prepared, to_chinese=to_chinese))
+        else:
+            has_dictionary_locks = bool(
+                translator.lock_terms(prepared, allow_plural_inflection=to_chinese).locks
+            )
     return not has_dictionary_locks
 
 
@@ -844,6 +850,9 @@ class DocumentRuntime:
     cache: TranslationCache | None = None
 
 
+PINNED_DOC_REFERENCE_CHAR_LIMIT = 50_000
+
+
 def document_events(
     request: DocumentRequest,
     acquire: Callable[[], AbstractAsyncContextManager[DocumentRuntime]],
@@ -854,6 +863,30 @@ def document_events(
     plan: DocumentPlan | None = None,
 ) -> AsyncGenerator[Unit | Draft | CompletedSegment | Complete]:
     """Acquire one runtime per pending unit, after announcing its offsets."""
+    use_pinned_doc_prefix = (
+        request.document_memory
+        and not request.structures
+        and WHOLE_DOC_BATCH_CHAR_LIMIT < len(request.source) <= PINNED_DOC_REFERENCE_CHAR_LIMIT
+    )
+    pinned_prefix_cache: dict[tuple[int, bool, str | None], tuple[Any, str | None, str | None]] = {}
+
+    async def resolve_pinned_prefix(
+        runtime: DocumentRuntime, context: TranslationContext | None
+    ) -> tuple[Any, str | None, str | None]:
+        if not use_pinned_doc_prefix or not callable(prep_fn := getattr(runtime.translator, "prepare_document_prefix", None)):
+            return None, None, None
+        use_kb = _effective_retrieval_mode(request.retrieval_mode, context) != "off"
+        kb_rev = runtime.translator.knowledge_base_status().knowledge_revision if use_kb else None
+        ckey = (id(runtime.service.snapshot()), use_kb, kb_rev)
+        if (hit := pinned_prefix_cache.get(ckey)) is not None:
+            return hit
+        computed = await _offloaded(
+            offload, prep_fn, request.source, to_chinese=request.to_chinese,
+            context=context, retrieval_mode=request.retrieval_mode,
+        )
+        pinned_prefix_cache[ckey] = computed
+        return computed
+
     async def translate(call: UnitCall) -> UnitResult:
         parts = document_parts(request, call.unit.segment) if request.structures else None
         if not call.core:
@@ -914,12 +947,25 @@ def document_events(
                             "translation_unavailable", detail="not_configured"
                         ),
                     ))
+                unit_span = (call.unit.segment.core_start, call.unit.segment.core_end)
+                pinned_analysis, pinned_rev, pinned_digest = (
+                    await resolve_pinned_prefix(runtime, call.context)
+                    if stage.outcome is None and configured
+                    else (None, None, None)
+                )
+                scoped_digest = (
+                    pinned_cache_digest(pinned_digest, (pinned_analysis.references_in_range(*unit_span),))
+                    if pinned_analysis is not None and pinned_digest is not None
+                    else None
+                )
                 outcome = stage.outcome or await _translate_prepared(
                     runtime.translator, job, stage.prepared, request.to_chinese, request.retrieval_mode,
                     execution_budget=call.budget, llm_config=runtime.llm_config,
                     before_llm_call=before_llm_call, translation_cache=runtime.cache,
                     offload=offload, allow_dictionary_fallback=request.fallback_to_dictionary,
                     on_draft=call.on_draft, retranslation=request.retranslation,
+                    pinned_analysis=pinned_analysis, pinned_revision=pinned_rev,
+                    pinned_prefix_digest=scoped_digest, unit_span=unit_span,
                 )
                 references = project_prompt_references(collector.snapshot()) if collector else None
                 # A document can have structure elsewhere but none inside this unit.
@@ -946,6 +992,7 @@ def document_events(
         def publish(
             runtime: DocumentRuntime, index: int, text: str,
             snapshot: PromptReferencesSnapshot | None,
+            has_dictionary_refs: bool | None = None,
         ) -> None:
             parts = document_parts(request, call.units[index].segment) if request.structures else None
             if parts:
@@ -953,7 +1000,11 @@ def document_events(
             outcome = TranslationOutcome(
                 KIND_LLM, text, request.to_chinese,
                 dictionary_miss=_should_append_dict_miss(
-                    call.cores[index], runtime.translator, text, to_chinese=request.to_chinese
+                    call.cores[index],
+                    runtime.translator,
+                    text,
+                    to_chinese=request.to_chinese,
+                    has_dictionary_locks=has_dictionary_refs,
                 ),
             )
             references = project_prompt_references(snapshot) if snapshot is not None else None
@@ -1012,7 +1063,13 @@ def document_events(
                         snapshots.append(snapshot)
                     texts.append(text)
                     if len(texts) < len(call.units):
-                        publish(runtime, index, text, snapshot)
+                        publish(
+                            runtime,
+                            index,
+                            text,
+                            snapshot,
+                            has_dictionary_refs=prepared.units[index].has_dictionary_refs,
+                        )
                 count, reason, err = await network
             finally:
                 if not network.done():
@@ -1028,11 +1085,20 @@ def document_events(
             ):
                 runtime.cache.put(
                     cache_key, text="", translated_segments=tuple(texts),
-                    group_references=tuple(snapshots), to_chinese=request.to_chinese,
+                    group_references=tuple(snapshots),
+                    group_has_dictionary_refs=tuple(u.has_dictionary_refs for u in prepared.units),
+                    to_chinese=request.to_chinese,
                 )
             # The document consumer may close immediately on the last group.
             if len(texts) == len(call.units):
-                publish(runtime, len(texts) - 1, texts[-1], snapshots[-1] if snapshots else None)
+                last_idx = len(texts) - 1
+                publish(
+                    runtime,
+                    last_idx,
+                    texts[-1],
+                    snapshots[-1] if snapshots else None,
+                    has_dictionary_refs=prepared.units[last_idx].has_dictionary_refs,
+                )
             failure = _llm_failure_outcome(err, request.to_chinese) if err is not None else None
             return BatchEnd(count, reason, failure)
 
@@ -1049,16 +1115,32 @@ def document_events(
                 if not _is_llm_configured(_effective_llm_config(runtime.translator, runtime.llm_config)):
                     return BatchEnd(0, "fallback_single")
                 scope = KnowledgeReadScope()
+                group_spans = tuple((u.segment.core_start, u.segment.core_end) for u in call.units)
+                pinned_analysis, pinned_rev, pinned_digest = await resolve_pinned_prefix(
+                    runtime, call.context
+                )
+                projected_groups = (
+                    tuple(pinned_analysis.references_in_range(s, e) for s, e in group_spans)
+                    if pinned_analysis is not None
+                    else None
+                )
+                scoped_digest = (
+                    pinned_cache_digest(pinned_digest, projected_groups)
+                    if projected_groups is not None and pinned_digest is not None
+                    else None
+                )
                 async with _lookup_translation_cache(
                     runtime.cache, runtime.translator, offload=offload, enabled=True,
                     request_kind="batch", to_chinese=request.to_chinese,
                     retrieval_mode=request.retrieval_mode, source_text=call.source_text,
                     visible_segments=call.cores, group_memory_references=group_mems,
                     group_evidence=request.include_prompt_references, context=call.context,
-                    retranslation=request.retranslation,
+                    retranslation=request.retranslation, pinned_prefix_digest=scoped_digest,
                     llm_config=runtime.llm_config, knowledge_scope=scope,
                 ) as (key, _, cached):
                     try:
+                        if pinned_analysis is not None and scope.cache_revision != pinned_rev:
+                            scope.cacheable = False
                         if (reason := _deadline_refusal(call.budget)) is not None:
                             raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=reason)
                         skip = len(call.received)
@@ -1074,7 +1156,16 @@ def document_events(
                         if cached is not None:
                             for index, text in enumerate(cached.translated_segments[skip:], skip):
                                 refs = cached.group_references[index] if cached.group_references else None
-                                publish(runtime, index, text, refs)
+                                has_dict_refs = (
+                                    cached.group_has_dictionary_refs[index]
+                                    if index < len(cached.group_has_dictionary_refs)
+                                    else (
+                                        any(ref.entity_id is None for ref in projected_groups[index])
+                                        if projected_groups is not None
+                                        else None
+                                    )
+                                )
+                                publish(runtime, index, text, refs, has_dictionary_refs=has_dict_refs)
                             return BatchEnd(len(call.units), "done")
 
                         with scope.track():
@@ -1084,6 +1175,8 @@ def document_events(
                                 context=call.context, retrieval_mode=request.retrieval_mode,
                                 llm_config=runtime.llm_config, cancel_event=prepare_cancelled,
                                 execution_budget=call.budget, group_memory_references=group_mems,
+                                pinned_analysis=pinned_analysis, pinned_revision=pinned_rev,
+                                group_spans=group_spans,
                             )
                             return await stream(runtime, prepared, key, scope)
                     except LLMTranslationError as exc:
@@ -1135,8 +1228,16 @@ async def _translate_plain_async(
     llm_config: LlmRuntimeConfig | None = None,
     on_draft: Callable[[str], None] | None = None,
     offload: Offload | None = None,
+    pinned_analysis: Any = None,
+    pinned_revision: str | None = None,
+    unit_span: tuple[int, int] | None = None,
 ) -> TranslationOutcome:
     effective_mode = _effective_retrieval_mode(retrieval_mode, context)
+    pinned_kwargs: dict[str, Any] = (
+        {"pinned_analysis": pinned_analysis, "pinned_revision": pinned_revision, "unit_span": unit_span}
+        if pinned_analysis is not None
+        else {}
+    )
     try:
         translated, has_dictionary_locks = await translator.translate_prepared_async(
             source_text,
@@ -1149,6 +1250,7 @@ async def _translate_plain_async(
             llm_config=llm_config,
             on_draft=on_draft,
             offload=offload,
+            **pinned_kwargs,
         )
     except LLMTranslationError as exc:
         return _llm_failure_outcome(exc, to_chinese)
@@ -1223,6 +1325,10 @@ async def _translate_prepared(
     allow_dictionary_fallback: bool,
     on_draft: Callable[[str], None] | None = None,
     retranslation: str | None = None,
+    pinned_analysis: Any = None,
+    pinned_revision: str | None = None,
+    pinned_prefix_digest: str | None = None,
+    unit_span: tuple[int, int] | None = None,
 ) -> TranslationOutcome:
     effective_llm_config = _effective_llm_config(translator, llm_config)
     model_configured = _is_llm_configured(effective_llm_config)
@@ -1240,8 +1346,11 @@ async def _translate_prepared(
         source_text=request.text,
         prepared_text=prepared,
         context=request.context, retranslation=retranslation,
+        pinned_prefix_digest=pinned_prefix_digest,
         **cfg_kwargs,
     ) as (cache_key, collector, cached):
+        if pinned_analysis is not None and scope.cache_revision != pinned_revision:
+            scope.cacheable = False
         if cached is not None:
             return TranslationOutcome(
                 kind=KIND_LLM,
@@ -1263,6 +1372,9 @@ async def _translate_prepared(
                 retrieval_mode=effective_mode,
                 on_draft=on_draft,
                 offload=offload,
+                pinned_analysis=pinned_analysis,
+                pinned_revision=pinned_revision,
+                unit_span=unit_span,
                 **cfg_kwargs,
             )
             return _finalize_plain_outcome(

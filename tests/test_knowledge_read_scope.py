@@ -52,7 +52,7 @@ def test_a_failed_knowledge_read_is_not_cached(
 
     async def post(client, messages, **kwargs):
         posts.append(None)
-        return "冷凝伤害。" if "Glacio -> 冷凝" in messages[0]["content"] else "冰伤害。"
+        return "冷凝伤害。" if "Glacio -> 冷凝" in messages[1]["content"] else "冰伤害。"
 
     monkeypatch.setattr(knowledge_runtime.KnowledgeBaseReader, "translation_lexicon", read)
     monkeypatch.setattr(llm_transport, "post_chat_completion", post)

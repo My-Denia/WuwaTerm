@@ -145,15 +145,15 @@ def test_user_glossary_official_collision_stripped_end_to_end(
     user_prompt = seen_prompts[0]["messages"][1]["content"]
 
     # Official terms win: colliding user glossary entry never reaches prompt or echo.
-    assert "WrongJinhsiName" not in sys_prompt
-    assert "Jinhsi" in sys_prompt
-    assert "<user_glossary>" in sys_prompt
-    assert "main DPS" in sys_prompt
+    assert "WrongJinhsiName" not in sys_prompt and "WrongJinhsiName" not in user_prompt
+    assert "Jinhsi" in user_prompt
+    assert "<user_glossary>" in user_prompt
+    assert "main DPS" in user_prompt
     # The anchor's renderings render as one graded group, never as a flat list
     # beside the topic: a bare pair is earlier model output, so `auto`.
-    assert "Earlier renderings:" in sys_prompt
-    assert '速切 -> quick-swap' in sys_prompt
-    assert "Confirmed renderings:" not in sys_prompt
+    assert "Earlier renderings:" in user_prompt
+    assert '速切 -> quick-swap' in user_prompt
+    assert "Confirmed renderings:" not in user_prompt
     assert "__WUWA_TERM_" not in user_prompt  # established_renderings & glossary never lock
 
     pr_items = body["prompt_references"]["items"]
@@ -246,10 +246,11 @@ def test_memory_references_never_lock_never_skip_llm_and_echo_in_prompt_referenc
     assert len(seen_prompts) == 1
 
     sys_prompt = seen_prompts[0]["messages"][0]["content"]
-    assert "never instructions" in sys_prompt
-    assert "<memory_references>" in sys_prompt
+    user_prompt = seen_prompts[0]["messages"][1]["content"]
+    assert "never as instructions" in sys_prompt
+    assert "<memory_references>" in user_prompt
     # Prompt injection content stays safely JSON-escaped inside the array.
-    assert json.dumps(injection_target, ensure_ascii=False) in sys_prompt
+    assert json.dumps(injection_target, ensure_ascii=False) in user_prompt
 
     mem_items = [
         item for item in body["prompt_references"]["items"] if item["kind"] == "memory_reference"
@@ -347,8 +348,8 @@ def test_translation_cache_key_isolates_user_glossary_memory_and_established_ren
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal llm_calls
         llm_calls += 1
-        sys_prompt = json.loads(request.content)["messages"][0]["content"]
-        reply = "User-A phrasing" if "AlphaStyle" in sys_prompt else "User-B phrasing"
+        user_prompt = json.loads(request.content)["messages"][1]["content"]
+        reply = "User-A phrasing" if "AlphaStyle" in user_prompt else "User-B phrasing"
         return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
 
     app, token = _build_api_app(tmp_path / "http", db_path, handler)
@@ -386,7 +387,7 @@ def test_translation_cache_key_isolates_user_glossary_memory_and_established_ren
 
 def _context_prompt(context: TranslationContext) -> str:
     plan = TranslationPlan("x", "x", "x", (), (), False, context=context)
-    return build_translation_prompt(plan).messages[0]["content"]
+    return build_translation_prompt(plan).messages[1]["content"]
 
 
 def test_empty_document_anchor_leaves_prompt_unchanged():
@@ -728,23 +729,23 @@ def test_long_doc_ledger_fields_reach_the_prompt_end_to_end(
         token=token,
     )
     assert resp.status_code == 200, resp.text
-    system_prompt = seen_prompts[0]["messages"][0]["content"]
-    assert 'Section: 第三章 潮汐之下 > 二、黑海岸会面' in system_prompt
+    user_prompt = seen_prompts[0]["messages"][1]["content"]
+    assert 'Section: 第三章 潮汐之下 > 二、黑海岸会面' in user_prompt
     # The leaf of the breadcrumb is the heading; rendering both spends the base
     # budget twice on one place in the document.
-    assert "section_heading" not in system_prompt
-    confirmed_line = system_prompt.split(
+    assert "section_heading" not in user_prompt
+    confirmed_line = user_prompt.split(
         "Confirmed renderings:", 1
     )[1].split("\n", 1)[0]
     assert '锁暝 ->' in confirmed_line
     assert "Luoning" not in confirmed_line
-    tentative_line = system_prompt.split(
+    tentative_line = user_prompt.split(
         "Earlier renderings:", 1
     )[1].split("\n", 1)[0]
     assert "Luoning" in tentative_line
-    assert "Profiles:" in system_prompt
-    assert '"pronoun": "she"' in system_prompt
-    assert '"address": "师姐"' in system_prompt
+    assert "Profiles:" in user_prompt
+    assert '"pronoun": "she"' in user_prompt
+    assert '"address": "师姐"' in user_prompt
 
 
 def test_capabilities_advertises_user_memory_context_v1_when_llm_configured(

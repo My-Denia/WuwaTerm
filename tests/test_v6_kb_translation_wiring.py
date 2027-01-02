@@ -1,5 +1,6 @@
-"""Exercise the translation lexicon against revision-bound SQLite artifacts."""
+"""Exercise the A1+ translation lexicon against revision-bound SQLite artifacts."""
 
+import json
 import sqlite3
 from contextlib import closing
 
@@ -8,7 +9,10 @@ from wuwaterm.knowledge_builder import AliasSpec, EntitySpec
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.term_matching import GlossarySense, UnifiedLexiconScanner
-from wuwaterm.translation_plan import build_translation_prompt
+from wuwaterm.translation_plan import (
+    STATIC_PROMPT_EN_ZH,
+    build_translation_prompt,
+)
 
 
 def test_unified_glossary_and_batch_receipts(tmp_path, monkeypatch):
@@ -23,74 +27,207 @@ def test_unified_glossary_and_batch_receipts(tmp_path, monkeypatch):
         ("core_term", "索拉指南", "Guidebook"),
         ("speaker", "小云", "Cloudy"),
         ("speaker", "宇宙", "Cosmos"),
-        ("echo", "声骸", "Echo"),
         ("core_term", "岁主", "Sentinel"),
         ("location", "叩天关", "Truthseeker's Pass"),
         ("location", "广场区", "Square"),
         ("skill", "短招", "Strider"),
-        ("core_term", "潮汐任务", "Main Quests"),
+        ("core_term", "【静质量能】", "Rest Mass Energy"),
+        ("core_term", "【相对动能】", "Relative Momentum"),
+        ("core_term", "莫塔里", "Montelli"),
+        ("speaker", "伊费尔家族", "The Montelli Family"),
+        ("speaker", "轻云", "Qingyun"),
+        ("resonator", "卡提希娅", "Cartethyia"),
+        ("speaker", "卡提修雅", "Cartethyia"),
+        ("resonator", "心", "Hsin"),
     )
     revision = make_terms_db(terms, records=[
-        TermRecord(kind, "fixture", str(i), "QuestType_1" if i == 10 else str(i), zh, en)
+        TermRecord(kind, "fixture", str(i), str(i), zh, en)
         for i, (kind, zh, en) in enumerate(rows)
     ])
     make_knowledge_db(
         kb, terms_db_revision=revision,
         entities=[
             EntitySpec("tip:1", "lore_tip", "fixture", "1", "正剧", "Main Story"),
-            EntitySpec("tip:2", "lore_tip", "fixture", "2", "故事集", "Storybook"),
-            EntitySpec("doc:3", "lore_doc", "fixture", "3", "旧闻", "Archive"),
+            EntitySpec("tip:2", "lore_tip", "fixture", "2", "旧故事集", "Old Storybook"),
+            EntitySpec("doc:3", "lore_doc", "fixture", "3", "旧闻纪事", "Old Chronicle"),
             EntitySpec("actor:4", "combat_actor", "fixture", "4", "傀儡", "Puppet"),
+            EntitySpec("sonata_fetter:15", "sonata_fetter", "fixture", "15", "轻云出月", "Moonlit Clouds"),
+            EntitySpec("term:120903", "term", "fixture", "120903", "【静质量能】", "Rest Mass Energy"),
+            EntitySpec("term:120904", "term", "fixture", "120904", "【相对动能】", "Relative Momentum"),
         ],
-        aliases=[AliasSpec("doc:3", "Records", "en", "curated_alias")],
+        aliases=[
+            AliasSpec("doc:3", "Old Records", "en", "curated_alias"),
+            AliasSpec("sonata_fetter:15", "轻云套", "zh", "derived_sonata_short", "official_derived"),
+            AliasSpec("sonata_fetter:15", "Moonlit", "en", "community_abbrev_ctx", "community_curated"),
+        ],
     )
     with closing(sqlite3.connect(kb)) as db:
-        db.execute("INSERT INTO kb_surface_prior VALUES ('Storybook','Latn','tip:2','loading_tip',1,2,0.5)")
+        db.execute("INSERT INTO kb_surface_prior VALUES ('Old Storybook','Latn','tip:2','loading_tip',1,2,0.5)")
         db.execute("INSERT INTO kb_senses VALUES ('方形画框','square','role','Camera',1,1,1,'')")
         db.executemany("INSERT INTO kb_phrases VALUES (?, ?, ?, ?, 1)", [
             ("误注", "Guidebook", 60, 1), ("合格", "Game Mode", 25, .75),
             ("未达标", "Weak Match", 24, 1), ("低分", "Low Score", 30, .74),
             ("小写", "lower title", 30, 1),
         ])
+        db.execute(
+            "INSERT INTO kb_atomic_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "fact-mornye",
+                "combat_mechanic",
+                "莫宁(Mornye)战斗机制：静质量能(Relative Momentum)",
+                json.dumps([["莫宁", "mornye"]], ensure_ascii=False),
+                json.dumps(["relative momentum", "静质量能"], ensure_ascii=False),
+                9,
+                "roleskillfighttrick:120901/skillinput:120906",
+                "莫宁",
+                "Mornye",
+            ),
+        )
         db.commit()
     translator = SentenceTranslator(terms, knowledge_db_path=kb)
     groups = (
-        "Amethyst, Strider Mechsuit, Guidebook, Cloudy, Cosmos, Echoes and Sentinel.",
-        "Truthseeker’s Pass, Main Quests, Square, Records, Storybook, Game Mode.",
+        "Amethyst, Strider Mechsuit, Guidebook, Cloudy, Cosmos, Sentinel, Cartethyia, The Montelli Family, Moonlit.",
+        "Truthseeker’s Pass, Square, Old Records, Old Storybook, Game Mode, Forte Circuit.",
     )
     source = "\n\n".join(groups)
     _, plan = translator.plan_translation(source, to_chinese=True)
     assert plan is not None and plan.locks == ()
     system, user = build_translation_prompt(plan).messages
-    assert user == {"role": "user", "content": f"<source>\n{source}\n</source>"}
-    assert system["content"].split("<wuwa_glossary>\n")[1].splitlines() == [
+    # System prompt is pure static; dynamic <reference> lives in user message before <source>.
+    assert system == {"role": "system", "content": STATIC_PROMPT_EN_ZH}
+    assert "<reference>\n" in user["content"] and user["content"].endswith(f"<source>\n{source}\n</source>")
+    assert "<context_notes>" not in user["content"] and "Forte:" not in user["content"]
+    # *_ctx alias (Moonlit), speaker typo (卡提修雅), and bad speaker (伊费尔家族) are filtered,
+    # while standalone Montelli -> 莫塔里 is preserved.
+    assert user["content"].split("<wuwa_glossary>\n")[1].splitlines()[:14] == [
         "Amethyst -> 哀莫西什 [共鸣者]", "Strider Mechsuit -> 驰行机甲 [游戏道具]",
         "Guidebook -> 索拉指南 [游戏专词]", "Cloudy -> 小云 [角色/说话人]",
-        "Cosmos -> 宇宙 [角色/说话人]", "Echoes -> 声骸 [声骸]", "Sentinel -> 岁主 [游戏专词]",
-        "Truthseeker's Pass -> 叩天关 [鸣潮地点]", "Main Quests -> 潮汐任务 [鸣潮任务分类]",
-        "Square -> 广场区 [鸣潮地点] / 方形画框 [相机]", "Records -> 旧闻 [游戏文献/设定]",
-        "Storybook -> 故事集 [加载提示标题]", "Game Mode -> 合格 [界面/活动短语]",
+        "Cosmos -> 宇宙 [角色/说话人]", "Sentinel -> 岁主 [游戏专词]",
+        "Cartethyia -> 卡提希娅 [共鸣者]", "Montelli -> 莫塔里 [游戏专词]",
+        "Truthseeker's Pass -> 叩天关 [鸣潮地点]",
+        "Square -> 广场区 [鸣潮地点] / 方形画框 [相机]", "Old Records -> 旧闻纪事 [游戏文献/设定]",
+        "Old Storybook -> 旧故事集 [加载提示标题]", "Game Mode -> 合格 [界面/活动短语]",
         "</wuwa_glossary>",
     ]
     negative = "Main Story, Puppet, game mode, Weak Match, Low Score, Lower Title, Echoing."
-    assert not translator._prepare_unit(negative, to_chinese=True).locked.references
+    assert not translator._prepare_unit(negative, to_chinese=True).references
+
+    # Bidirectional 【】 stripping, derived_sonata_short, 轻云->Qingyun drop, and 心->Hsin suppression.
+    zh_unit = translator._prepare_unit(
+        "莫宁带轻云套回复静质量能和相对动能，大家都很开心。", to_chinese=False
+    )
+    zh_pairs = {(r.source, r.en) for r in zh_unit.references}
+    assert ("静质量能", "Rest Mass Energy") in zh_pairs
+    assert ("相对动能", "Relative Momentum") in zh_pairs
+    assert ("轻云套", "Moonlit Clouds") in zh_pairs
+    assert all(r.en != "Qingyun" and r.en != "Hsin" for r in zh_unit.references)
+
     batch = translator.prepare_batch_request(groups, source, to_chinese=True)
     first, second = batch.group_prompt_references
     assert first.knowledge_revision is None
     assert second.knowledge_revision == plan.knowledge_revision and second.knowledge_revision
     assert first.items + second.items == batch.spec.rendered_prompt_references.items
-    assert any(i.entity_id == "doc:3" and i.source == "Records" for i in second.items)
+    assert any(i.entity_id == "doc:3" and i.source == "Old Records" for i in second.items)
     # An expansion and a composition before repeated terms must not move
     # receipts between groups. A split phrase must not enter the prompt.
-    repeated = ("ﬁ Records Game", "", "Mode Cafe\u0301 Records", "records2")
+    repeated = ("ﬁ Amethyst Old Records Game", "", "Mode Cafe\u0301 Old Records", "records2")
     prepared = translator.prepare_batch_request(repeated, "\n\n".join(repeated), to_chinese=True)
     assert [[item.source for item in group.items] for group in prepared.group_prompt_references] == [
-        ["Records"], [], ["Records"], [],
+        ["Amethyst", "Old Records"], [], ["Old Records"], [],
     ]
-    assert [item.source for item in prepared.spec.rendered_prompt_references.items] == ["Records"]
+    assert [item.source for item in prepared.spec.rendered_prompt_references.items] == [
+        "Amethyst", "Old Records"
+    ]
     off = translator._prepare_unit(groups[1], to_chinese=True, retrieval_mode="off")
-    assert off.knowledge_revision is None and all(r.entity_id is None for r in off.locked.references)
-    assert [r.en for r in off.locked.references] == ["Truthseeker's Pass", "Main Quests", "Square"]
+    assert off.knowledge_revision is None and all(r.entity_id is None for r in off.references)
+    assert [r.en for r in off.references] == ["Truthseeker's Pass", "Square"]
+
+
+def test_atomic_facts_sink_clean_titles_and_repaired_mechanics_into_lexicon(tmp_path):
+    terms = tmp_path / "terms.db"
+    kb = tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        terms,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "莫宁", "Mornye"),
+            TermRecord("core_term", "fixture", "2", "2", "【静质量能】", "Rest Mass Energy"),
+            TermRecord("core_term", "fixture", "3", "3", "【相对动能】", "Relative Momentum"),
+            TermRecord("speaker", "fixture", "4", "4", "伊莱", "Elaine"),
+            TermRecord("speaker", "fixture", "5", "5", "梅塔", "Merta"),
+        ],
+    )
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=[
+            EntitySpec("term:120903", "term", "fixture", "120903", "【静质量能】", "Rest Mass Energy"),
+            EntitySpec("term:120904", "term", "fixture", "120904", "【相对动能】", "Relative Momentum"),
+            EntitySpec("term:rune", "term", "fixture", "rune", "符文", "Rune"),
+        ],
+    )
+    with closing(sqlite3.connect(kb)) as db:
+        db.executemany(
+            "INSERT INTO kb_atomic_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    "fact-mornye", "combat_mechanic", "莫宁(Mornye)战斗机制：静质量能(Relative Momentum)",
+                    json.dumps([["莫宁", "mornye"]], ensure_ascii=False),
+                    json.dumps(["relative momentum", "静质量能"], ensure_ascii=False),
+                    9, "roleskillfighttrick:120901/skillinput:120906", "莫宁", "Mornye",
+                ),
+                (
+                    "fact-trance", "combat_mechanic", "坎特蕾拉(Cantarella)战斗机制：迷离(Trance) / 颤栗(Shiver)",
+                    json.dumps([["坎特蕾拉", "cantarella"]], ensure_ascii=False),
+                    json.dumps(["迷离", "trance"], ensure_ascii=False), 9, "src-trance", "坎特蕾拉", "Cantarella",
+                ),
+                (
+                    "fact-bad-runes", "combat_mechanic", "莫宁(Mornye)战斗机制：异能(Runes)",
+                    json.dumps([["莫宁", "mornye"]], ensure_ascii=False),
+                    json.dumps(["异能", "runes"], ensure_ascii=False), 9, "src-bad", "莫宁", "Mornye",
+                ),
+                (
+                    "fact-elaine", "favor_address", "露希尔(Lucielle)称伊蕾因(Elaine)为「伊蕾因小姐」(Lady Elaine)",
+                    json.dumps([["伊蕾因", "elaine"]], ensure_ascii=False), "[]", 8, "fw1", "伊蕾因", "Elaine",
+                ),
+                (
+                    "fact-prof", "favor_address", "莫宁(Mornye)职称:教授(Professor)",
+                    json.dumps([["莫宁", "mornye"]], ensure_ascii=False), "[]", 9, "fw2", "莫宁", "Mornye",
+                ),
+                (
+                    "fact-det", "favor_address", "露希尔(Lucielle)称格尔黛(Gordia)为「警探」(Detective)",
+                    json.dumps([["格尔黛", "gordia"]], ensure_ascii=False), "[]", 10, "fw3", "格尔黛", "Gordia",
+                ),
+                (
+                    "fact-meta", "favor_address", "梅塔(Meta)在莉莉语音中代词为「祂」(it)",
+                    json.dumps([["梅塔", "meta"]], ensure_ascii=False), "[]", 11, "fw4", "梅塔", "Meta",
+                ),
+            ],
+        )
+        db.commit()
+    translator = SentenceTranslator(terms, knowledge_db_path=kb)
+    zh_unit = translator._prepare_unit(
+        "莫宁教授回复静质量能和相对动能，释放迷离与颤栗，遇到伊蕾因小姐、格尔黛警探和梅塔，并回复异能。",
+        to_chinese=False,
+    )
+    zh_pairs = {(r.source, r.en) for r in zh_unit.references}
+    assert {
+        ("莫宁教授", "Professor Mornye"),
+        ("静质量能", "Rest Mass Energy"),
+        ("相对动能", "Relative Momentum"),
+        ("迷离", "Trance"),
+        ("颤栗", "Shiver"),
+        ("伊蕾因小姐", "Lady Elaine"),
+        ("格尔黛警探", "Detective Gordia"),
+        ("梅塔", "Meta"),
+    } <= zh_pairs
+    assert ("静质量能", "Relative Momentum") not in zh_pairs
+    assert ("梅塔", "Merta") not in zh_pairs
+    assert all(r.source != "异能" and r.en != "Runes" for r in zh_unit.references)
+
+    en_unit = translator._prepare_unit("Lady Elaine met Elaine and Detective Gordia.", to_chinese=True)
+    en_pairs = {(r.source, r.zh) for r in en_unit.references}
+    assert {("Lady Elaine", "伊蕾因小姐"), ("Elaine", "伊蕾因"), ("Detective Gordia", "格尔黛警探")} <= en_pairs
+    assert ("Elaine", "伊莱") not in en_pairs
 
 
 def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_path):
@@ -106,7 +243,7 @@ def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_p
     _, plan = translator.plan_translation("Beacon, beacon.", to_chinese=True)
     assert plan is not None
     prompt = build_translation_prompt(plan)
-    assert "Beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n" in prompt.messages[0]["content"]
+    assert "Beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n" in prompt.messages[1]["content"]
     assert [i.zh for i in prompt.rendered_references.items] == ["烽火", "锚点", "灯塔"]
     assert prompt.rendered_references.knowledge_revision is None
 
@@ -120,7 +257,7 @@ def test_equal_length_overlaps_use_spelling_order(tmp_path):
     translator = SentenceTranslator(terms)
     # 丙丁 sorts before 乙丙 and wins even though it starts later.
     unit = translator._prepare_unit("乙丙丁", to_chinese=False)
-    assert [r.en for r in unit.locked.references] == ["West"]
+    assert [r.en for r in unit.references] == ["West"]
 
 
 def test_scanner_projects_compositions_and_expansions_to_source():
@@ -137,7 +274,8 @@ def test_scanner_projects_compositions_and_expansions_to_source():
     for expansion in ("ﬁ", "ß"):
         text = f"Cafe\u0301 Game Mode {expansion}"
         assert [ref.zh for ref in scanner.scan(text, to_chinese=True)] == ["咖啡馆", "游戏模式"]
-        assert [ref.zh for ref in scanner.scan(text.lower(), to_chinese=True)] == ["咖啡馆"]
+        # All-lowercase English occurrences are filtered out under A1+.
+        assert [ref.zh for ref in scanner.scan(text.lower(), to_chinese=True)] == []
 
     # Unmatched lines still shift subsequent offsets. Internal line breaks
     # preserve the per-group deduplication boundary, including empty groups.
@@ -204,3 +342,183 @@ def test_prepare_batch_request_preserves_cross_group_ref_order(tmp_path):
     assert [i.source for i in prepared.spec.rendered_prompt_references.items] == ["今汐", "声骸"]
     assert [i.source for i in prepared.group_prompt_references[0].items] == ["今汐", "声骸"]
     assert [i.source for i in prepared.group_prompt_references[1].items] == ["今汐", "声骸"]
+
+
+def test_data_driven_lexicon_preserves_core_terms_and_word_boundaries(tmp_path):
+    terms = tmp_path / "terms.db"
+    kb = tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        terms,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),
+            TermRecord("core_term", "fixture", "2", "2", "声骸", "Echo"),
+            TermRecord("property", "fixture", "3", "3", "护盾值", "Shield"),
+            TermRecord("resonator", "fixture", "4", "4", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "5", "5", "艾洛蒂", "Élodie Ruè"),
+        ],
+    )
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=[
+            EntitySpec("community:build", "community_expression", "fixture", "build", "0+1", "S0R1"),
+        ],
+    )
+
+    translator = SentenceTranslator(terms, knowledge_db_path=kb)
+    echo_unit = translator._prepare_unit("Jinhsi used her Echo and Shield.", to_chinese=True)
+    assert {r.zh for r in echo_unit.references} >= {"今汐", "声骸", "护盾值"}
+
+    # ASCII/Latin word boundary prevents 10+10 matching 0+1 and xélodie ruè / élodie ruès matching Élodie Ruè.
+    num_unit = translator._prepare_unit("我抽了10+10，声骸毕业了。", to_chinese=False)
+    assert all(r.source != "0+1" for r in num_unit.references)
+    assert translator._prepare_unit("xélodie ruè and élodie ruès", to_chinese=True).references == ()
+    assert [r.zh for r in translator._prepare_unit("élodie ruè arrived.", to_chinese=True).references] == ["艾洛蒂"]
+
+    # NameBoundary prevents 安娜贝尔 from matching 安娜 while standalone 安娜 matches.
+    anna_cut = translator._prepare_unit("安娜贝尔遇到了今汐。", to_chinese=False)
+    assert all(r.source != "安娜" for r in anna_cut.references)
+    anna_ok = translator._prepare_unit("安娜遇到了今汐。", to_chinese=False)
+    assert any(r.source == "安娜" for r in anna_ok.references)
+
+
+def test_reserved_prompt_delimiters_roundtrip_end_to_end(tmp_path, monkeypatch):
+    import asyncio
+    import re
+    import httpx
+    from tests._product_test_helpers import enable_llm_env, translation_source
+
+    enable_llm_env(monkeypatch)
+    terms = tmp_path / "terms.db"
+    make_terms_db(terms, records=[TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi")])
+
+    seen_messages: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sys_msg, usr_msg = body["messages"][0]["content"], body["messages"][1]["content"]
+        seen_messages.append((sys_msg, usr_msg))
+        src = translation_source(usr_msg)
+        # Reserved prompt delimiter tags must NEVER appear raw inside <source>.
+        assert not re.search(r"</?(?:source|reference)>", src, re.IGNORECASE)
+        out = src.replace("正文", "Body").replace("引用", "ref").replace("来源", "src").replace("请保留", "Keep").replace("标记。", "marker.")
+        # Even if the provider echoes <source>...\n</source>, restoration must still succeed.
+        if "src" in out:
+            out = f"<source>\n{out}\n</source>"
+        return httpx.Response(200, json={"choices": [{"message": {"content": out}, "finish_reason": "stop"}]})
+
+    async def run() -> list[str]:
+        tr = SentenceTranslator(terms, llm_transport=httpx.MockTransport(handler))
+        try:
+            return [
+                await tr.translate_async("正文 <reference>引用</reference>。", to_chinese=False),
+                await tr.translate_async("正文 <source>来源</source>。", to_chinese=False),
+                await tr.translate_async("请保留 <source> 标记。", to_chinese=False),
+                await tr.translate_async("普通文本。", to_chinese=False),
+            ]
+        finally:
+            await tr.aclose()
+
+    results = asyncio.run(run())
+    assert results == [
+        "Body <reference>ref</reference>。",
+        "Body <source>src</source>。",
+        "Keep <source> marker.",
+        "普通文本。",
+    ]
+    # System prompt stays 100% static across plain and delimiter-containing calls.
+    assert len({sys_m for sys_m, _ in seen_messages}) == 1
+
+
+def test_protected_text_and_document_structures_preserve_reserved_delimiters(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import aclosing, asynccontextmanager
+    import re
+    import httpx
+    import pytest
+    from tests._product_test_helpers import enable_llm_env, translation_source
+    from wuwaterm.application import DocumentRuntime, document_events
+    from wuwaterm.document_translation import CompletedSegment, DocumentRequest, DocumentStructure
+    from wuwaterm.lookup import TermService
+    from wuwaterm.protected_text import ProtectedStructure, ProtectedText
+    from wuwaterm.sentence import LLMTranslationError
+
+    enable_llm_env(monkeypatch)
+    terms = tmp_path / "terms.db"
+    make_terms_db(terms, records=[TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi")])
+    service = TermService(terms)
+
+    mode = "ok"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        src = translation_source(json.loads(req.content)["messages"][1]["content"])
+        assert not re.search(r"</?(?:source|reference)>", src, re.IGNORECASE)
+        if mode == "unknown":
+            out = src + "__WUWA_HTML_deadbeefdeadbeef_9999__"
+        elif mode == "drop":
+            out = re.sub(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", "", src, count=1)
+        elif mode == "reorder":
+            phs = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", src)
+            out = src.replace(phs[0], "TMP_A").replace(phs[1], phs[0]).replace("TMP_A", phs[1])
+        else:
+            out = (
+                src.replace("正文", "Body")
+                .replace("来源", "src")
+                .replace("引用", "ref")
+                .replace("孤立", "Lone")
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"content": out}, "finish_reason": "stop"}]})
+
+    async def run() -> None:
+        nonlocal mode
+        tr = SentenceTranslator(terms, service=service, llm_transport=httpx.MockTransport(handler))
+        try:
+            # 1. Direct ProtectedText combining <br> with paired <source>, paired <reference>, and isolated <source>.
+            cases = [
+                (
+                    ProtectedText(("正文<source>来源</source>。", "引用。"), (ProtectedStructure("<br>"),)),
+                    "Body<source>src</source>。<br>ref。",
+                ),
+                (
+                    ProtectedText(("正文<reference>引用</reference>。", "来源。"), (ProtectedStructure("<br>"),)),
+                    "Body<reference>ref</reference>。<br>src。",
+                ),
+                (
+                    ProtectedText(("孤立<source>标记。", "引用。"), (ProtectedStructure("<br>"),)),
+                    "Lone<source>标记。<br>ref。",
+                ),
+            ]
+            for pt, expected in cases:
+                assert (await tr.translate_protected_async(pt, to_chinese=False)).render() == expected
+
+            # 2. Document structures path delivers all parts cleanly.
+            @asynccontextmanager
+            async def acquire():
+                yield DocumentRuntime(service, tr)
+
+            doc_src = "正文<source>来源</source>。引用。"
+            req = DocumentRequest(
+                doc_src, False, structures=(DocumentStructure(len("正文<source>来源</source>。"), ""),)
+            )
+            segs: list[CompletedSegment] = []
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+            assert len(segs) == 1 and segs[0].result.parts is not None
+            assert [p.text for p in segs[0].result.parts] == ["Body<source>src</source>。", "ref。"]
+
+            # 3. Unknown, dropped, and reordered placeholders are still strictly rejected.
+            pt_check = ProtectedText(("正文<source>来源</source>。", "引用。"), (ProtectedStructure("<br>"),))
+            for bad_mode in ("unknown", "drop", "reorder"):
+                mode = bad_mode
+                with pytest.raises(LLMTranslationError) as exc:
+                    await tr.translate_protected_async(pt_check, to_chinese=False)
+                assert exc.value.reason == "protected_text_integrity"
+        finally:
+            await tr.aclose()
+
+    try:
+        asyncio.run(run())
+    finally:
+        service.close()

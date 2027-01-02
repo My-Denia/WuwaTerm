@@ -187,4 +187,14 @@ class NameBoundary:
         )
 
     def _is_word(self, text: str) -> bool:
-        return text in self._words or is_ordinary_cjk_word(text)
+        if text in self._words:
+            return True
+        if not is_ordinary_cjk_word(text):
+            return False
+        table = self._table
+        return not (
+            len(text) == 2
+            and table.name_chars.issuperset(text)
+            and table.right.issuperset(text)
+            and table.word_chars.isdisjoint(text)
+        )

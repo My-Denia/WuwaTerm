@@ -10,7 +10,7 @@ from wuwaterm.lookup import build_lockable_snapshot
 from wuwaterm.models import TermEntry
 from wuwaterm.name_boundary import load_name_boundary_table
 from wuwaterm.review import _ReviewIndex
-from wuwaterm.term_preparation import prepare_term_segment, without_cut_names
+from wuwaterm.term_preparation import prepare_term_segment
 
 ENTRIES = tuple(
     TermEntry(index, category, "fixture", str(index), f"Key_{index}", zh, en, "", "")
@@ -67,15 +67,6 @@ def test_every_channel_drops_only_the_cut_occurrence(text, names):
     for start, name in sorted(names.items(), reverse=True):
         locked = locked[:start] + "#" + locked[start + len(name) :]
     assert re.sub(r"__WUWA_TERM_\w+?__", "#", prepared.locked_text) == locked
-
-    retrieval_text = without_cut_names(text, bundle.matcher)
-    assert len(retrieval_text) == len(text)
-    assert {
-        start: name
-        for name in ("卡洛", "塞維", "安可", "莉莉", "夏空", "小发")
-        for start in range(len(text))
-        if retrieval_text.startswith(name, start)
-    } == names
 
     mentions = _ReviewIndex.build(
         ENTRIES, zh_hant_surfaces=ZH_HANT

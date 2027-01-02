@@ -708,7 +708,7 @@ def names_lock(names_db: Path):
     translator = SentenceTranslator(names_db)
 
     def lock(text: str, *, to_chinese: bool):
-        return translator._prepare_unit(translator.prepare_text(text), to_chinese=to_chinese).locked
+        return translator._prepare_unit(translator.prepare_text(text), to_chinese=to_chinese)
 
     return lock
 
@@ -756,23 +756,19 @@ def test_tier_base_row_owns_its_span_in_both_directions(names_lock):
     # MY-18: "Energy Cores" is one material, not "Energy" plus 核心 / Core,
     # and the lowercase ordinary phrase stays prose.
     plural = names_lock("Farm Energy Cores.", to_chinese=True)
-    # G4: the official en->zh pair is a soft reference, so the source stays.
-    assert plural.locks == ()
     assert [(ref.zh, ref.en) for ref in plural.references] == [("能源核心", "Energy Core")]
-    assert plural.locked_text == "Farm Energy Cores."
+    assert plural.model_text == "Farm Energy Cores."
 
     ordinary = names_lock("The energy core of a star.", to_chinese=True)
-    assert ordinary.locks == () and len(ordinary.references) == 1
-    assert ordinary.locked_text == "The energy core of a star."
+    assert ordinary.references == ()
+    assert ordinary.model_text == "The energy core of a star."
 
     isolated_zh = names_lock("今天去刷能源核心。", to_chinese=False)
-    assert isolated_zh.locks == ()
     assert [r.en for r in isolated_zh.references] == ["Energy Core"]
 
     # Inside a paragraph with an official game term (泊金港), the derived base
     # reaches the model as a contextual reference.
     with_context_zh = names_lock("今天去泊金港刷能源核心。", to_chinese=False)
-    assert with_context_zh.locks == ()
     assert [(ref.source, ref.zh, ref.en, ref.category) for ref in with_context_zh.references] == [
         ("泊金港", "泊金港", "Gold's Landing", "location"),
         ("能源核心", "能源核心", "Energy Core", "item"),
@@ -782,47 +778,40 @@ def test_tier_base_row_owns_its_span_in_both_directions(names_lock):
 def test_tuner_collision_keeps_both_meanings_as_contextual_references(names_lock):
     # MY-18: the same English surface names a speaker and an item, so both
     # pairs reach the model as alternatives and neither becomes a hard
-    # replacement. A tier name still locks.
+    # replacement.
     tuners = (
         ("Tuner", "调音师", "Tuner", "speaker"),
         ("Tuner", "调谐器", "Tuner", "item"),
     )
     speaker = names_lock("Tuner: Hold that note.", to_chinese=True)
-    assert speaker.locks == ()
     assert tuple((ref.source, ref.zh, ref.en, ref.category) for ref in speaker.references) == tuners[::-1]
 
     item = names_lock("Use a Basic Tuner first, then the Tuner.", to_chinese=True)
-    # G4: even the tier base is a soft reference now.
-    assert item.locks == ()
     assert set(tuners) <= {(ref.source, ref.zh, ref.en, ref.category) for ref in item.references}
     assert ("初级调谐器", "Basic Tuner") in {
         (ref.zh, ref.en) for ref in item.references
     }
 
     ordinary = names_lock("Bring a guitar tuner.", to_chinese=True)
-    assert ordinary.locks == ()
-    assert set(ordinary.references) == set(speaker.references)
-    assert ordinary.locked_text == "Bring a guitar tuner."
+    assert ordinary.references == ()
+    assert ordinary.model_text == "Bring a guitar tuner."
 
 
 def test_orphan_area_title_on_an_ordinary_word_is_only_a_reference(names_lock):
     school = names_lock("我们学校的教学楼很旧。", to_chinese=False)
-    assert school.locks == ()
     assert [r.en for r in school.references] == ["Academia Hall"]
 
     in_game = names_lock("泊金港旁边的教学楼很旧。", to_chinese=False)
-    assert in_game.locks == ()
     assert tuple((ref.source, ref.zh, ref.en, ref.category) for ref in in_game.references) == (
         ("泊金港", "泊金港", "Gold's Landing", "location"),
         ("教学楼", "教学楼", "Academia Hall", "location"),
     )
 
     name = names_lock("Meet me at Academia Hall.", to_chinese=True)
-    assert name.locks == ()
     assert [(ref.zh, ref.en) for ref in name.references] == [("教学楼", "Academia Hall")]
 
     ordinary = names_lock("Our old academia hall has no lift.", to_chinese=True)
-    assert ordinary.locks == () and len(ordinary.references) == 1
+    assert ordinary.references == ()
 
 
 # Ordinary sentences whose everyday word is also a surface only the derived
@@ -872,7 +861,7 @@ def test_rows_main_already_had_still_lock_without_a_model(monkeypatch, names_db)
     _without_model(monkeypatch)
     translator = SentenceTranslator(names_db)
     assert asyncio.run(translator.translate_async("明天去泊金港。")) == "明天去Gold's Landing。"
-    assert asyncio.run(translator.translate_async("泊金港：晴。")) == "Gold's Landing: 晴。"
+    assert asyncio.run(translator.translate_async("泊金港：晴。")) == "Gold's Landing:晴。"
     assert asyncio.run(translator.translate_async("先刷初级能源核心。")) == "先刷Basic Energy Core。"
     assert asyncio.run(translator.translate_async("核心很重要。")) == "Core很重要。"
     assert (
@@ -914,12 +903,12 @@ def test_derived_name_rows_reach_the_zh_en_model_as_references(monkeypatch, name
     translator = SentenceTranslator(names_db, llm_transport=httpx.MockTransport(model))
     ordinary_text = "".join(DERIVED_NAME_PROSE)
     assert asyncio.run(translator.translate_async(ordinary_text)) == "translated"
-    ordinary_system = bodies[-1]["messages"][0]["content"]
+    ordinary_user = bodies[-1]["messages"][1]["content"]
     game_text = "在泊金港附近，" + "".join(DERIVED_NAME_PROSE)
     assert asyncio.run(translator.translate_async(game_text)) == "translated"
 
     system, user = (message["content"] for message in bodies[-1]["messages"])
-    assert user == f"<source>\n{game_text}\n</source>"
+    assert user.endswith(f"<source>\n{game_text}\n</source>")
     for reference in (
         "泊金港 -> Gold's Landing",
         "教学楼 -> Academia Hall",
@@ -927,9 +916,9 @@ def test_derived_name_rows_reach_the_zh_en_model_as_references(monkeypatch, name
         "能量袋 -> Energy Bag",
         "生活中枢 -> Living Commons",
     ):
-        assert reference in system
+        assert reference in user and reference not in system
         if "泊金港" not in reference:
-            assert reference in ordinary_system
+            assert reference in ordinary_user
 
 
 def test_iter_records_filters_test_punct_non_cjk_and_error_noise(tmp_path: Path):
@@ -1315,20 +1304,17 @@ def test_arikatsu_new_official_tables_grade_risk_and_filter_noise(
             assert asyncio.run(translator.translate_async(f"Welcome to {en}.", to_chinese=True)) == f"Welcome to {en}."
             assert asyncio.run(translator.translate_async(f"欢迎来到{zh}。", to_chinese=False)) == f"欢迎来到{zh}。"
             if en not in en_exc:
-                locked_en = translator._prepare_unit(translator.prepare_text(f"Welcome to {en}."), to_chinese=True).locked
-                assert locked_en.locks == ()
-                assert [r.source for r in locked_en.references] == [en]
+                unit_en = translator._prepare_unit(translator.prepare_text(f"Welcome to {en}."), to_chinese=True)
+                assert [r.source for r in unit_en.references] == [en]
             if zh not in zh_exc:
-                locked_zh = translator._prepare_unit(translator.prepare_text(f"欢迎来到{zh}。"), to_chinese=False).locked
-                assert locked_zh.locks == ()
-                assert [r.source for r in locked_zh.references] == [zh]
+                unit_zh = translator._prepare_unit(translator.prepare_text(f"欢迎来到{zh}。"), to_chinese=False)
+                assert [r.source for r in unit_zh.references] == [zh]
         else:
             assert zh not in ref_only and en not in ref_only
             if en not in en_exc:
-                locked_en = translator._prepare_unit(translator.prepare_text(f"Use {en} now."), to_chinese=True).locked
+                unit_en = translator._prepare_unit(translator.prepare_text(f"Use {en} now."), to_chinese=True)
                 # G4: official en->zh terms are soft references, not locks.
-                assert locked_en.locks == ()
-                assert [(r.source, r.zh) for r in locked_en.references] == [(en, zh)]
+                assert [(r.source, r.zh) for r in unit_en.references] == [(en, zh)]
 
 
 def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_words(

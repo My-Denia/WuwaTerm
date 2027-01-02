@@ -1,7 +1,7 @@
 # ADR 0031: Unified lexicon and conditional glossary translation
 
-- Status: Accepted (Arm E1-prod)
-- Date: 2027-01-01
+- Status: Accepted (A1+ clean architecture, refining E1-prod)
+- Date: 2027-01-02 (initial E1-prod: 2027-01-01)
 - Supersedes the translation admission rules in
   [ADR 0017](0017-contextual-term-references.md) and
   [ADR 0029](0029-evidence-ledger-and-structured-domain-knowledge.md).
@@ -23,48 +23,107 @@ Conversely, filtering prose without an explicit game anchor could hide
 Encore, Cloudy and Cosmos. A sentence can even use Encore as a name and
 encore as an ordinary noun.
 
+On game data 4.0, evaluating E1-prod against independent bilingual texts
+exposed further data and caching defects:
+
+- `UnifiedLexiconScanner` stripped `【...】` only on the target side, dropping
+  `zh->en` matches for bracketed `core_term` mechanics such as `【静质量能】`
+  (`Rest Mass Energy`) and `【相对动能】` (`Relative Momentum`).
+- `knowledge_builder` aligned `roleskillfighttrick` descriptions with regex
+  fallbacks before checking official `term:*` entities, mispairing
+  `静质量能(Relative Momentum)`.
+- Unfiltered `*_ctx` aliases, conflicting `speaker` spelling variants
+  (`轻云 -> Qingyun`, `Cartethyia` typos, `Elaine -> 伊莱`,
+  `The Montelli Family -> 伊费尔家族`), lowercase English collisions, and
+  unclassified single-character `心 -> Hsin` matches polluted prompts.
+- Appending variable `<wuwa_glossary>` blocks to the system message prevented
+  long-document Batch 2+ prefix cache hits, while single 11,000-char batches
+  degraded TTFT and cross-paragraph consistency.
+
 ## Decision
 
 1. Build a single `UnifiedLexiconScanner` for each validated dictionary and
-   companion revision pair, or for the dictionary alone. Index the full
-   eligible official vocabulary in both directions. Normalize apostrophes
-   and matching forms, then select longest non-overlapping spans in each
-   unit with the native matcher. A batch shares the scan results. See
-   [reference selection](../translation-reference-admission.md) for the
-   eligibility rules and phrase thresholds.
-2. Keep the words visible in `<source>`. Group up to three translations per
-   matched surface in `<wuwa_glossary>`, each with its Chinese category
-   label. Ask the model to use a spelling only where the occurrence belongs
-   to Wuthering Waves and fits the category. A different sense can be
-   translated freely. No term substitution or corrective call enforces a
-   suggestion.
-3. Put the static directional instructions before variable reference
-   blocks. The measured English-to-Chinese and Chinese-to-English prefixes
-   were 163 and 158 tokens respectively, covering a full DeepSeek 128-token
-   cache block. Preserve the tested bytes or remeasure both directions
-   before changing them. Cache reuse depends on the provider and workload.
+   companion revision pair, or for the dictionary alone. Strip `【...】`
+   bidirectionally on surfaces, targets, and canonical names. Index eligible
+   official terms without a hard truncation cap, using data-driven filtering
+   rather than hand-maintained stopword lists: skip `*_ctx` noise aliases
+   (keeping `derived_sonata_short`, non-`_ctx` curated aliases, and
+   `community_expression` entities from `knowledge.db`), sink clean bilingual
+   titles/NPCs from `favor_address` and `term:*`-verified `combat_mechanic`
+   pairs directly into `translation_lexicon()`, filter conflicting `speaker`
+   variants against canonical non-speaker maps (preserving standalone
+   `Montelli -> 莫塔里` and `Tuner` dual senses), enforce Latin/ASCII word
+   boundaries (`_is_latin_word_char`), `NameBoundary`, and
+   `classify_single_character_mention`, and suppress all-lowercase non-resonator
+   English collisions while preserving capitalized official core terms (`Echo`,
+   `Shield`). See [reference selection](../translation-reference-admission.md).
+2. Keep the directional system prompts purely static (~265 tokens each,
+   aligned to 128-token provider cache blocks) with zero hardcoded game patch
+   rules. Place dynamic `<reference>` (`<wuwa_glossary>`) first in the user
+   message, followed by `<user_glossary>`, `<document_context>`,
+   `<memory_references>`, `<previous_context_readonly>`, conditional
+   `<tag_rules>` (so batch-local inline tags never mutate the system message
+   across batches), and `<source>`. Reversibly protect reserved prompt envelope
+   tags inside `<source>` using `ProtectedText` placeholders and restore them
+   on output.
+3. Do not inject runtime `<context_notes>` cards (pronouns or paragraph-level
+   `kb_atomic_facts`) or hardcoded `Forte` disambiguation rules; Exp 4 causal
+   ablation showed those runtime cards caused anti-intervention regressions
+   (character-name collapse and real-world trap pollution), whereas sinking
+   the missing official titles and mechanics into the normal bilingual lexicon
+   achieves exact-hit coverage with zero unmentioned-entity injection.
+4. Split long documents (>5,000 chars) into balanced medium-window streaming
+   batches (`WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000`). For plain documents with
+   `document_memory=True` in the 5,001–50,000 scalar range, scan the full
+   document once to derive one pinned document-level `<reference>` prefix,
+   project per-unit `prompt-references-v1` receipts from that single scan's
+   matched spans, and include the pinned prefix plus per-unit projection
+   digest (and KB revision) in both `plain` and `batch` `TranslationCache`
+   keys and single-flight locks. Provider prefix cache reuse on Batch 2+ is
+   best-effort and applies only within that pinned-prefix boundary.
+5. Retire superseded paths in the same change: hardcoded prompt patch rules,
+   `SPEAKER_PREFIX_RE` line rewriting, online empty `LockedSentence`
+   wrapping/scanning, unused `without_cut_names` / `select_spans_batch` /
+   `select_projected_spans_batch`, and eager `lockable_snapshot` calls on the
+   online path.
 
 ## Evidence
 
-The blinded comparison used the same 46 texts on each model. Arm B was
-the previous pipeline at `6fb6455e` (including #1105). Counts below show
-B → E1-prod. The official-name column is a subset of all required edits.
+### 2027-01-01 (B → E1-prod, 46 texts)
+
+The initial blinded comparison used 46 texts on each model (`6fb6455e` → E1-prod):
 
 | Model | Required edits | Official names | Severe errors | Texts needing no edits | System tokens |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Flash | 70 → 55 | 56 → 37 | 23 → 21 | 24 → 31 | −24.8% |
 | Astra | 20 → 14 | 16 → 11 | 6 → 4 | 33 → 38 | −33.3% |
 
-Both models passed all 14 control and paired cases with E1-prod. Flash
-passed 11 with B. The new prompts avoided both studio and cross-game
-errors above. Flash cache hits rose from 3.6% with the shorter E1-v2
-prefix to 9.9% with E1-prod.
+### 2027-01-02 (Track 1 Exp 1–4 causal ablation, dual-family blind review)
 
-The decision favored fewer required edits on both models. Neither reached
-the 40% system-token reduction target. On the 22 positive examples Flash
-needed 12 non-name edits, up from 10. Astra's regressions against direct
-translation stayed at four. These judgments measure this sample only.
-They do not measure human editing time.
+- **Exp 1–3 prototype evaluation (78 independent bilingual texts; Exp 3 head-to-head on 30 texts)**:
+  prototype required edits −48.4% vs `HEAD` (20W/7T/3L), official 4.0 term
+  fidelity 99.55%, player chat official-name errors 0/12, median TTFT −59.5%.
+- **Exp 4 six-arm single-variable causal ablation (dual-family blind review by
+  Astra high + Neon high, N=144, Cohen's κ = 0.828, total required edits
+  r = 0.904, official names r = 0.975)**:
+  - Adding `<context_notes>` cards + 1-line `Forte` rule (`B3_PlusCards`)
+    triggered three anti-intervention regressions: character-name collapse on
+    `露希尔`, real-world concert trap misapplications, and pulling `Forte`
+    wrongly to `技能` (non-name errors on traps jumped 3→7 / 2→6 across both
+    judges).
+  - Retaining only data-driven boundary/lexicon cleanup (`B2_BoundaryComm`)
+    plus 5,000-char balanced medium-window batching (`B4_MidBatch5k`) produced
+    zero anti-intervention (`Neon` 9W/15T/0L, `Astra` 10W/13T/1L), TTFT
+    −54.5%, and 43.35% Batch 2+ provider prefix cache hit rate.
+
+Production Core implements the Exp 4 winning design: data-driven lexicon
+filtering with `favor_address` titles/NPCs and `term:*`-verified
+`combat_mechanic` terms sunk directly into `translation_lexicon()`, zero
+`<context_notes>` / `Forte` runtime injection, single-scan span projection for
+per-unit receipts, reversible `ProtectedText` delimiter protection, and
+projection-scoped pinned-prefix keys in `TranslationCache`. Production
+verification is carried by unit/CI tests and zero-call 4.0 dual-DB regression
+checks.
 
 ## Consequences and migration
 
@@ -74,14 +133,16 @@ They do not measure human editing time.
   still governs `POST /v1/knowledge/query`, including ranking, provenance,
   matched spans, abstention and the 48 KiB response budget. Translation
   no longer issues that evidence query to assemble a glossary.
-- Exact dictionary answers, offline substitution, lookup and review retain
-  their own matching policies. Keep `offline_spellings` for lookup and
-  `HOMOGRAPH_ENGLISH_WORDS` for ordinary-word filtering in knowledge
-  construction and retrieval.
+- Exact dictionary answers, offline substitution (`lock_terms`), lookup and
+  review retain their own matching policies. Keep `offline_spellings` for
+  lookup and `HOMOGRAPH_ENGLISH_WORDS` for ordinary-word filtering in
+  knowledge construction and retrieval.
 - HTML and `ProtectedText` structure, placeholder order and batch alignment
   remain mandatory. A soft term choice cannot relax structural checks.
 - [#1116](https://github.com/My-Denia/WuwaTerm/pull/1116) introduced the
   scanner and conditional references. [#1117](https://github.com/My-Denia/WuwaTerm/pull/1117)
   separated query selection and retired the old gates.
   [#1119](https://github.com/My-Denia/WuwaTerm/pull/1119) removed translation-only
-  retrieval and duplicate batch scanning.
+  retrieval and duplicate batch scanning. The `A1+` architecture replaces
+  E1-prod prompt placement, 4.0 denoising, domain cards, and long-document
+  medium-window prefix caching.

@@ -7,11 +7,12 @@ admissible NFKC and middle-dot spellings of a dictionary surface.
 
 from __future__ import annotations
 
+import re
 import threading
 import unicodedata
 from bisect import bisect_right
 from collections import OrderedDict, defaultdict, deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -21,7 +22,7 @@ from .cjk_span import (
     classify_single_character_mention,
     native_lexicon_gate,
 )
-from .domain_knowledge import TrustTier
+from .domain_knowledge import HOMOGRAPH_ENGLISH_WORDS, TrustTier
 from .english_plural import (
     admits_number_inflection,
     plural_forms,
@@ -475,60 +476,6 @@ class TermSpanMatcher:
         )
         return self._rows_to_spans(rows, context_text, context_offset, withdrawn)
 
-    def select_spans_batch(
-        self,
-        context_text: str,
-        segments: Sequence[tuple[str, int]],
-        *,
-        allow_plural_inflection: bool = False,
-        nfkc_spellings: frozenset[str] = frozenset(),
-        withdrawn: bool = False,
-    ) -> list[list[TermSpan]]:
-        """Select term spans across multiple segments sharing ``context_text``."""
-        if not segments:
-            return []
-        if self.pattern_count == 0 or not any(text for text, _offset in segments):
-            return [[] for _ in segments]
-        batch_rows = self._native.select_spans_batch(
-            context_text,
-            list(segments),
-            allow_plural_inflection,
-            bool(nfkc_spellings),
-            self._native_nfkc_filter(nfkc_spellings),
-        )
-        return [
-            self._rows_to_spans(rows, context_text, offset, withdrawn)
-            for rows, (_text, offset) in zip(batch_rows, segments, strict=True)
-        ]
-
-    def select_projected_spans_batch(
-        self,
-        context_text: str,
-        source: str,
-        boundaries: Mapping[int, int],
-        segments: Sequence[tuple[int, int]],
-        excluded: frozenset[str],
-        *,
-        allow_plural_inflection: bool,
-        nfkc_spellings: frozenset[str],
-        withdrawn: bool = False,
-    ) -> list[list[TermSpan]]:
-        """Admit literal and normalized hits before the native overlap decision."""
-        rows = self._native.select_projected_spans_batch(
-            context_text,
-            source,
-            list(boundaries.items()),
-            list(segments),
-            set(excluded),
-            allow_plural_inflection,
-            bool(nfkc_spellings),
-            self._native_nfkc_filter(nfkc_spellings),
-        )
-        return [
-            self._rows_to_spans(batch, context_text, start, withdrawn)
-            for batch, (start, _end) in zip(rows, segments, strict=True)
-        ]
-
 
 _MATCHER_CACHE_LOCK = threading.Lock()
 _MATCHER_CACHE_MAXSIZE = 8
@@ -750,6 +697,25 @@ class GlossaryReference:
     trust_tier: TrustTier | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ScanAnalysis:
+    references: tuple[GlossaryReference, ...]
+    span_refs: tuple[tuple[int, int, GlossaryReference], ...] = ()
+
+    def references_in_range(self, start: int, end: int) -> tuple[GlossaryReference, ...]:
+        """Project matched references from a single document scan onto ``[start, end)``."""
+        return tuple(dict.fromkeys(ref for s, e, ref in self.span_refs if s >= start and e <= end))
+
+
+_SPEAKER_RIGHT_PARTICLES = frozenset("的了和与在是要有会也都不就说看给让把被向对从")
+_PROPER_TOKEN_RE = re.compile(r"[A-Z][a-zA-Z]{4,}")
+
+
+def strip_corner_brackets(text: str) -> str:
+    s = text.strip()
+    return s[1:-1].strip() if s.startswith("【") and s.endswith("】") and len(s) > 2 else s
+
+
 def _apostrophes(text: str) -> str:
     return text.replace("’", "'").replace("‘", "'")
 
@@ -836,15 +802,63 @@ class UnifiedLexiconScanner:
         traditional: Sequence[tuple[int, str, str]],
         exclusions: frozenset[str],
         knowledge: Iterable[tuple[bool, GlossarySense]] = (),
+        *,
+        lowercase_pairs: frozenset[tuple[str, str]] = frozenset(),
+        name_boundary: NameBoundary | None = None,
     ) -> None:
         excluded_en = {s.casefold() for s in exclusions}
         tables: tuple[dict[str, dict[str, GlossarySense]], ...] = ({}, {})
+        knowledge_items = tuple(knowledge)
+        self._name_boundary = name_boundary
+
+        # Canonical non-speaker maps filter conflicting speaker variants data-driven.
+        canon_en_to_zh: dict[str, set[str]] = defaultdict(set)
+        canon_zh_to_en: dict[str, set[str]] = defaultdict(set)
+        proper_en_to_zh: dict[str, set[str]] = defaultdict(set)
+
+        def _record_canon(szh: str, sen: str, *, proper_cat: bool = False) -> None:
+            if not (szh and sen):
+                return
+            zf, ec = fold_hant(szh), sen.casefold()
+            canon_en_to_zh[ec].add(zf)
+            canon_zh_to_en[zf].add(ec)
+            if (
+                proper_cat and len(sen) >= 5 and len(szh) >= 2 and sen.isascii()
+                and sen[0].isupper() and " " not in sen and ec not in HOMOGRAPH_ENGLISH_WORDS
+            ):
+                proper_en_to_zh[sen].add(zf)
+
+        for row in entries:
+            if row.category not in ("speaker", "item"):
+                _record_canon(
+                    strip_corner_brackets(row.zh), strip_corner_brackets(row.en),
+                    proper_cat=row.category in ("resonator", "location", "core_term"),
+                )
+        for english, sense in knowledge_items:
+            if sense.category not in ("speaker", "item") and (
+                sense.category != "mentioned_npc"
+                or (sense.entity_id or "").startswith(("mentioned_npc:", "fact_npc:"))
+            ):
+                src = strip_corner_brackets(sense.canonical or sense.source)
+                tgt = strip_corner_brackets(sense.target)
+                _record_canon(tgt if english else src, src if english else tgt)
+        unique_proper = {en: next(iter(zhs)) for en, zhs in proper_en_to_zh.items() if len(zhs) == 1}
+
+        def _is_speaker_conflict(zh_val: str, en_val: str) -> bool:
+            zf, ec = fold_hant(zh_val), en_val.casefold()
+            if (cz := canon_en_to_zh.get(ec)) and zf not in cz:
+                return True
+            if (ce := canon_zh_to_en.get(zf)) and ec not in ce:
+                return True
+            return " " in en_val and any(
+                (ez := unique_proper.get(tok)) is not None and ez not in zf
+                for tok in _PROPER_TOKEN_RE.findall(en_val)
+            )
 
         def add(english: bool, sense: GlossarySense, *, single: bool = False) -> None:
-            surface = _apostrophes(unicodedata.normalize("NFKC", sense.source)).strip()
-            target = sense.target.strip()
-            if target.startswith("【") and target.endswith("】") and len(target) > 2:
-                target = target[1:-1]
+            surface = strip_corner_brackets(_apostrophes(unicodedata.normalize("NFKC", sense.source)))
+            target = strip_corner_brackets(sense.target)
+            canonical = strip_corner_brackets(sense.canonical) if sense.canonical else ""
             if not target or any(c in surface or c in target for c in "\r\n"):
                 return
             if len(surface) < 2 and not (single and surface and is_cjk_character(surface)):
@@ -853,6 +867,14 @@ class UnifiedLexiconScanner:
                 return
             key = surface.casefold() if english else fold_hant(surface)
             if key in _GRAMMAR:
+                return
+            zh_val = target if english else (canonical or surface)
+            en_val = (canonical or surface) if english else target
+            if sense.category == "speaker" and _is_speaker_conflict(zh_val, en_val):
+                return
+            if (zh_val, en_val) in lowercase_pairs and (
+                len(en_val.split()) == 1 or sense.category in ("speaker", "mentioned_npc")
+            ):
                 return
             if sense.category in ("speaker", "item", "lore_item", "official_phrase"):
                 if (key in excluded_en if english else surface in exclusions or key in exclusions):
@@ -869,7 +891,7 @@ class UnifiedLexiconScanner:
             old = bucket.get(target_key)
             if old is None or _LABEL_RANK[label] < _LABEL_RANK[old.label]:
                 bucket[target_key] = replace(
-                    sense, source=surface, target=target, label=label,
+                    sense, source=surface, target=target, canonical=canonical, label=label,
                     uppercase=sense.uppercase and (old is None or old.uppercase),
                 )
 
@@ -879,7 +901,7 @@ class UnifiedLexiconScanner:
             label = _term_label(row)
             add(False, GlossarySense(row.zh, row.en, row.category, label, canonical=row.zh), single=row.category == "resonator")
             add(True, GlossarySense(row.en, row.zh, row.category, label, canonical=row.en))
-            categories.setdefault(row.en, set()).add(row.category)
+            categories.setdefault(strip_corner_brackets(row.en), set()).add(row.category)
         for term_id, hant, _ in traditional:
             owner = by_id.get(term_id)
             if owner is None:
@@ -897,8 +919,17 @@ class UnifiedLexiconScanner:
                         for base in tuple(tables[1][key].values()):
                             add(True, replace(base, source=plural))
         # The reader emits entities and aliases before camera senses and gap fillers.
-        for english, sense in knowledge:
+        for english, sense in knowledge_items:
             add(english, sense, single=not english and sense.category == "resonator")
+
+        # When a surface carries any canonical non-speaker, non-item sense, drop raw speaker senses.
+        for table in tables:
+            for key, bucket in list(table.items()):
+                if any(s.category not in ("speaker", "item") for s in bucket.values()):
+                    for tkey in [k for k, v in bucket.items() if v.category == "speaker"]:
+                        del bucket[tkey]
+                if not bucket:
+                    del table[key]
 
         # Equal-length overlaps use pattern order in the native selector.
         # Sort by folded spelling, independently of SQLite insertion order.
@@ -915,12 +946,19 @@ class UnifiedLexiconScanner:
     def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
         return self.scan_groups((text,), to_chinese=to_chinese)[0]
 
-    def scan_groups(
+    def analyze(self, text: str, *, to_chinese: bool) -> ScanAnalysis:
+        grouped, analysis = self.analyze_groups((text,), to_chinese=to_chinese)
+        return replace(analysis, references=grouped[0])
+
+    def scan_groups(self, groups: Sequence[str], *, to_chinese: bool) -> tuple[tuple[GlossaryReference, ...], ...]:
+        return self.analyze_groups(groups, to_chinese=to_chinese)[0]
+
+    def analyze_groups(
         self, groups: Sequence[str], *, to_chinese: bool,
-    ) -> tuple[tuple[GlossaryReference, ...], ...]:
-        """Scan once, keeping the first eligible occurrence per spelling in each group."""
-        # Lexicon entries cannot contain newlines. The separator prevents
-        # matches across units and preserves word boundaries at both edges.
+    ) -> tuple[tuple[tuple[GlossaryReference, ...], ...], ScanAnalysis]:
+        """Scan once per group with data-driven denoising, zero truncation, and span projection."""
+        if not groups:
+            return (), ScanAnalysis(())
         raw = _apostrophes("\n".join(groups))
         starts = [0]
         for group in groups[:-1]:
@@ -928,34 +966,74 @@ class UnifiedLexiconScanner:
         nfkc = unicodedata.normalize("NFKC", raw)
         normalized = nfkc.casefold() if to_chinese else fold_hant(nfkc)
         hits = self._scanners[to_chinese].scan_and_select(normalized)
-        projection = None
-        if hits and (nfkc != raw or len(normalized) != len(nfkc)):
-            if not (len(raw) == len(nfkc) == len(normalized) and _is_nfkc_1to1_line(raw)):
-                projection = _project_hits(raw, nfkc, hits, casefold=to_chinese)
+        projection = (
+            _project_hits(raw, nfkc, hits, casefold=to_chinese)
+            if hits and (nfkc != raw or len(normalized) != len(nfkc))
+            and not (len(raw) == len(nfkc) == len(normalized) and _is_nfkc_1to1_line(raw))
+            else None
+        )
         seen: set[tuple[int, int]] = set()
-        result: list[list[GlossaryReference]] = [[] for _ in groups]
+        seen_group: list[set[tuple[str, str]]] = [set() for _ in groups]
+        kept_groups: list[list[GlossaryReference]] = [[] for _ in groups]
+        combined: list[GlossaryReference] = []
+        seen_combined: set[tuple[str, str]] = set()
+        span_refs: list[tuple[int, int, GlossaryReference]] = []
         for start, end, idx in hits:
             offset, stop = (start, end) if projection is None else next(projection)
             group_index = bisect_right(starts, offset) - 1
-            if (group_index, idx) in seen:
-                continue
-            if to_chinese:
-                neighbors = normalized[max(0, start - 1):start] + normalized[end:end + 1]
-                if any(ch.isascii() and ch.isalnum() for ch in neighbors):
-                    continue
             source = raw[offset:stop]
+            if (
+                (_is_latin_word_char(normalized[start]) and start > 0 and _is_latin_word_char(normalized[start - 1]))
+                or (_is_latin_word_char(normalized[end - 1]) and end < len(normalized) and _is_latin_word_char(normalized[end]))
+            ):
+                continue
+            group_text = groups[group_index]
+            local_start, local_end = offset - starts[group_index], stop - starts[group_index]
+            if not to_chinese:
+                if len(source) == 1 and is_cjk_character(source):
+                    if classify_single_character_mention(group_text, local_start, local_end) != SINGLE_CHAR_NAME_MENTION:
+                        continue
+                if (
+                    len(source) in (2, 3) and self._name_boundary is not None
+                    and all(is_cjk_character(c) for c in source)
+                    and self._name_boundary.cuts_longer_name(group_text, local_start, local_end)
+                ):
+                    continue
+
+            lower_en = to_chinese and source.islower()
+            src_cf = source.casefold() if lower_en else ""
             choices = [
                 s for s in self._senses[to_chinese][idx]
-                if (not s.uppercase or source.isupper())
-                and (not to_chinese or s.category != "official_phrase" or source[0].isupper())
+                if not (s.uppercase and not source.isupper())
+                and not (to_chinese and s.category == "official_phrase" and not source[0].isupper())
+                and not (lower_en and (s.category not in CASE_VARIANT_CATEGORIES or src_cf in HOMOGRAPH_ENGLISH_WORDS))
+                and not (
+                    not to_chinese and s.category == "speaker"
+                    and local_end < len(group_text) and is_cjk_character(group_text[local_end])
+                    and group_text[local_end] not in _SPEAKER_RIGHT_PARTICLES
+                )
             ]
-            if choices:
+            if not choices:
+                continue
+            display = choices[0].source if to_chinese else source
+            first_hit = (group_index, idx) not in seen
+            if first_hit:
                 seen.add((group_index, idx))
-                display = choices[0].source if to_chinese else source
-                for sense in choices[:3]:
-                    canonical = sense.canonical or display
-                    zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
-                    result[group_index].append(GlossaryReference(
-                        display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier,
-                    ))
-        return tuple(tuple(refs) for refs in result)
+            for sense in choices[:3]:
+                canonical = sense.canonical or display
+                zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
+                ref = GlossaryReference(display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier)
+                span_refs.append((offset, stop, ref))
+                if first_hit:
+                    pair_key = (ref.source, ref.zh if to_chinese else ref.en)
+                    if pair_key not in seen_group[group_index]:
+                        seen_group[group_index].add(pair_key)
+                        kept_groups[group_index].append(ref)
+                    if pair_key not in seen_combined:
+                        seen_combined.add(pair_key)
+                        combined.append(ref)
+
+        return tuple(tuple(g) for g in kept_groups), ScanAnalysis(
+            references=tuple(combined),
+            span_refs=tuple(span_refs),
+        )

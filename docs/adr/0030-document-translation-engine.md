@@ -23,10 +23,13 @@ request.
 
 Contiguous pending newline-separated plain units
 (no `hard_cut`, no protected `structures` inside the unit) are grouped into
-a single streaming batch up to 11,000 scalars in both directions, bounded by
-`max_units`. Dictionary and scoped references are scanned once over the
-batch; Extra KB candidates are retrieved per group, deduplicated, and capped
-under an expanded character budget. As the single upstream stream emits
+balanced streaming batches up to 5,000 scalars in both directions, bounded by
+`max_units`. For plain documents with `document_memory=True` spanning
+5,001–50,000 scalars, Core scans the full document once to pin one
+document-level `<reference>` prefix across Batch 1..N (best-effort provider
+prefix cache reuse) and projects each unit's `prompt-references-v1` receipt
+from that single scan's matched source spans; shorter or single-batch runs
+scan once per batch. As the single upstream stream emits
 lines, Core validates alignment incrementally (`StreamingGroupSplitter`),
 holds unanchored groups until a locally-unique post-boundary anchor or
 normal EOF confirms zero line shift, and emits the existing `unit` / `draft`
@@ -107,7 +110,7 @@ client requests one unit at a time, Core chooses the next unit.
 
 | Segmentation and batching | Earlier renderings | Genre |
 |---|---|---|
-| 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in one batch up to 11,000 scalars (bounded by `max_units`). A text of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >11,000-scalar batches, and fallback) | Per batch / unit |
+| 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in balanced batches up to 5,000 scalars (bounded by `max_units`). Plain documents of 5,001–50,000 scalars with `document_memory=True` pin one document-level `<reference>` prefix across batches. A text of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >5,000-scalar batches, and fallback) | Per batch / unit |
 
 ## Rollout
 

@@ -397,7 +397,8 @@ def test_translation_context_body_prompt_validation_and_response_shape(tmp_path,
     with_ctx = model.body(-1)
     base, sys_ctx = sent_plain["messages"][0]["content"], with_ctx["messages"][0]["content"]
     assert sys_ctx == base
-    assert "<previous_segment>" not in sys_ctx and "<document_context>" not in sys_ctx
+    user_ctx = with_ctx["messages"][1]["content"]
+    assert "<previous_context_readonly>" not in user_ctx and "<document_context>" not in user_ctx
     assert with_ctx["messages"][1] == sent_plain["messages"][1]
     assert {k: v for k, v in with_ctx.items() if k != "messages"} == {k: v for k, v in sent_plain.items() if k != "messages"}
 
@@ -405,11 +406,13 @@ def test_translation_context_body_prompt_validation_and_response_shape(tmp_path,
     with_prev = translate(app, token, context={"before": PREVIOUS, "precedents": [item]})
     assert with_prev.status_code == 200
     assert set(plain.json()) == set(with_prev.json()) == TRANSLATION_KEYS
-    sys_prev = model.system()
-    assert json.dumps({"source": PREVIOUS["source"], "translation": PREVIOUS["target"]}, ensure_ascii=False) in sys_prev
-    assert "<previous_segment>" in sys_prev and "<document_context>" in sys_prev
-    assert json.dumps([{k: item[k] for k in ("surface", "choice", "rendering", "snippet")}], ensure_ascii=False) in sys_prev
-    assert translation_source(model.user()) == TRANSLATE_TEXT
+    assert model.system() == base
+    user_prev = model.user()
+    assert f"Previous source end: {PREVIOUS['source']}" in user_prev
+    assert f"Previous translation end: {PREVIOUS['target']}" in user_prev
+    assert "<previous_context_readonly>" in user_prev and "<document_context>" in user_prev
+    assert json.dumps([{k: item[k] for k in ("surface", "choice", "rendering", "snippet")}], ensure_ascii=False) in user_prev
+    assert translation_source(user_prev) == TRANSLATE_TEXT
 
     calls_before = model.calls
     assert_error(translate(app, token, context={"unknown": 1}), 400, "invalid_request")
