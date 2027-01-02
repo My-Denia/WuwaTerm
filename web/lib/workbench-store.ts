@@ -358,6 +358,11 @@ export type TranslateRunPlan = {
   serials: number[];
   /** The translation as the run last left it. */
   expectedTarget: string;
+  /** Revisions and UTF-16 lengths at the last delivered/base state so hot-path checks skip lazy draft reads. */
+  sourceRevision?: number;
+  targetRevision?: number;
+  sourceUtf16?: number;
+  targetUtf16?: number;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
@@ -371,6 +376,10 @@ export type TranslateRunPlan = {
     structure?: StructureState;
     tmReceipt?: TmRunReceipt;
     base: Draft;
+    baseSourceRevision?: number;
+    baseTargetRevision?: number;
+    baseSourceUtf16?: number;
+    baseTargetUtf16?: number;
     segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
 };

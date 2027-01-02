@@ -131,7 +131,6 @@ type Props = {
   contextOn: boolean;
   validInput: boolean;
   reviewsClosed: boolean;
-  translationClosed: boolean;
   semanticRunActive: boolean;
   holdsWork: boolean;
   basisChanged: boolean;
@@ -447,7 +446,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   contextOn,
   validInput,
   reviewsClosed,
-  translationClosed,
   semanticRunActive,
   holdsWork,
   basisChanged,
@@ -612,7 +610,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // Switching layouts must not turn a gap in a manuscript into a request to replace both the gap and the work around it.
   const quickResume = quick && (canResumeRun || snapshot.quickResumeCandidate);
   const quickDone = quick && !translating && !!quickResult && !quickResume;
-  const resumeClosed = (!quick || quickResume) && doc.translationClosed(pool, 'resume');
+  const translationClosed = useWorkbenchSelector(
+    doc,
+    useCallback(() => doc.translationClosed(pool), [doc, pool]),
+  );
+  const resumeClosed = useWorkbenchSelector(
+    doc,
+    useCallback(() => (!quick || quickResume) && doc.translationClosed(pool, 'resume'), [doc, pool, quick, quickResume]),
+  );
   const quickClosed = quickResume ? !canResumeRun && resumeClosed : translationClosed;
   const quickDisabled = !hasSourceContent || longSource || busy || quickClosed;
   const translationClosedNotice = (quick ? quickClosed && !quickDone : translationClosed && resumeClosed) && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;

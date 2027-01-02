@@ -173,7 +173,7 @@ function applyRanges(text: string, ranges: TypedChanges['ranges']) {
 const MAX_LAZY_DEPTH = 128;
 const lazyDepth = new WeakMap<Draft, number>();
 
-function defineLazyText(draft: Draft, side: 'source' | 'target', resolve: () => string) {
+function defineLazyText(draft: Draft, side: 'source' | 'target', resolve: () => string, preferLive: boolean) {
   let compute: (() => string) | null = resolve;
   const seal = (value: string) => {
     compute = null;
@@ -182,7 +182,7 @@ function defineLazyText(draft: Draft, side: 'source' | 'target', resolve: () => 
   };
   Object.defineProperty(draft, side, {
     enumerable: true, configurable: true,
-    get: () => seal(readLiveText(draft, side) ?? compute!()),
+    get: () => seal((preferLive ? readLiveText(draft, side) : null) ?? compute!()),
     set: seal,
   });
 }
@@ -190,7 +190,7 @@ function defineLazyText(draft: Draft, side: 'source' | 'target', resolve: () => 
 function copySide(from: Draft, to: Draft, side: 'source' | 'target') {
   const desc = Object.getOwnPropertyDescriptor(from, side);
   if (desc && 'value' in desc) to[side] = desc.value;
-  else defineLazyText(to, side, () => from[side]);
+  else defineLazyText(to, side, () => from[side], (lazyDepth.get(from) ?? 0) >= 4);
 }
 
 export function editText(
@@ -225,13 +225,14 @@ export function editText(
       return;
     }
   }
-  const nextDepth = fastDirect ? (lazyDepth.get(before) ?? 0) + 1 : 0;
+  const beforeSideLazy = fastDirect && !('value' in (Object.getOwnPropertyDescriptor(before, side) ?? {}));
+  const nextDepth = fastDirect ? (beforeSideLazy ? (lazyDepth.get(before) ?? 1) + 1 : 1) : 0;
   let next: Draft;
   if (fastDirect) {
     next = {} as Draft;
     for (const s of ['source', 'target'] as const) {
       if (s === side && !unchangedText) {
-        defineLazyText(next, s, () => applyRanges(before[s], rawValue.ranges));
+        defineLazyText(next, s, () => applyRanges(before[s], rawValue.ranges), nextDepth >= 4);
         lazyDepth.set(next, nextDepth);
       } else copySide(before, next, s);
     }

@@ -1,5 +1,5 @@
 import { memorySlots } from '../lib/tm-segment.ts';
-import { projection, planOf } from '../lib/draft-ownership.ts';
+import { projection, planOf, sourceChars, targetChars } from '../lib/draft-ownership.ts';
 
 function pairText(controller, s, t, action) {
   const { source, target } = controller.getSnapshot().draft;
@@ -32,6 +32,7 @@ import { emptySemantic, issueStatus, semanticSegmentViews } from '../lib/semanti
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
 import { translationNumber } from '../lib/translation-number.ts';
+import { matchingSave } from '../lib/workbench-store.ts';
 import { makeDraftFile } from '../lib/local-draft.ts';
 import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
 import { documentResponse, documentRoute, doneTexts, frame, frames, plan, SSE_HEADERS } from './helpers/document-fake.mjs';
@@ -2859,6 +2860,12 @@ test('narrow root/editor/translate selectors stay silent and draft text stays un
 
   // Prime first edit so history/canUndo transitions once if needed, then verify continuous typing is completely silent.
   doc.editText('source', { ranges: [{ from: 10, to: 10, insert: '甲' }] });
+  let srtReadTextCalls = 0;
+  const origSrtReadText = doc.session.readText.bind(doc.session);
+  doc.session.readText = side => {
+    srtReadTextCalls += 1;
+    return origSrtReadText(side);
+  };
   coreCalls = 0;
   editorPaneCalls = 0;
   translateRunCalls = 0;
@@ -2868,6 +2875,7 @@ test('narrow root/editor/translate selectors stay silent and draft text stays un
   for (let i = 0; i < 12; i += 1) {
     doc.editText('source', { ranges: [{ from: 11 + i, to: 11 + i, insert: '字' }] });
   }
+  assert.equal(srtReadTextCalls, 0, 'structured SRT continuous typing must not call session.readText');
   assert.equal(coreCalls, 0, 'OpenWorkspace core selector must not fire during continuous CM6 typing');
   assert.equal(editorPaneCalls, 0, 'WorkspaceEditorPane selector must not fire during continuous CM6 typing');
   assert.equal(translateRunCalls, 0, 'TranslateRun selector must not fire during continuous CM6 typing');
@@ -2889,5 +2897,143 @@ test('narrow root/editor/translate selectors stay silent and draft text stays un
   assert.equal(typeof Object.getOwnPropertyDescriptor(latestDraft, 'source')?.value, 'string');
 
   u1(); u2(); u3(); u4();
+  doc.dispose();
+});
+
+test('continuous CM6 typing after long translation triggers zero session.readText calls across all mounted selectors', async () => {
+  const route = documentRoute(text => `EN(${text.slice(0, 16)})`);
+  const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost: route.streamPost, onPoolRefresh: () => {} });
+  const longSource = Array.from({ length: 16 }, (_, i) => `第${i + 1}段：${'今汐在今州城巡查共鸣异常并记录数据。'.repeat(60)}`).join('\n\n');
+  assert.ok(longSource.length > 17_000);
+  doc.editText('source', longSource);
+  await doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  assert.equal(doc.translateRunMatches(), true);
+  assert.equal(doc.holdsFinishedTranslation(), true);
+
+  let readTextCalls = 0;
+  const origReadText = doc.session.readText.bind(doc.session);
+  doc.session.readText = side => {
+    readTextCalls += 1;
+    return origReadText(side);
+  };
+
+  let prevSnap = doc.getSnapshot();
+  const unsubs = [
+    doc.subscribeSelector(selectWorkspaceCore, () => {}, shallowEqual),
+    doc.subscribeSelector(selectEditorPaneSnapshot, () => {}, shallowEqual),
+    doc.subscribeSelector(s => selectTranslateRun(doc, s), () => {}, shallowEqual),
+    doc.subscribeSelector(s => matchingSave(s, s.importedCanonical, s.downloadedCanonical, null), () => {}),
+    doc.subscribeSelector(() => doc.canResumeTranslateRun(), () => {}),
+    doc.subscribeSelector(() => doc.holdsFinishedTranslation(), () => {}),
+    doc.subscribeSelector(s => ({ s: sourceChars(s.draft), t: targetChars(s.draft) }), () => {}, shallowEqual),
+    doc.subscribe(() => {
+      const live = doc.getSnapshot();
+      hasNonTypingReviewChange(prevSnap, live);
+      prevSnap = live;
+    }),
+  ];
+
+  // Type 12 characters into the translated manuscript (both target and source edits).
+  for (let i = 0; i < 6; i += 1) {
+    doc.editText('target', { ranges: [{ from: 5 + i, to: 5 + i, insert: 'x' }] });
+  }
+  for (let i = 0; i < 6; i += 1) {
+    doc.editText('source', { ranges: [{ from: 10 + i, to: 10 + i, insert: '字' }] });
+  }
+  assert.equal(readTextCalls, 0, 'session.readText must not be called during continuous typing after long translation');
+  assert.equal(doc.translateRunMatches(), false);
+  assert.equal(doc.holdsFinishedTranslation(), false);
+  assert.equal(readTextCalls, 0);
+
+  for (const unsub of unsubs) unsub();
+  doc.dispose();
+});
+
+test('exhausted quota translationClosed selector updates on equal-length target edits and blocks live retranslate', async () => {
+  const emptyPool = {
+    kind: 'success',
+    data: {
+      translation_enabled: true,
+      translations: { remaining: 0, limit: 60 },
+      characters: { remaining: 0, limit: 50_000 },
+      reviews: { remaining: 60, limit: 60 },
+    },
+  };
+  let calls = 0;
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript',
+    streamPost: async () => {
+      calls += 1;
+      throw new NetworkError('interrupted mid-replace');
+    },
+  });
+  const src = '今汐守望今州。';
+  const tgt = 'Jinhsi watches Jinzhou.';
+  doc.editText('source', src);
+  doc.editText('target', tgt);
+  // Start an explicit replacement that fails mid-flight, leaving an owed replacement receipt for `(src, tgt)`.
+  await doc.retranslate();
+  assert.equal(calls, 1);
+  assert.equal(doc.translationClosed(emptyPool), false, 'owed replacement receipt keeps retry open even when pool is empty');
+
+  const states = [];
+  const unsub = doc.subscribeSelector(() => doc.translationClosed(emptyPool), next => states.push(next));
+
+  // Equal-length edit to target invalidates the owed replacement receipt even though hasTarget/length stay unchanged.
+  doc.editText('target', { ranges: [{ from: 0, to: 1, insert: 'j' }] });
+  assert.deepEqual(states, [true], 'boolean translationClosed selector must fire on equal-length edit');
+  assert.equal(doc.translationClosed(emptyPool), true);
+
+  // Live re-evaluation at click time prevents any request when quota is closed.
+  await doc.retranslate({ translationClosed: doc.translationClosed(emptyPool) });
+  assert.equal(calls, 1);
+
+  unsub();
+  doc.dispose();
+});
+
+test('async copy receipt ignores stale clipboard resolution and boolean copy selector stays silent on source typing', async () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  doc.editText('source', '今汐。');
+  doc.editText('target', 'Jinhsi.');
+
+  // Race 1: target changes while clipboard write is in flight -> late resolution must not install stale receipt.
+  let copy = null;
+  const startRev = doc.getSnapshot().targetRevision;
+  const pendingClipboard = deferred();
+  const copyPromise = (async () => {
+    await pendingClipboard.promise;
+    if (doc.getSnapshot().targetRevision === startRev) copy = { targetRevision: startRev, result: 'done' };
+  })();
+  doc.editText('target', 'Jinhsi updated.');
+  pendingClipboard.resolve();
+  await copyPromise;
+  assert.equal(copy, null, 'stale async clipboard completion must not record copied receipt');
+
+  // Race 2: valid copy receipt stays active across source edits with zero selector fires, then clears once on target edit.
+  const rev2 = doc.getSnapshot().targetRevision;
+  let selectorFires = 0;
+  let latestMatches = true;
+  const unsub = doc.subscribeSelector(
+    s => s.targetRevision === rev2,
+    matches => {
+      selectorFires += 1;
+      latestMatches = matches;
+    },
+  );
+  doc.editText('source', { ranges: [{ from: 1, to: 1, insert: '甲' }] });
+  doc.editText('source', { ranges: [{ from: 2, to: 2, insert: '乙' }] });
+  assert.equal(selectorFires, 0, 'source typing must not fire copy-match selector');
+  assert.equal(latestMatches, true);
+
+  doc.editText('target', { ranges: [{ from: 0, to: 0, insert: 'A ' }] });
+  assert.equal(selectorFires, 1, 'first target edit clears copy-match selector once');
+  assert.equal(latestMatches, false);
+
+  doc.editText('target', { ranges: [{ from: 0, to: 0, insert: 'B ' }] });
+  assert.equal(selectorFires, 1, 'subsequent target edits must not re-fire copy-match selector');
+
+  unsub();
   doc.dispose();
 });

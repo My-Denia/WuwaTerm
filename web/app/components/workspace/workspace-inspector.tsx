@@ -644,67 +644,26 @@ const selectTermsPanelSlice = (s: WorkbenchSnapshot) => ({
   resetSignal: s.resetSignal,
 });
 
-const InspectorTermsPanel = memo(function InspectorTermsPanel({
-  lang,
-  doc,
-  hidden,
-  active,
-  tools,
-  onOpenPreview,
-}: {
-  lang: UiLanguage;
-  doc: WorkbenchController;
-  hidden: boolean;
-  active: boolean;
-  tools: SharedToolsProps;
+const InspectorTermsPanel = memo(function InspectorTermsPanel({ lang, doc, hidden, active, tools, onOpenPreview }: {
+  lang: UiLanguage; doc: WorkbenchController; hidden: boolean; active: boolean; tools: SharedToolsProps;
   onOpenPreview: (request: ConsistencyPropagationRequest) => void;
 }) {
-  const m = msg(lang);
   const { entityProfiles, resetSignal } = useWorkbenchSelector(doc, selectTermsPanelSlice, shallowEqual);
   const handlePreview = useCallback((entry: TermbaseEntry) => onOpenPreview({
     kind: 'termbase_drift', entryId: entry.id, source: entry.source, rawTarget: entry.target,
     expectedTarget: entry.kind === 'do_not_translate' ? entry.source : entry.target, entryKind: entry.kind,
   }), [onOpenPreview]);
-  return <div
-    id="inspector-panel-terms"
-    role="tabpanel"
-    aria-labelledby="inspector-tab-terms"
-    className="inspector-panel inspector-stack"
-    hidden={hidden}
-  >
-    {tools.onReturnToSelection && <button className="text-button" type="button" onClick={tools.onReturnToSelection}>{m.consistency.back}</button>}
+  return <div id="inspector-panel-terms" role="tabpanel" aria-labelledby="inspector-tab-terms" className="inspector-panel inspector-stack" hidden={hidden}>
+    {tools.onReturnToSelection && <button className="text-button" type="button" onClick={tools.onReturnToSelection}>{msg(lang).consistency.back}</button>}
     <LookupPanel quick={false} embedded tools={tools} />
     <KnowledgePanel quick={false} embedded tools={tools} />
     <TermsPanel tools={tools} active={active} onPreview={handlePreview} />
     <EntityProfilesCard
-      lang={lang}
-      profiles={entityProfiles}
-      resetSignal={resetSignal}
+      lang={lang} profiles={entityProfiles} resetSignal={resetSignal}
       onUpsert={(input, editingIndex) => doc.upsertEntityProfile(input, editingIndex)}
       onRemove={index => doc.removeEntityProfile(index)}
       onClear={() => doc.clearEntityProfiles()}
     />
-  </div>;
-});
-
-const InspectorMemoryPanel = memo(function InspectorMemoryPanel({
-  hidden,
-  active,
-  tools,
-}: {
-  hidden: boolean;
-  active: boolean;
-  tools: SharedToolsProps;
-}) {
-  return <div
-    id="inspector-panel-memory"
-    role="tabpanel"
-    aria-labelledby="inspector-tab-memory"
-    className="inspector-panel inspector-stack"
-    hidden={hidden}
-  >
-    <ConcordanceSection embedded tools={tools} />
-    <MemoryPanel tools={tools} active={active} />
   </div>;
 });
 
@@ -825,10 +784,9 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
       tools={tools}
       onOpenPreview={openPreview}
     />
-    <InspectorMemoryPanel
-      hidden={inspectorTab !== 'memory'}
-      active={open && inspectorTab === 'memory'}
-      tools={tools}
-    />
+    <div id="inspector-panel-memory" role="tabpanel" aria-labelledby="inspector-tab-memory" className="inspector-panel inspector-stack" hidden={inspectorTab !== 'memory'}>
+      <ConcordanceSection embedded tools={tools} />
+      <MemoryPanel tools={tools} active={open && inspectorTab === 'memory'} />
+    </div>
   </aside>;
 });

@@ -283,12 +283,12 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const importDialog = useRef<HTMLDialogElement>(null);
   const keepImportButton = useRef<HTMLButtonElement>(null);
   const [copy, setCopy] = useState<{ targetRevision: number; result: 'done' | 'failed' } | null>(null);
-  useEffect(() => {
-    if (!copy) return;
-    return doc.subscribeSelector(s => s.targetRevision, rev => {
-      if (rev !== copy.targetRevision) setCopy(null);
-    });
-  }, [doc, copy]);
+  const copyRevision = copy?.targetRevision ?? null;
+  const copyMatches = useWorkbenchSelector(
+    doc,
+    useCallback((s: WorkbenchSnapshot) => copyRevision !== null && s.targetRevision === copyRevision, [copyRevision]),
+  );
+  const copied = copyMatches ? copy?.result ?? null : null;
   const [syncScroll, setSyncScroll] = useState(true);
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [pairingFor, setPairingFor] = useState<number | null>(null);
@@ -399,7 +399,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     const [owner, follower] = origin === 'source' ? [sourceEditor, targetEditor] : [targetEditor, sourceEditor];
     const draft = doc.getSnapshot().draft;
     const view = summary(draft);
-    const reading = view ? owner.current?.reading({ ...draft, session: view.session, info: view.info }, origin) : undefined;
+    const reading = view?.info.linked ? owner.current?.reading({ ...draft, session: view.session, info: view.info }, origin) : undefined;
     follower.current?.setScrollRatio(ratio, reading);
   }, [doc, syncScroll]);
 
@@ -428,7 +428,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   const validInput = !longDocument && hasSourceContent && hasTargetContent;
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
-  const translationClosed = doc.translationClosed(pool);
   const checkInFlight = phase === 'loading' || translating || semanticRunActive;
 
   // Retain only dictionary pairs, never the query or Japanese/Korean surfaces. Clearing
@@ -802,8 +801,13 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     else if (outcome.status === 'needs_confirm_structured') setPendingImport({ kind: 'structured', structured: outcome.pendingStructured });
   }, [doc, canonicalHash]);
   const copyTranslation = useCallback(async () => {
-    const { draft: { target }, targetRevision } = doc.getSnapshot();
-    try { await navigator.clipboard.writeText(target); setCopy({ targetRevision, result: 'done' }); } catch { setCopy({ targetRevision, result: 'failed' }); }
+    const { draft: { target }, targetRevision: startRev } = doc.getSnapshot();
+    try {
+      await navigator.clipboard.writeText(target);
+      if (doc.getSnapshot().targetRevision === startRev) setCopy({ targetRevision: startRev, result: 'done' });
+    } catch {
+      if (doc.getSnapshot().targetRevision === startRev) setCopy({ targetRevision: startRev, result: 'failed' });
+    }
   }, [doc]);
   const save = useCallback((resolveConflicts: boolean) => {
     doc.save({
@@ -975,10 +979,11 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const translateAll = useCallback(() => {
     setCopy(null);
     const { draft } = doc.getSnapshot();
+    const closed = doc.translationClosed(runtime.getSnapshot().pool);
     if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(), draft });
-    else if (draftHasTargetContent(draft)) void doc.retranslate({ translationClosed });
-    else void doc.translateInReview({ translationClosed });
-  }, [doc, translationClosed]);
+    else if (draftHasTargetContent(draft)) void doc.retranslate({ translationClosed: closed });
+    else void doc.translateInReview({ translationClosed: closed });
+  }, [doc, runtime]);
   const translateSegment = useCallback((view: PairView | TranslationPart) => {
     if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), segment: view, draft: doc.getSnapshot().draft });
     else void doc.translatePair(view);
@@ -1121,9 +1126,9 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           pairingOpen={pairingFor === resetSignal} setPairing={setPairing}
           lang={lang} doc={doc} pool={pool} quick={quick}
           promptRefsOn={promptRefsOn} contextOn={contextOn} semanticOn={semanticOn}
-          validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
+          validInput={validInput} reviewsClosed={reviewsClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          copied={copy?.result ?? null} saveStateText={saveStateText}
+          copied={copied} saveStateText={saveStateText}
           localDraft={localDraftProp}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
