@@ -9,11 +9,18 @@ bidirectionally so bracketed `core_term` mechanics (e.g. `【静质量能】` /
 `Rest Mass Energy`) match cleanly in both directions. The dictionary supplies
 official pairs, Traditional Chinese surfaces and eligible English plurals.
 The companion adds official names and aliases (including `derived_sonata_short`
-such as `轻云套`, `community_expression` entries, and `community_*_ctx`
-community shorthand marked ambiguous), clean bilingual official titles/NPCs and
-data-driven character pronoun notes from `favor_address`, `term:*`-verified
-`combat_mechanic` pairs, camera senses, and high-confidence phrase pairs
-(`support >= 25`, `dice >= 0.75`).
+such as `轻云套`, `community_expression` entries—supplemented at runtime from
+packaged `community_expressions.json` when the knowledge base carries game
+properties/expressions—and `community_*_ctx` community shorthand marked
+ambiguous), official resonator pronoun attributes from `kb_dossiers` on `zh->en`
+(for unambiguous single-gender resonators), clean bilingual official titles/NPCs
+and bidirectional pronoun/title/address notes parsed from `favor_address`,
+`term:*`-verified `combat_mechanic` pairs, camera senses, and high-confidence
+phrase pairs (`support >= 25`, `dice >= 0.75`). Packaged
+`curated_translation_notes.json` overlays provenance-backed term notes and
+ambiguous multi-sense candidates (such as `Rover` singular-person guidance and
+3-sense `Forte` disambiguation) strictly when their required official pair
+exists in `terms.db`, with zero hardcoded term overrides in `term_matching.py`.
 
 Only mechanical hygiene guards filter spans out: Latin/ASCII word boundaries
 (`_is_latin_word_char`), 1–2 letter non-uppercase ASCII surfaces, build-time

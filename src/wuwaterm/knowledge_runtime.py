@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any, Literal
 
@@ -36,6 +37,7 @@ from .knowledge_db import (
     KnowledgeRelationDirection as KnowledgeRelationDirection,
     KnowledgeRelationEvidence as KnowledgeRelationEvidence,
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
+    curated_translation_senses,
     kb_builder_identity_mismatches,
 )
 from .lookup import DictionarySnapshot, TermService, free_text_exclusions, lowercase_english_pairs
@@ -475,7 +477,10 @@ class KnowledgeRuntime:
                 snapshot.entries,
                 snapshot.zh_hant_surfaces,
                 free_text_exclusions(snapshot.metadata),
-                reader.translation_lexicon() if reader else (),
+                chain(
+                    reader.translation_lexicon() if reader else (),
+                    curated_translation_senses(snapshot.entries),
+                ),
                 lowercase_pairs=lowercase_english_pairs(snapshot.metadata),
                 name_boundary=snapshot.name_boundary,
             )

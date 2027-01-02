@@ -3492,7 +3492,17 @@ def test_combat_properties_and_player_expressions_use_exact_indexes(tmp_path: Pa
     entities, aliases, _, _ = extract_knowledge_records(tmp_path)
     explicit, *_ = extract_knowledge_records(tmp_path, curated_aliases=load_curated_aliases())
     assert explicit == entities
-    assert sum(e.entity_type == "community_expression" for e in entities) == 7
+    from wuwaterm.knowledge_db import read_community_expressions
+
+    community_rows = json.loads(read_community_expressions())
+    assert sum(e.entity_type == "community_expression" for e in entities) == len(community_rows)
+    community_by_zh = {e.zh: e for e in entities if e.entity_type == "community_expression"}
+    assert community_by_zh["海墟"].en == "Whimpering Wastes"
+    assert community_by_zh["海墟"].index_english is False
+    assert community_by_zh["合轴"].en == "quickswap"
+    assert community_by_zh["合轴"].index_english is True
+    assert community_by_zh["大攻击"].en == "ATK%"
+    assert community_by_zh["小防御"].en == "Flat DEF"
     assert {e.entity_id for e in entities if e.entity_type == "property"} == {
         "property:2", "property:4", "property:7", "property:11", "property:all_attribute_bonus",
     }

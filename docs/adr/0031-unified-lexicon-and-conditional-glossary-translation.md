@@ -68,12 +68,15 @@ exposed further data and caching defects:
    Reversibly protect reserved prompt envelope tags inside `<source>` using
    `ProtectedText` placeholders and restore them on output.
 3. Attach data-driven official entity attributes directly to matched glossary
-   entries instead of runtime `<context_notes>` cards (such as pronoun notes
-   parsed from `favor_address`, e.g. `Meta -> 梅塔`), without hardcoding
-   per-term overrides in `term_matching.py`. Conservatively demote any surface
-   that appears both unambiguously and ambiguously across spans into
-   `<ambiguous_candidates>` in shared document/batch prefixes so a later
-   high-confidence mention never upgrades an earlier ambiguous span.
+   entries instead of runtime `<context_notes>` cards—official resonator
+   pronouns from `kb_dossiers` on `zh->en`, bidirectional pronoun/title/address
+   notes parsed from `favor_address`, and provenance-backed entries from
+   packaged `curated_translation_notes.json` gated on their required official
+   dictionary pair—without hardcoding per-term overrides in `term_matching.py`.
+   Conservatively demote any surface that appears both unambiguously and
+   ambiguously across spans into `<ambiguous_candidates>` in shared
+   document/batch prefixes so a later high-confidence mention never upgrades an
+   earlier ambiguous span.
 4. Batch contiguous plain units up to 10,000 scalars in a single streaming
    whole-document call (`WHOLE_DOC_BATCH_CHAR_LIMIT = 10_000`), avoiding
    artificial 5,000-char mid-document splits while keeping pinned-prefix
@@ -116,9 +119,11 @@ The initial blinded comparison used 46 texts on each model (`6fb6455e` → E1-pr
 
 Production Core implements the Exp 5 winning R1b + 10k whole-doc design:
 zero-hard-drop two-tier confidence references (`<high_confidence_terms>` +
-`<ambiguous_candidates>` + 0-anchor signal), `community_*_ctx` shorthand
-recovery, per-entry data-driven official attributes (`Meta` pronoun from
-`favor_address`), single-pass 10k whole-document streaming,
+`<ambiguous_candidates>` + 0-anchor signal), `community_*_ctx` shorthand and
+expanded `community_expressions.json` jargon recovery, per-entry data-driven
+official attributes (`kb_dossiers` resonator pronouns on `zh->en`, bidirectional
+`favor_address` notes, and packaged `curated_translation_notes.json` overlays),
+single-pass 10k whole-document streaming,
 single-scan span projection for per-unit receipts, reversible `ProtectedText`
 delimiter protection, and projection-scoped pinned-prefix keys in
 `TranslationCache`.
