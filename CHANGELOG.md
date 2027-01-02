@@ -7,6 +7,33 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.31 - 2027-01-03
+
+- Bounded `FuzzyIndex.search` top-K extraction with `cap + 1` probes and
+  tie-streaming `process.extract_iter`, unified top-K tracking into a single
+  bounded heap without the `limit > 32` cliff, and reused
+  `fuzzy_index.allow_pinyin_partial` for the 5-letter pinyin prefix gate
+  (#1160).
+- Isolated shared-prefix R1b trust tiers and receipts by folding ambiguity
+  conservatively across mixed spans (`old.ambiguous or ref.ambiguous`) with
+  NFKC + casefold English keys, and retired hardcoded per-term engine
+  overrides from `term_matching.py` (#1161).
+- Wired data-driven KB attributes back from `knowledge.db` and packaged
+  resources: `kb_dossiers` official resonator pronouns (`zh->en`),
+  bidirectional `favor_address` notes, provenance-tracked
+  `curated_translation_notes.json` (`Rover` singular-person and 3-sense
+  `Forte` disambiguation conditioned on existing official pairs), and
+  expanded player jargon in `community_expressions.json` (#1164).
+- The native text kernel (wheel 0.4.34) adds O(1) `state_rev` / `is_dirty`
+  persisted-revision tracking (`state_rev()`, `mark_saved()`,
+  `clear_saved()`, `is_dirty()`), breaks typing coalescing on save, keeps
+  local edits inside `begin_group()` on `UndoEntry::Patch`, and exposes
+  symmetric PyO3 and WASM bindings (#1162).
+- Bundled Web assets in the checkout sync the #1162 O(1) dirty-tracking
+  WASM kernel and close 4 Web mutant gaps (#1163). Self-host setup and
+  contract pins record Windows 1.1.20 (`e08c85ba`), Web 1.1.24 (`83ae71b7`),
+  and Telegram 0.22.0 (`ff7086e8`).
+
 ## 1.0.30 - 2027-01-02
 
 - Translation now uses two-tier confidence references
