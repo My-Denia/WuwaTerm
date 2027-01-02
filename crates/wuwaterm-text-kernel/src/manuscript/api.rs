@@ -123,6 +123,10 @@ pub(super) enum Action {
     Info,
     DeliveryCheck,
     StateDigest,
+    StateRev,
+    MarkSaved,
+    ClearSaved,
+    IsDirty,
     Edit {
         #[serde(default)]
         coalesce: bool,

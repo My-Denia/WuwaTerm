@@ -54,7 +54,49 @@ fn hash_opt_str(hash: &mut Sha256, value: Option<&str>) {
     }
 }
 
+fn record_persisted_eq(a: &Record, b: &Record) -> bool {
+    a.id == b.id
+        && a.origin == b.origin
+        && a.confirmed == b.confirmed
+        && a.before == b.before
+        && a.draft == b.draft
+        && a.refs == b.refs
+}
+
+pub(super) fn unit_persisted_eq(a: &Unit, b: &Unit) -> bool {
+    a.s == b.s
+        && a.t == b.t
+        && (Arc::ptr_eq(&a.record, &b.record) || record_persisted_eq(&a.record, &b.record))
+}
+
 impl Document {
+    /// Exact equality on the persisted v3 state hashed by `state_digest()`.
+    /// Session-only fields (`tickets`, `detached`, `cut`, `insertion`, `receipt`,
+    /// `correction_from`, `answer`) are ignored.
+    pub(super) fn persisted_eq(&self, other: &Self, text_definitely_same: bool) -> bool {
+        if self.inferred != other.inferred
+            || self.id != other.id
+            || self.units.len() != other.units.len()
+            || (!Arc::ptr_eq(&self.orphans, &other.orphans) && *self.orphans != *other.orphans)
+        {
+            return false;
+        }
+        if !text_definitely_same
+            && (self.source.len_bytes() != other.source.len_bytes()
+                || self.target.len_bytes() != other.target.len_bytes()
+                || self.source != other.source
+                || self.target != other.target)
+        {
+            return false;
+        }
+        if Arc::ptr_eq(&self.units, &other.units) && self.gaps == other.gaps {
+            return true;
+        }
+        self.iter()
+            .zip(other.iter())
+            .all(|(a, b)| unit_persisted_eq(&a, &b))
+    }
+
     /// Lightweight fingerprint combining the cached `body_digest` with the
     /// materialized v3 state metadata (document id, flags, units and orphans).
     /// Avoids re-hashing the Ropes when only unit metadata changed and avoids

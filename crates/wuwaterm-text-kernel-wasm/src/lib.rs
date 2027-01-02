@@ -371,6 +371,60 @@ pub unsafe extern "C" fn wasm_ms_edit_utf16(
     }
 }
 
+/// Return the session's monotonic persisted state revision as an exact
+/// IEEE-754 integer (`0..=2^53 - 1`), or `-1.0` (with error in `RESULT_BUF`)
+/// on invalid handle or overflow past JS `Number.MAX_SAFE_INTEGER`.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_state_rev(handle: u32) -> f64 {
+    const MAX_SAFE_INT: u64 = (1u64 << 53) - 1;
+    match MANUSCRIPT_SESSIONS.with(|t| t.with(handle, ManuscriptSession::state_rev)) {
+        Ok(rev) if rev <= MAX_SAFE_INT => rev as f64,
+        Ok(_) => {
+            set_error("state_rev exceeds JS safe integer range");
+            -1.0
+        }
+        Err(e) => {
+            set_error(e.message("manuscript session"));
+            -1.0
+        }
+    }
+}
+
+/// Mark the session's current persisted state revision as saved and break
+/// typing coalescing so subsequent edits open a new undo boundary.
+/// Returns `0` on success, `1` on invalid handle (message in `RESULT_BUF`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_mark_saved(handle: u32) -> u32 {
+    match MANUSCRIPT_SESSIONS.with(|t| t.with_mut(handle, ManuscriptSession::mark_saved)) {
+        Ok(()) => 0,
+        Err(e) => set_error(e.message("manuscript session")),
+    }
+}
+
+/// Clear any saved state revision baseline so `wasm_ms_is_dirty` reports dirty.
+/// Returns `0` on success, `1` on invalid handle (message in `RESULT_BUF`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_clear_saved(handle: u32) -> u32 {
+    match MANUSCRIPT_SESSIONS.with(|t| t.with_mut(handle, ManuscriptSession::clear_saved)) {
+        Ok(()) => 0,
+        Err(e) => set_error(e.message("manuscript session")),
+    }
+}
+
+/// O(1) dirty check against the last `wasm_ms_mark_saved` revision.
+/// Returns `0` (clean), `1` (dirty), or `u32::MAX` on invalid handle
+/// (message in `RESULT_BUF`).
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ms_is_dirty(handle: u32) -> u32 {
+    match MANUSCRIPT_SESSIONS.with(|t| t.with(handle, ManuscriptSession::is_dirty)) {
+        Ok(dirty) => u32::from(dirty),
+        Err(e) => {
+            set_error(e.message("manuscript session"));
+            u32::MAX
+        }
+    }
+}
+
 enum HandleError {
     Invalid(u32),
     NotFound(u32),
@@ -2286,7 +2340,7 @@ mod tests {
         assert_eq!(wasm_ms_read_slice(handle, 0, 0, u32::MAX), 0);
         assert_eq!(read_result_string(), "🚀乙");
 
-        // Freeing handle invalidates all 5 exports.
+        // Freeing handle invalidates all exports.
         assert_eq!(wasm_manuscript_session_free(handle), 0);
         assert_eq!(wasm_ms_utf16_to_scalar(handle, 0, 0), u32::MAX);
         assert_eq!(wasm_ms_scalar_to_utf16(handle, 0, 0), u32::MAX);
@@ -2299,5 +2353,57 @@ mod tests {
             unsafe { wasm_ms_edit_utf16(handle, 0, 0, 0, 0, std::ptr::null(), 0) },
             1
         );
+        assert_eq!(wasm_ms_state_rev(handle), -1.0);
+        assert_eq!(wasm_ms_mark_saved(handle), 1);
+        assert_eq!(wasm_ms_clear_saved(handle), 1);
+        assert_eq!(wasm_ms_is_dirty(handle), u32::MAX);
+    }
+
+    #[test]
+    fn wasm_manuscript_state_rev_and_dirty_exports_work() {
+        let open =
+            r#"{"op":"open","key":"11111111111111111111111111111111","source":"hello","target":"今汐"}"#;
+        let handle = with_input(open, |ptr, len| unsafe {
+            wasm_manuscript_session_open(ptr, len)
+        });
+        assert_ne!(handle, 0);
+
+        assert_eq!(wasm_ms_state_rev(handle), 0.0);
+        assert_eq!(wasm_ms_is_dirty(handle), 1);
+        assert_eq!(wasm_ms_mark_saved(handle), 0);
+        assert_eq!(wasm_ms_is_dirty(handle), 0);
+
+        // Equal-length replacement advances state_rev in O(1) and marks dirty.
+        let scratch = wasm_input_buf_ptr();
+        unsafe {
+            std::ptr::copy_nonoverlapping(b"j".as_ptr(), scratch, 1);
+        }
+        assert_eq!(
+            unsafe { wasm_ms_edit_utf16(handle, 0, 0, 1, 0, scratch, 1) },
+            0
+        );
+        let rev1 = wasm_ms_state_rev(handle);
+        assert!(rev1 > 0.0);
+        assert_eq!(wasm_ms_is_dirty(handle), 1);
+
+        // Undo returns to saved state_rev -> clean.
+        assert_eq!(
+            with_input(r#"{"op":"undo"}"#, |ptr, len| unsafe {
+                wasm_manuscript_session_call(handle, ptr, len)
+            }),
+            0
+        );
+        assert_eq!(wasm_ms_state_rev(handle), 0.0);
+        assert_eq!(wasm_ms_is_dirty(handle), 0);
+
+        // clear_saved drops the clean baseline.
+        assert_eq!(wasm_ms_clear_saved(handle), 0);
+        assert_eq!(wasm_ms_is_dirty(handle), 1);
+
+        assert_eq!(wasm_manuscript_session_free(handle), 0);
+        assert_eq!(wasm_ms_state_rev(handle), -1.0);
+        assert_eq!(wasm_ms_mark_saved(handle), 1);
+        assert_eq!(wasm_ms_clear_saved(handle), 1);
+        assert_eq!(wasm_ms_is_dirty(handle), u32::MAX);
     }
 }

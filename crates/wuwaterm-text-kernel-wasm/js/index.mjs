@@ -310,6 +310,48 @@ export class ManuscriptSessionHandle {
     return this._lengths[side].utf16;
   }
 
+  stateRev() {
+    this._assertLive();
+    const rev = this._kernel._exports.wasm_ms_state_rev(this._handle);
+    if (rev < 0 || !Number.isFinite(rev)) {
+      throw new WuwaTermKernelError(
+        this._kernel._readResultString() || "wasm_ms_state_rev failed",
+      );
+    }
+    return rev;
+  }
+
+  markSaved() {
+    this._assertLive();
+    const status = this._kernel._exports.wasm_ms_mark_saved(this._handle);
+    if (status !== 0) {
+      throw new WuwaTermKernelError(
+        this._kernel._readResultString() || `wasm_ms_mark_saved failed with status ${status}`,
+      );
+    }
+  }
+
+  clearSaved() {
+    this._assertLive();
+    const status = this._kernel._exports.wasm_ms_clear_saved(this._handle);
+    if (status !== 0) {
+      throw new WuwaTermKernelError(
+        this._kernel._readResultString() || `wasm_ms_clear_saved failed with status ${status}`,
+      );
+    }
+  }
+
+  isDirty() {
+    this._assertLive();
+    const res = this._kernel._exports.wasm_ms_is_dirty(this._handle) >>> 0;
+    if (res === U32_MAX) {
+      throw new WuwaTermKernelError(
+        this._kernel._readResultString() || "wasm_ms_is_dirty failed",
+      );
+    }
+    return res !== 0;
+  }
+
   stateDigest() {
     return this.request({ op: "state_digest" });
   }
