@@ -226,6 +226,17 @@ def test_translation_short_circuit_still_refuses_pinyin_abbreviations(monkeypatc
     assert len(calls) == 2
 
 
+def test_fuzzy_dictionary_answer_enforces_five_letter_pinyin_prefix_boundary(sample_db):
+    service, _ = build_pair(sample_db)
+    try:
+        assert fuzzy_dictionary_answer(service, "sheng", to_chinese=True) == "声骸"
+        assert fuzzy_dictionary_answer(service, "sheng", to_chinese=False) == "Echo"
+        assert fuzzy_dictionary_answer(service, "shou", to_chinese=True) is None
+        assert fuzzy_dictionary_answer(service, "shengx", to_chinese=True) is None
+    finally:
+        service.close()
+
+
 # --------------------------------------------------------------------------
 # LLM path and error taxonomy
 # --------------------------------------------------------------------------

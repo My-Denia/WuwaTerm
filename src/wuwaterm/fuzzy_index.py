@@ -29,7 +29,7 @@ _PINYIN_SYLLABLES: frozenset[str] = frozenset((
     "pa pai pan pang pao pei pen peng pi pian piao pie pin ping po pou pu qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun ran rang rao re ren reng ri rong rou ru rua ruan rui run ruo sa sai san sang sao se sen seng sha shai shan shang shao she shen sheng shi shou shu shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo "
     "ta tai tan tang tao te teng ti tian tiao tie ting tong tou tu tuan tui tun tuo wa wai wan wang wei wen weng wo wong wu xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui zhun zhuo zi zong zou zu zuan zui zun zuo"
 ).split())
-_MAX_SYLLABLE_LEN, _MAX_KTH_TRACK_LIMIT = 6, 32
+_MAX_SYLLABLE_LEN = 6
 _LATIN_VOWELS: frozenset[str] = frozenset("aeiouy")
 # Two-letter vowel-free queries admit only pinyin initial clusters (`sh`/`zh`/`ch`).
 _PINYIN_TWO_LETTER_INITIALS: frozenset[str] = frozenset(
@@ -65,6 +65,17 @@ def allow_pinyin_abbrev(q_ascii: str) -> bool:
 
 
 SortKey = tuple[float, int, int, int, str, str, int]
+
+
+class _WorstKey:
+    __slots__ = ("key", "pair")
+
+    def __init__(self, key: SortKey, pair: tuple[str, str]) -> None:
+        self.key = key
+        self.pair = pair
+
+    def __lt__(self, other: _WorstKey) -> bool:
+        return self.key > other.key
 
 
 def source_priority(entry: TermEntry) -> int:
@@ -186,25 +197,61 @@ class FuzzyIndex:
         text, q, entries = normalize_text(query), normalize_ascii(query), self._entries
         if not entries or not (text or q):
             return []
-        cap = max(1, limit)
-        matches: dict[int, tuple[float, str]] = {}
-        # Track cap-th distinct (zh, en) score for small limits; larger limits stay O(N) on FUZZY_FLOOR.
-        top_scores: dict[tuple[str, str], float] = {}
-        kth_score, kth_pair, track_kth = 0.0, ("", ""), cap <= _MAX_KTH_TRACK_LIMIT
+        cap, cat_get, prio = max(1, limit), CATEGORY_ORDER.get, source_priority
+        top_pairs: dict[tuple[str, str], tuple[SortKey, int, float, str]] = {}
+        heap: list[_WorstKey] = []
+        worst_key: SortKey | None = None
+        kth_score = 0.0
+        pinyin_matched: set[int] = set()
+
+        def sync_worst() -> None:
+            nonlocal worst_key, kth_score
+            if len(heap) > 2 * cap:
+                heap[:] = [_WorstKey(entry[0], p) for p, entry in top_pairs.items()]
+                heapq.heapify(heap)
+            else:
+                while (live := top_pairs.get(heap[0].pair)) is None or live[0] != heap[0].key:
+                    heapq.heappop(heap)
+            worst_key = heap[0].key
+            kth_score = -worst_key[0]
+
         # The published Web label contract reads the reason literals at these calls.
         def record(idx: int, score: float, reason: str) -> None:
-            nonlocal kth_score, kth_pair
-            matches[idx] = (score, reason)
-            if score <= kth_score or not track_kth:
+            nonlocal worst_key, kth_score
+            if reason != "fuzzy":
+                pinyin_matched.add(idx)
+            if score < kth_score:
                 return
-            pair = (entries[idx].zh, entries[idx].en)
-            if score > top_scores.get(pair, 0.0):
-                if len(top_scores) == cap and pair not in top_scores:
-                    del top_scores[kth_pair]
-                top_scores[pair] = score
-                if len(top_scores) == cap and (kth_score == 0.0 or pair == kth_pair or kth_pair not in top_scores):
-                    kth_pair = min(top_scores, key=top_scores.__getitem__)
-                    kth_score = top_scores[kth_pair]
+            e = entries[idx]
+            pair = (e.zh, e.en)
+            cur = top_pairs.get(pair)
+            if cur is not None:
+                if score < cur[2]:
+                    return
+                key: SortKey = (-score, cat_get(e.category, 999), prio(e), len(e.zh), e.en, e.source_id, idx)
+                if key < cur[0]:
+                    top_pairs[pair] = (key, idx, score, reason)
+                    if worst_key is not None:
+                        heapq.heappush(heap, _WorstKey(key, pair))
+                        sync_worst()
+                return
+            key = (-score, cat_get(e.category, 999), prio(e), len(e.zh), e.en, e.source_id, idx)
+            if worst_key is None:
+                top_pairs[pair] = (key, idx, score, reason)
+                if len(top_pairs) == cap:
+                    heap[:] = [_WorstKey(entry[0], p) for p, entry in top_pairs.items()]
+                    heapq.heapify(heap)
+                    worst_key = heap[0].key
+                    kth_score = -worst_key[0]
+            elif key < worst_key:
+                del top_pairs[heap[0].pair]
+                top_pairs[pair] = (key, idx, score, reason)
+                heapq.heapreplace(heap, _WorstKey(key, pair))
+                sync_worst()
+
+        def finish() -> list[LookupCandidate]:
+            return [LookupCandidate(entries[i], s, r) for _, i, s, r in sorted(top_pairs.values())]
+
         if (exact_val := self._exact.get(q)) is not None:
             for idx in (exact_val,) if isinstance(exact_val, int) else exact_val:
                 record(idx, 100.0, "pinyin")
@@ -213,10 +260,10 @@ class FuzzyIndex:
                 record(idx, score, "pinyin-prefix")
         if allow_pinyin_abbrev(q) and (abbrev_val := self._abbrev.get(q)) is not None:
             for idx in (abbrev_val,) if isinstance(abbrev_val, int) else abbrev_val:
-                if idx not in matches:
+                if idx not in pinyin_matched:
                     record(idx, 92.0, "pinyin-abbrev")
         if kth_score > 86.0:
-            return self._top(matches, cap, kth_score)
+            return finish()
         if partial:
             blob, exact, qlen = self._py_blob, self._exact, len(q)
             sub_keys = [k for k in self._py_nul_keys if len(k) > qlen and q in k] if self._py_nul_keys else []
@@ -229,10 +276,10 @@ class FuzzyIndex:
             for spelling in sub_keys:
                 val = exact[spelling]
                 for idx in (val,) if isinstance(val, int) else val:
-                    if idx not in matches:
+                    if idx not in pinyin_matched:
                         record(idx, 86.0, "pinyin-substring")
             if kth_score > PY_WEIGHT:
-                return self._top(matches, cap, kth_score)
+                return finish()
 
         # Best-first branch-and-bound over length buckets across active channels.
         text_ascii = text.isascii()
@@ -248,30 +295,26 @@ class FuzzyIndex:
                     if ub >= min_score:
                         tasks.append((ub, needle, bucket, postings[length], weight))
         tasks.sort(key=lambda t: t[0], reverse=True)
-        extract, scorer = process.extract, Indel.normalized_similarity
+        extract, extract_iter, scorer = process.extract, process.extract_iter, Indel.normalized_similarity
+        has_pinyin, probe_limit = bool(pinyin_matched), cap + 1
+
+        def emit_fuzzy(val: _Posting, score: float) -> None:
+            for idx in (val,) if isinstance(val, int) else val:
+                if not has_pinyin or idx not in pinyin_matched:
+                    record(idx, score, "fuzzy")
+
         for ub, needle, bucket, posting_list, weight in tasks:
             if ub < kth_score:
                 break
             cutoff = math.nextafter(max(FUZZY_FLOOR, kth_score) / weight, 0.0)
-            for _, similarity, rel_idx in extract(needle, bucket, limit=None, scorer=scorer, score_cutoff=cutoff):
+            probe = extract(needle, bucket, limit=probe_limit, scorer=scorer, score_cutoff=cutoff)
+            for _, similarity, rel_idx in probe:
                 if (score := max(FUZZY_FLOOR, similarity * weight)) < kth_score:
                     break
-                val = posting_list[rel_idx]
-                for idx in (val,) if isinstance(val, int) else val:
-                    prev = matches.get(idx)
-                    if prev is None or (prev[1] == "fuzzy" and score > prev[0]):
-                        record(idx, score, "fuzzy")
-        return self._top(matches, cap, kth_score)
-
-    def _top(self, matches: dict[int, tuple[float, str]], cap: int, floor: float) -> list[LookupCandidate]:
-        entries, cat_get, prio = self._entries, CATEGORY_ORDER.get, source_priority
-        heap = [(-score, cat_get(e.category, 999), prio(e), len(e.zh), e.en, e.source_id, idx) for idx, (score, _) in matches.items() if score >= floor for e in (entries[idx],)]
-        heapq.heapify(heap)
-        out: list[LookupCandidate] = []
-        seen: set[tuple[str, str]] = set()
-        while heap and len(out) < cap:
-            e = entries[idx := heapq.heappop(heap)[-1]]
-            if (pair := (e.zh, e.en)) not in seen:
-                seen.add(pair)
-                out.append(LookupCandidate(e, *matches[idx]))
-        return out
+                emit_fuzzy(posting_list[rel_idx], score)
+            if len(probe) == probe_limit < len(bucket) and max(FUZZY_FLOOR, probe[-1][1] * weight) >= kth_score:
+                tie_cutoff = math.nextafter(max(FUZZY_FLOOR, kth_score) / weight, 0.0)
+                for _, similarity, rel_idx in extract_iter(needle, bucket, scorer=scorer, score_cutoff=tie_cutoff):
+                    if (score := max(FUZZY_FLOOR, similarity * weight)) >= kth_score:
+                        emit_fuzzy(posting_list[rel_idx], score)
+        return finish()

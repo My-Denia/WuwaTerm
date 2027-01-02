@@ -38,7 +38,7 @@ from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, 
 from .attribution_candidates import (
     has_attribution_candidate as _has_attribution_candidate,
 )
-from .fuzzy_index import is_valid_pinyin_sequence
+from .fuzzy_index import allow_pinyin_partial
 from .lookup import (
     LOCALIZED_SOURCE_LANGS as LOCALIZED_SOURCE_LANGS,
     TERM_MATCH_LIMIT as TERM_MATCH_LIMIT,
@@ -467,7 +467,6 @@ def _is_ascii_fuzzy_query(text: str) -> bool:
 # fell through.
 _FUZZY_TRUSTED_REASONS = frozenset({"exact", "pinyin"})
 _FUZZY_LENGTH_GATED_REASONS = frozenset({"pinyin-prefix"})
-_FUZZY_MIN_GATED_QUERY_LEN = 5
 
 
 def fuzzy_dictionary_answer(
@@ -481,8 +480,7 @@ def fuzzy_dictionary_answer(
     query_ascii = normalize_ascii(prepared)
     if best.reason not in _FUZZY_TRUSTED_REASONS and not (
         best.reason in _FUZZY_LENGTH_GATED_REASONS
-        and len(query_ascii) >= _FUZZY_MIN_GATED_QUERY_LEN
-        and is_valid_pinyin_sequence(query_ascii)
+        and allow_pinyin_partial(query_ascii)
     ):
         return None
     return best.entry.zh if to_chinese else best.entry.en
