@@ -15,7 +15,15 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
-import { selectInspectorState, shallowEqual } from '../lib/workbench-selector.ts';
+import {
+  hasNonTypingReviewChange,
+  selectEditorPaneSnapshot,
+  selectInspectorState,
+  selectTranslateRun,
+  selectWorkspaceCore,
+  shallowEqual,
+} from '../lib/workbench-selector.ts';
+import { NetworkError } from '../lib/workbench-transport.ts';
 import { recordView, segmentInputs } from '../lib/long-review.ts';
 import {
   canonicalDigest, makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
@@ -2791,5 +2799,95 @@ test('a stale report cannot confirm a choice, revise a missing span or replace a
   doc.editText('target', 'Jinhsi and something else');
   doc.replaceTerm(found, replacement);
   assert.equal(doc.getSnapshot().draft.target, 'Jinhsi and something else');
+  doc.dispose();
+});
+
+test('checkDocument distinguishes NetworkError (networkFailed) from generic thrown failures (requestFailed)', async () => {
+  let cause = new NetworkError('offline');
+  let refreshes = 0;
+  const doc = createWorkbenchController({
+    post: async () => { throw cause; },
+    onPoolRefresh: () => { refreshes += 1; },
+  });
+  doc.editText('source', '今汐。');
+  doc.editText('target', 'Jinhsi.');
+
+  await doc.check();
+  assert.equal(doc.getSnapshot().phase, 'error');
+  assert.deepEqual(doc.getSnapshot().error, { code: 'networkFailed' });
+  assert.equal(refreshes, 1);
+
+  cause = new Error('unexpected parse failure');
+  await doc.check();
+  assert.equal(doc.getSnapshot().phase, 'error');
+  assert.deepEqual(doc.getSnapshot().error, { code: 'requestFailed' });
+  assert.equal(refreshes, 2);
+  doc.dispose();
+});
+
+test('narrow root/editor/translate selectors stay silent and draft text stays unmaterialized across continuous CM6 keystrokes', async () => {
+  const srt = Array.from({ length: 24 }, (_, i) => {
+    const start = `00:00:${String(i * 2).padStart(2, '0')},000`;
+    const end = `00:00:${String(i * 2 + 1).padStart(2, '0')},500`;
+    return `${i + 1}\n${start} --> ${end}\n第${i + 1}段：${'今汐守护今州城。'.repeat(16)}`;
+  }).join('\n\n');
+  const doc = createWorkbenchController({ clock: makeClock(), onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  const imported = await doc.importFile({
+    name: 'episode.srt',
+    size: Buffer.byteLength(srt),
+    arrayBuffer: async () => Buffer.from(srt),
+  });
+  assert.equal(imported.status, 'imported');
+  const initialSource = doc.getSnapshot().draft.source;
+  const initialTarget = initialSource.replaceAll('今汐守护今州城。', 'Jinhsi guards Jinzhou. ');
+  doc.editText('target', initialTarget);
+
+  let coreCalls = 0;
+  let editorPaneCalls = 0;
+  let translateRunCalls = 0;
+  let nonTypingCalls = 0;
+  let prevSnap = doc.getSnapshot();
+
+  const u1 = doc.subscribeSelector(selectWorkspaceCore, () => { coreCalls += 1; }, shallowEqual);
+  const u2 = doc.subscribeSelector(selectEditorPaneSnapshot, () => { editorPaneCalls += 1; }, shallowEqual);
+  const u3 = doc.subscribeSelector(s => selectTranslateRun(doc, s), () => { translateRunCalls += 1; }, shallowEqual);
+  const u4 = doc.subscribe(() => {
+    const next = doc.getSnapshot();
+    if (hasNonTypingReviewChange(prevSnap, next)) nonTypingCalls += 1;
+    prevSnap = next;
+  });
+
+  // Prime first edit so history/canUndo transitions once if needed, then verify continuous typing is completely silent.
+  doc.editText('source', { ranges: [{ from: 10, to: 10, insert: '甲' }] });
+  coreCalls = 0;
+  editorPaneCalls = 0;
+  translateRunCalls = 0;
+  nonTypingCalls = 0;
+  prevSnap = doc.getSnapshot();
+
+  for (let i = 0; i < 12; i += 1) {
+    doc.editText('source', { ranges: [{ from: 11 + i, to: 11 + i, insert: '字' }] });
+  }
+  assert.equal(coreCalls, 0, 'OpenWorkspace core selector must not fire during continuous CM6 typing');
+  assert.equal(editorPaneCalls, 0, 'WorkspaceEditorPane selector must not fire during continuous CM6 typing');
+  assert.equal(translateRunCalls, 0, 'TranslateRun selector must not fire during continuous CM6 typing');
+  assert.equal(nonTypingCalls, 0, 'hasNonTypingReviewChange must remain false during continuous CM6 typing');
+
+  // Verify the edited side stayed lazy (getter) until explicitly read, then materialises to the exact string.
+  const latestDraft = doc.getSnapshot().draft;
+  const descBeforeRead = Object.getOwnPropertyDescriptor(latestDraft, 'source');
+  assert.equal(typeof descBeforeRead?.get, 'function', 'CM6 direct edit must keep draft.source lazy until read');
+  // Undo and redo directly from an unmaterialized lazy draft must replay the exact pre/post-edit text.
+  doc.editText('source', { ranges: [{ from: 23, to: 23, insert: '尾' }] }, { coalesce: false });
+  assert.equal(typeof Object.getOwnPropertyDescriptor(doc.getSnapshot().draft, 'source')?.get, 'function');
+  doc.undo();
+  const expectedAfterTwelve = `${initialSource.slice(0, 10)}甲${'字'.repeat(12)}${initialSource.slice(10)}`;
+  assert.equal(doc.getSnapshot().draft.source, expectedAfterTwelve);
+  doc.redo();
+  assert.equal(doc.getSnapshot().draft.source, `${initialSource.slice(0, 10)}甲${'字'.repeat(12)}尾${initialSource.slice(10)}`);
+  assert.equal(latestDraft.source, expectedAfterTwelve);
+  assert.equal(typeof Object.getOwnPropertyDescriptor(latestDraft, 'source')?.value, 'string');
+
+  u1(); u2(); u3(); u4();
   doc.dispose();
 });

@@ -2,20 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import type { Candidate, Choice, Draft, Finding, Snapshot, Span } from '../../../lib/workbench-model';
+import type { Candidate, Finding, Span } from '../../../lib/workbench-model';
 import type { RevisionIntent } from './workspace-dialogs';
 
 export function useRevisionDialog(options: {
   doc: WorkbenchController;
-  draft: Draft;
-  choices: Choice[];
-  imported: Choice[];
-  reports: Snapshot[];
-  generation: number;
-  inFlight: boolean;
   onRevealTarget: (span: Span) => void;
 }) {
-  const { doc, draft, choices, imported, reports, generation, inFlight, onRevealTarget } = options;
+  const { doc, onRevealTarget } = options;
   const [revision, setRevision] = useState<RevisionIntent | null>(null);
   const revisionRef = useRef<RevisionIntent | null>(null);
   const revisionDialog = useRef<HTMLDialogElement>(null);
@@ -36,12 +30,23 @@ export function useRevisionDialog(options: {
   }, []);
 
   useEffect(() => {
-    const intent = revisionRef.current;
-    if (intent && (draft !== intent.draft || choices !== intent.choices || imported !== intent.imported
-      || reports.at(-1) !== intent.snapshot || generation !== intent.generation || inFlight)) {
-      cancelRevision('revisionStale');
-    }
-  }, [draft, choices, imported, reports, generation, inFlight, cancelRevision]);
+    if (!revision) return;
+    return doc.subscribe(() => {
+      const intent = revisionRef.current;
+      if (!intent) return;
+      const now = doc.getSnapshot();
+      if (
+        now.draft !== intent.draft
+        || now.choices !== intent.choices
+        || now.imported !== intent.imported
+        || now.reports.at(-1) !== intent.snapshot
+        || now.generation !== intent.generation
+        || now.inFlight
+      ) {
+        cancelRevision('revisionStale');
+      }
+    });
+  }, [doc, revision, cancelRevision]);
 
   useEffect(() => {
     if (revision) {

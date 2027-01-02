@@ -1,11 +1,13 @@
 'use client';
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { cutText, cutType, offsets, pastedArticle, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
 import type { ManuscriptSessionHandle } from '../../lib/ownership';
 type Manuscript = { source: string; target: string; session: ManuscriptSessionHandle; info: { linked: boolean } };
 import { scalarOffset, type LineEnding, type ScalarOffset, type Span } from '../../lib/workbench-model';
+import { useWorkbenchSelector } from '../../lib/use-workbench-selector';
+import type { WorkbenchSnapshot } from '../../lib/workbench-controller';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
 
@@ -76,7 +78,7 @@ export type EditorSurfaceProps = {
   doc: import('../../lib/workbench-controller').WorkbenchController;
   side: 'source' | 'target';
   resetSignal?: number;
-  value: string;
+  value?: string;
   placeholder?: string;
   rows?: number;
   disabled?: boolean;
@@ -383,7 +385,7 @@ function TextareaPane({
   );
 }
 
-export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfaceProps>(function EditorSurfaceAdapter(props, ref) {
+export const EditorSurfaceAdapter = memo(forwardRef<EditorSurfaceHandle, EditorSurfaceProps>(function EditorSurfaceAdapter(props, ref) {
   const box = useRef<HTMLTextAreaElement>(null);
   const cm6Ref = useRef<Cm6EditorHandle>(null);
   const previewBox = useRef<HTMLDivElement>(null);
@@ -396,18 +398,26 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfac
   const suppressScroll = useRef(false);
   const suppressRaf = useRef<number | null>(null);
   const previewRef = useRef(!!props.preview);
-  const latest = useRef(props.value);
-  const submitted = useRef(props.value);
+  const useCm6 = Boolean(props.enhanced && Cm6Comp);
+  const needsText = !useCm6 || !!props.preview;
+  const subscribedValue = useWorkbenchSelector(
+    props.doc,
+    useCallback((s: WorkbenchSnapshot) => (needsText ? s.draft[props.side] : null), [needsText, props.side]),
+  );
+  const value = props.value ?? subscribedValue ?? '';
+  const latest = useRef(value);
+  const submitted = useRef(value);
   const onScrollRatioRef = useRef(props.onScrollRatio);
   const onCursorChangeRef = useRef(props.onCursorChange);
-  const useCm6 = Boolean(props.enhanced && Cm6Comp);
   const useCm6Ref = useRef(useCm6);
 
   useEffect(() => {
     hasMountedOnce.current = true;
     previewRef.current = !!props.preview;
-    latest.current = props.value;
-    submitted.current = props.value;
+    if (needsText) {
+      latest.current = value;
+      submitted.current = value;
+    }
     onScrollRatioRef.current = props.onScrollRatio;
     onCursorChangeRef.current = props.onCursorChange;
     useCm6Ref.current = useCm6;
@@ -483,26 +493,26 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfac
       element.scrollTop = 0;
       reportCursor(element, element.value);
     }));
-  }, [props.value, props.enhanced, useCm6, suppressScrollBriefly, reportCursor]);
+  }, [value, props.enhanced, useCm6, suppressScrollBriefly, reportCursor]);
 
   useLayoutEffect(() => {
     const pending = pendingTextareaCaretRef.current;
     if (!pending || useCm6) return;
     const element = box.current;
     if (!element) return;
-    if (pending.expectedText !== undefined && props.value !== pending.expectedText) {
-      if (props.value !== pending.baseText) {
+    if (pending.expectedText !== undefined && value !== pending.expectedText) {
+      if (value !== pending.baseText) {
         pendingTextareaCaretRef.current = null;
       }
       return;
     }
     pendingTextareaCaretRef.current = null;
-    const domPos = scalarToUtf16(props.value, pending.offset);
+    const domPos = scalarToUtf16(value, pending.offset);
     if (domPos === null) return;
     element.focus({ preventScroll: true });
     element.setSelectionRange(domPos, domPos);
-    pendingHandoffRef.current = captureTextareaSnapshot(element, props.value);
-  }, [props.value, useCm6]);
+    pendingHandoffRef.current = captureTextareaSnapshot(element, value);
+  }, [value, useCm6]);
 
   const activeTextareaScroller = (): HTMLElement | null => (previewRef.current ? previewBox.current : box.current);
 
@@ -615,7 +625,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfac
     ) : (
       <TextareaPane
         id={props.id}
-        value={props.value}
+        value={value}
         rows={props.rows ?? 5}
         placeholder={props.placeholder}
         disabled={props.disabled}
@@ -636,11 +646,11 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfac
     {props.preview && (
       <MarkdownPreview
         ref={previewBox}
-        value={props.value}
+        value={value}
         emptyText={props.previewEmptyText ?? ''}
         ariaLabel={props.previewAriaLabel ?? props.id}
         onScroll={event => handleScroll(event.currentTarget)}
       />
     )}
   </>;
-});
+}));

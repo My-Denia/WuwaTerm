@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
-import { projection, summary } from '../../../lib/draft-ownership';
+import { hasTargetContent, projection, sourceChars, targetChars } from '../../../lib/draft-ownership';
 import { spanAt } from '../../../lib/text-offsets.js';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -12,7 +12,8 @@ import type { ManualAttentionDetail } from '../semantic-workbench';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import { numberLocale, type UiLanguage } from '../../../lib/ui-language';
 import { usesSharedQuota } from '../../../lib/ui-runtime';
-import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
+import { shallowEqual, useSettledSlice, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
+import { selectEditorPaneSnapshot } from '../../../lib/workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
@@ -31,33 +32,61 @@ import type { LocalDraftControls } from './use-local-draft';
 import { TargetEditor } from './target-editor';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
-import { directionOf } from '../../../lib/direction.js';
-
-const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
-  capabilities: s.capabilities,
-  includePromptReferences: s.includePromptReferences,
-  sendUserMemoryReferences: s.sendUserMemoryReferences,
-  usePrecedents: s.usePrecedents,
-  draft: s.draft,
-  quickReply: s.quickReply,
-  reports: s.reports,
-  historyLength: s.history.length,
-  documentCheckpoint: s.documentCheckpoint,
-  phase: s.phase,
-  translating: s.translating,
-  tmPreparing: s.tmPreparing,
-  error: s.error,
-  translationStream: s.translationStream,
-  redoCount: s.redoCount,
-  structuredFormat: s.structuredFormat,
-  lastAutoPropagate: s.lastAutoPropagate,
-  resetSignal: s.resetSignal,
-  sourceRevision: s.sourceRevision,
-  targetRevision: s.targetRevision,
-  documentPromptReference: s.documentPromptReference,
-});
 
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
+
+const EditorCharCount = memo(function EditorCharCount({ doc, lang, quick }: {
+  doc: WorkbenchController;
+  lang: UiLanguage;
+  quick: boolean;
+}) {
+  const { sourceLength, targetLength } = useWorkbenchSelector(
+    doc,
+    useCallback((s: WorkbenchSnapshot) => ({
+      sourceLength: sourceChars(s.draft),
+      targetLength: quick ? 0 : targetChars(s.draft),
+    }), [quick]),
+    shallowEqual,
+  );
+  const m = msg(lang);
+  const locale = numberLocale(lang);
+  const text = !(sourceLength || targetLength) ? ''
+    : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
+    : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
+  return <span aria-live="polite">{text}</span>;
+});
+
+const DocumentPromptReferences = memo(function DocumentPromptReferences({ doc, enabled }: {
+  doc: WorkbenchController;
+  enabled: boolean;
+}) {
+  const { docRef, stale } = useWorkbenchSelector(
+    doc,
+    (s: WorkbenchSnapshot) => {
+      const ref = s.documentPromptReference;
+      return {
+        docRef: ref,
+        stale: !!ref && (
+          ref.sourceRevision !== s.sourceRevision
+          || ref.targetRevision !== s.targetRevision
+          || ref.sourceText !== s.draft.source
+          || ref.targetText !== s.draft.target
+        ),
+      };
+    },
+    shallowEqual,
+  );
+  if (!enabled || !docRef) return null;
+  return (
+    <PromptReferencesPanel
+      enabled={enabled}
+      record={docRef}
+      stale={stale}
+      onClear={() => doc.clearPromptReferences()}
+      idPrefix="doc-prompt-refs"
+    />
+  );
+});
 
 function TranslationElapsed({ lang }: { lang: UiLanguage }) {
   const [seconds, setSeconds] = useState(0);
@@ -165,9 +194,9 @@ type Props = {
 // Keep selection and keyboard navigation in whole-lane indices. Only the
 // visible range needs preview text, DOM nodes or event handlers.
 const PASSAGES = 100;
-const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, pool }:
+const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, doc, lang, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, pool }:
   Pick<Props, 'pairingOpen' | 'setPairing' | 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'pool'> & {
-    draft: WorkbenchSnapshot['draft']; disabled: boolean;
+    disabled: boolean;
   }) {
   const m = msg(lang).review;
   const s = semanticMsg(lang);
@@ -177,29 +206,23 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     header.current.focus({ preventScroll: true });
     header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
   }, [open]);
-  const shown = draft;
-  const [collapsed, setCollapsed] = useState<{ proposed: number; unresolved: number; omitted: number }>();
-  useEffect(() => {
-    if (open) return;
-    const timer = setTimeout(() => {
-      if (doc.getSnapshot().draft !== shown) return;
-      const { proposed, unresolved, omitted } = projection(shown).overview;
-      setCollapsed({ proposed, unresolved, omitted });
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [doc, shown, open]);
-  const { proposed, unresolved, omitted } = open ? projection(shown).overview
-    : collapsed ?? { proposed: 0, unresolved: 0, omitted: 0 };
+  const liveOpenDraft = useWorkbenchSelector(doc, useCallback((snap: WorkbenchSnapshot) => (open ? snap.draft : null), [open]));
+  const collapsed = useSettledSlice(doc, snap => {
+    const { proposed, unresolved, omitted } = projection(snap.draft).overview;
+    return { proposed, unresolved, omitted };
+  }, { active: !open, isEqual: shallowEqual, shouldDebounce: (p, n) => n.draft !== p.draft });
+  const shown = liveOpenDraft;
+  const { proposed, unresolved, omitted } = open && shown ? projection(shown).overview : collapsed;
   const busy = disabled;
   type Side = 'source' | 'target';
   type Range = [number, number];
-  const layout = useMemo(() => open ? projection(shown).query<{
+  const layout = useMemo(() => open && shown ? projection(shown).query<{
     lanes: [AlignmentCell[], AlignmentCell[]];
     together: boolean;
     attention: [0 | 1, number][];
   }>({ op: 'pairing' }) : null, [open, shown]);
   const lanes = layout?.lanes;
-  type Picked = { draft: typeof draft; source?: Range; target?: Range };
+  type Picked = { draft: WorkbenchSnapshot['draft']; source?: Range; target?: Range };
   const [pick, setPick] = useState<Picked>();
   // Open on the first passage to check, without selecting or accepting
   // either side. Explicit navigation always takes precedence.
@@ -233,7 +256,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       ? lanes?.[side === 'source' ? 0 : 1][i]?.other : null;
     visit(side, i, focus, partner);
   }
-  const selected = pick?.draft === shown && (pick.source || pick.target) ? pick : null;
+  const selected = shown && pick?.draft === shown && (pick.source || pick.target) ? pick : null;
   const oneSide = selected && (!selected.source || !selected.target) ? (selected.source ? 'source' : 'target') : null;
   const singlePick = oneSide && selected?.[oneSide];
   const cell = singlePick && lanes && singlePick[0] === singlePick[1]
@@ -254,11 +277,11 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       : layout.attention.find(([col, i]) => i >= first(sides[col], layout.lanes[col].length)))
       ?? layout.attention[0]!;
     const side = sides[col];
-    choose(side, i, { draft: shown, [side]: [i, i] }, true);
+    choose(side, i, { draft: shown!, [side]: [i, i] }, true);
   }
   const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,
     omitted: m.skipped, uncertain: m.uncertain, loose: m.loose };
-  const span = (side: Side, coordinates: Range) => spanAt(offsets(shown[side]), coordinates);
+  const span = (side: Side, coordinates: Range) => spanAt(offsets(shown![side]), coordinates);
   const range = (side: Side, includePeer = false) => {
     if (!lanes || !selected) return (side === 'source' ? sourceEditor : targetEditor).current?.selection() ?? null;
     const lane = lanes[side === 'source' ? 0 : 1];
@@ -267,10 +290,10 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     return r ? span(side, [lane[r[0]]!.span[0], lane[r[1]]!.span[1]]) : null;
   };
   function record(action: 'align' | 'order' | 'release' | 'pending' | 'omit') {
-    if (doc.recordAlignment(range('source', action === 'align'), range('target', action === 'align'), action, shown)) setPick(undefined);
+    if (shown && doc.recordAlignment(range('source', action === 'align'), range('target', action === 'align'), action, shown)) setPick(undefined);
   }
   function locate() {
-    if (doc.getSnapshot().draft !== shown) return;
+    if (!shown || doc.getSnapshot().draft !== shown) return;
     for (const side of ['source', 'target'] as const) {
       const place = range(side, true);
       if (place) onJumpTo(side, place);
@@ -320,13 +343,13 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
               e.preventDefault();
               if (e.shiftKey) {
                 const anchor = !r ? i : i === r[0] ? r[1] : r[0];
-                choose(side, j, { ...selected, draft: shown, [side]: [Math.min(anchor, j), Math.max(anchor, j)] }, true);
+                choose(side, j, { ...selected, draft: shown!, [side]: [Math.min(anchor, j), Math.max(anchor, j)] }, true);
               } else visit(side, j);
             }}
             onClick={() => {
               const value: Range | undefined = active ? undefined
                 : r && r[0] === r[1] ? [Math.min(r[0], i), Math.max(r[0], i)] : [i, i];
-              choose(side, i, { ...selected, draft: shown, [side]: value });
+              choose(side, i, { ...selected, draft: shown!, [side]: value });
             }}>
             <span className="pair-number">{i + 1} · {labels[cell.kind]}{cell.other === null ? '' : ' ↔ ' + (cell.other + 1)}</span>
             <span dir="auto">{span(side, [a, cut ? a + 160 : b]).text}{cut ? '…' : ''}</span>
@@ -349,17 +372,17 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const splitGroup = !!divide?.divisions && divide.other !== null && lanes && <button type="button" className="secondary-button" disabled={busy}
       onClick={() => {
         const target = lanes[1][divide.other!];
-        if (target && doc.recordAlignment(span('source', divide.span), span('target', target.span), 'order', shown)) setPick(undefined);
+        if (shown && target && doc.recordAlignment(span('source', divide.span), span('target', target.span), 'order', shown)) setPick(undefined);
       }}>{fill(m.pairDivide, { n: divide.divisions })}</button>;
   const commands = <>
     {peer && (cell?.kind === 'proposal' || cell?.kind === 'changed') &&
       <button type="button" disabled={busy} onClick={() => record('align')}>{m.confirmThisPair}</button>}
     {part && <button type="button" disabled={busy || doc.translationClosed(pool, part)} onClick={() => {
-      if (doc.getSnapshot().draft === shown) onTranslateSegment(part);
+      if (shown && doc.getSnapshot().draft === shown) onTranslateSegment(part);
     }}>{paired ? s.segRetranslate + ' ↔ ' + (unit!.other! + 1) : s.segTranslate}</button>}
     {both && (!selected || (equal && selected.source![0] !== selected.source![1])) &&
       <button type="button" className="secondary-button" disabled={busy} onClick={() => record('order')}>{m.pairOrder}</button>}
-    {both && <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
+    {both && <button type="button" className="secondary-button" disabled={busy || !shown || !hasTargetContent(shown)} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
     {(!selected || (selected.source && !selected.target)) && <>
       <button type="button" className="secondary-button" disabled={busy} onClick={() => record('pending')}>{m.alignmentPending}</button>
       <button type="button" className="secondary-button" disabled={busy} onClick={() => record('omit')}>{m.alignmentOmit}</button>
@@ -396,7 +419,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       <div className="pair-actions">
         {!selected && proposed > 0 && <button type="button" disabled={busy}
           onClick={() => {
-            if (doc.confirmOrder(shown)) {
+            if (shown && doc.confirmOrder(shown)) {
               setOpen(false);
               header.current?.focus({ preventScroll: true });
             }
@@ -488,7 +511,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const canResumeRun = useWorkbenchSelector(doc, useCallback(() => doc.canResumeTranslateRun(), [doc]));
   const userMemoryContextOn = sharingSupported(snapshot.capabilities);
   const {
-    draft, reports, historyLength, documentCheckpoint,
+    hasTarget, hasSourceContent, hasTargetContent, longSource,
+    hasLatestReport, canUndo, canUndoAutoPropagate, documentCheckpoint,
     phase, translating, error,
     translationStream, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
@@ -507,9 +531,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       /* clipboard unavailable */
     }
   }
-  const canUndoAutoPropagate = lastAutoPropagate !== null
-    && lastAutoPropagate.undoSerial !== null
-    && doc.canUndoLast(lastAutoPropagate.undoSerial);
   const autoPropagateSkipped = lastAutoPropagate
     ? lastAutoPropagate.skippedProtected + lastAutoPropagate.skippedConfirmed
     : 0;
@@ -556,24 +577,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           ? m.structured.exportOriginalTsv
           : m.structured.exportOriginalJson
     : null;
-  const { source, target } = draft;
-  const stats = source || target ? projection(draft).stats : null;
-  const sourceLength = stats?.source_chars ?? 0;
-  const targetLength = quick ? 0 : stats?.target_chars ?? 0;
-  const locale = numberLocale(lang);
-  const charCountText = !(sourceLength || targetLength) ? ''
-    : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
-    : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
-  const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
   const quickResult = snapshot.quickReply;
-  // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
-  // between the source and the translation (above both when they are side by side).
-  const longSource = sourceLength > 2000;
   // Translating leads with no translation yet, or when the source moved on from a translation still as the machine wrote
   // it: an edited one must not be one click on the main button from being replaced. Where the run can go on from what is
   // there, that is the main action and translating everything again is not.
-  const translatePrimary = !stats?.target_non_ws_chars;
+  const translatePrimary = !hasTargetContent;
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const kindLabel = quickResult?.kind
     ? ({ exact: m.translation.kindExact, fuzzy: m.translation.kindFuzzy, noop: m.translation.kindNoop, llm: m.translation.kindLlm })[quickResult.kind]
@@ -601,33 +610,34 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   );
   const busy = semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading';
   // Switching layouts must not turn a gap in a manuscript into a request to replace both the gap and the work around it.
-  const quickResume = quick && (canResumeRun || (!translatePrimary && projection(draft).info.count > 1 && !!doc.resumableTranslate(draft)));
+  const quickResume = quick && (canResumeRun || snapshot.quickResumeCandidate);
   const quickDone = quick && !translating && !!quickResult && !quickResume;
   const resumeClosed = (!quick || quickResume) && doc.translationClosed(pool, 'resume');
   const quickClosed = quickResume ? !canResumeRun && resumeClosed : translationClosed;
-  const quickDisabled = !stats?.source_non_ws_chars || sourceLength > 2000 || busy || quickClosed;
+  const quickDisabled = !hasSourceContent || longSource || busy || quickClosed;
   const translationClosedNotice = (quick ? quickClosed && !quickDone : translationClosed && resumeClosed) && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
   const check = useMemo(() => {
-    if (!summary(draft)) return null;
-    const { deliveryCheck: hint, info } = projection(draft);
+    const hint = snapshot.deliveryCheck;
     if (!hint) return null;
-    const at = offsets(draft.target);
+    const liveDraft = doc.getSnapshot().draft;
+    const at = offsets(liveDraft.target);
     return {
-      part: { index: hint.index, sourceSpan: spanAt(offsets(draft.source), hint.source), targetSpan: spanAt(at, hint.target) },
+      draft: liveDraft,
+      part: { index: hint.index, sourceSpan: spanAt(offsets(liveDraft.source), hint.source), targetSpan: spanAt(at, hint.target) },
       focus: hint.focus && spanAt(at, hint.focus),
-      single: info.count === 1,
+      single: snapshot.deliveryCheckSingle,
     };
-  }, [draft]);
+  }, [doc, snapshot.deliveryCheck, snapshot.deliveryCheckSingle]);
   const part = check?.part;
   const retryHere = !quick && part && !check?.single && part.sourceSpan.end - part.sourceSpan.start <= SEGMENT_LIMIT;
-  const translateButton = !canResumeRun && (!!stats?.source_non_ws_chars || translating) && (translatePrimary || (!semanticRunActive && !translating && !snapshot.tmPreparing))
-    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!stats?.source_non_ws_chars || busy || translationClosed} onClick={onTranslate}>{translating || snapshot.tmPreparing ? m.review.translateLoading : stats?.target_non_ws_chars ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
+  const translateButton = !canResumeRun && (hasSourceContent || translating) && (translatePrimary || (!semanticRunActive && !translating && !snapshot.tmPreparing))
+    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!hasSourceContent || busy || translationClosed} onClick={onTranslate}>{translating || snapshot.tmPreparing ? m.review.translateLoading : hasTargetContent ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
-  const hasText = Boolean(stats?.source_non_ws_chars || stats?.target_non_ws_chars);
-  const bothTexts = !!stats?.source_non_ws_chars && !!stats?.target_non_ws_chars;
+  const hasText = hasSourceContent || hasTargetContent;
+  const bothTexts = hasSourceContent && hasTargetContent;
   // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
   // get a submit button, which asks for one; otherwise a button that only opens and closes the panel.
-  const checkSubmit = !quick && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && quickResult === undefined;
+  const checkSubmit = !quick && bothTexts && !hasLatestReport && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && quickResult === undefined;
   // A translation on its way is not offered for checking yet; an open panel can still be closed.
   const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
     && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>
@@ -642,17 +652,17 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     });
   };
   const sm = semanticMsg(lang);
-  const compare = part && !busy && <div className="long-translate" data-testid="delivery-check">
-    <p role="status">{fill(check?.focus ? sm.repeated : sm.unchanged, { n: part.index + 1 })}</p>
+  const compare = check && part && !busy && <div className="long-translate" data-testid="delivery-check">
+    <p role="status">{fill(check.focus ? sm.repeated : sm.unchanged, { n: part.index + 1 })}</p>
     <div className="actions">
       <button type="button" onClick={() => {
-        if (doc.getSnapshot().draft !== draft) return;
+        if (doc.getSnapshot().draft !== check.draft) return;
         onJumpTo('source', part.sourceSpan);
-        onJumpTo('target', check?.focus ?? part.targetSpan);
+        onJumpTo('target', check.focus ?? part.targetSpan);
       }}>{sm.compareUnchanged}</button>
       {retryHere && <button type="button" className="secondary-button" disabled={doc.translationClosed(pool, part)}
-        onClick={() => { if (doc.getSnapshot().draft === draft) onTranslateSegment(part); }}>{sm.segRetranslate}</button>}
-      <button type="button" className="text-button" onClick={() => doc.recordConfirmedTargetProtection({ reviewDraft: draft })}>{check?.focus ? sm.keepRepeated : sm.keepUnchanged}</button>
+        onClick={() => { if (doc.getSnapshot().draft === check.draft) onTranslateSegment(part); }}>{sm.segRetranslate}</button>}
+      <button type="button" className="text-button" onClick={() => doc.recordConfirmedTargetProtection({ reviewDraft: check.draft })}>{check.focus ? sm.keepRepeated : sm.keepUnchanged}</button>
     </div>
   </div>;
   const mismatchNotice = !reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
@@ -663,8 +673,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         : fill(sm.mismatchInEditor, { n: manualSplits })}{' '}
     <button type="button" className="text-button" onClick={showManualSplits}>{sm.mismatchOpen}</button>
   </p>;
-  const pairing = (!quick || pairingOpen) && !!stats?.source_non_ws_chars && !markdownPreview && <Pairing
-    key={snapshot.resetSignal} doc={doc} lang={lang} draft={draft}
+  const pairing = (!quick || pairingOpen) && hasSourceContent && !markdownPreview && <Pairing
+    key={snapshot.resetSignal} doc={doc} lang={lang}
     pairingOpen={pairingOpen} setPairing={setPairing} disabled={busy}
     sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
     onTranslateSegment={onTranslateSegment} pool={pool} />;
@@ -711,9 +721,19 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const hint = (
     <div className="field-hint">
       <span>{m.review.hintSafety}{reviewOpen && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
-      <span aria-live="polite">{charCountText}</span>
+      <EditorCharCount doc={doc} lang={lang} quick={quick} />
     </div>
   );
+  const handleSourceScroll = useCallback((ratio: number) => onEditorScroll('source', ratio), [onEditorScroll]);
+  const handleTargetScroll = useCallback((ratio: number) => onEditorScroll('target', ratio), [onEditorScroll]);
+  const handleSourceCursor = useCallback((offset: ScalarOffset) => onCursorChange('source', offset), [onCursorChange]);
+  const handleTargetCursor = useCallback((offset: ScalarOffset) => onCursorChange('target', offset), [onCursorChange]);
+  const handleSourceHighlightClick = useCallback((info: EditorHighlightClickInfo) => onHighlightClick('source', info), [onHighlightClick]);
+  const handleTargetHighlightClick = useCallback((info: EditorHighlightClickInfo) => onHighlightClick('target', info), [onHighlightClick]);
+  const handleSourceEdit = useMemo(() => onEditSide('source'), [onEditSide]);
+  const handleTargetEdit = useMemo(() => onEditSide('target'), [onEditSide]);
+  const handleUndo = useCallback(() => doc.undo(), [doc]);
+  const handleRedo = useCallback(() => doc.redo(), [doc]);
   const inspect = hasText && (
     <button
       type="button"
@@ -774,14 +794,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       if (!event.repeat) event.currentTarget.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
     } : undefined} onSubmit={quick ? event => {
       event.preventDefault();
-      if (quickDisabled || quickDone || doc.getSnapshot().draft !== draft) return;
+      if (quickDisabled || quickDone) return;
       if (quickResume) {
         doc.continueTranslation();
         return;
       }
       // Make room for the answer on submit, while the reader is still here.
       // A later reply must never move them back to the translation.
-      if (!stats?.target_non_ws_chars) event.currentTarget.querySelector('#review-target')?.scrollIntoView({ block: 'nearest' });
+      if (!hasTargetContent) event.currentTarget.querySelector('#review-target')?.scrollIntoView({ block: 'nearest' });
       onTranslate();
     } : onSubmit}>
       {!quick && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
@@ -813,7 +833,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <div className="editor-pane">
           <div className="label-row">
             <label id="review-source-label" htmlFor="review-source">{m.review.sourceLabel}</label>
-            <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick ? draft.direction ?? 'auto' : directionOf(draft)} onChange={e => {
+            <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick ? snapshot.draftDirection ?? 'auto' : snapshot.effectiveDirection} onChange={e => {
               const value = e.target.value as 'auto' | 'en' | 'zh';
               if (quick) doc.setQuickDirection(value);
               else if (value !== 'auto') doc.setDirection(value);
@@ -828,22 +848,21 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             ref={sourceEditor}
             id="review-source"
             labelledBy="review-source-label"
-            value={source}
             resetSignal={snapshot.resetSignal}
             doc={doc} side="source"
             rows={6}
-            placeholder={quick ? m.translation.placeholder : target ? m.review.sourcePlaceholder : m.review.emptyGuide}
+            placeholder={quick ? m.translation.placeholder : hasTarget ? m.review.sourcePlaceholder : m.review.emptyGuide}
             enhanced={!quick}
             highlights={sourceHighlights}
             preview={markdownPreview}
             previewEmptyText={w.markdownPreviewEmpty}
             previewAriaLabel={w.markdownSourcePreviewAria}
-            onScrollRatio={ratio => onEditorScroll('source', ratio)}
-            onCursorChange={offset => onCursorChange('source', offset)}
-            onHighlightClick={info => onHighlightClick('source', info)}
-            onEdit={onEditSide('source')}
-            onUndo={() => doc.undo()}
-            onRedo={() => doc.redo()}
+            onScrollRatio={handleSourceScroll}
+            onCursorChange={handleSourceCursor}
+            onHighlightClick={handleSourceHighlightClick}
+            onEdit={handleSourceEdit}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
           />
           {quick && <>
             {hint}
@@ -865,7 +884,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <div className="editor-pane">
           <div className="label-row">
             <label id="review-target-label" htmlFor="review-target">{quick ? w.targetLabel : m.review.targetLabel}</label>
-            {quick && !!target && <button type="button" className="text-button" onClick={onCopyTranslation}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>}
+            {quick && hasTarget && <button type="button" className="text-button" onClick={onCopyTranslation}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>}
           </div>
           <TargetEditor
             doc={doc}
@@ -873,7 +892,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             ref={targetEditor}
             id="review-target"
             labelledBy="review-target-label"
-            value={target}
             resetSignal={snapshot.resetSignal}
             side="target"
             rows={6}
@@ -883,12 +901,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             preview={markdownPreview}
             previewEmptyText={w.markdownPreviewEmpty}
             previewAriaLabel={w.markdownTargetPreviewAria}
-            onScrollRatio={ratio => onEditorScroll('target', ratio)}
-            onCursorChange={offset => onCursorChange('target', offset)}
-            onHighlightClick={info => onHighlightClick('target', info)}
-            onEdit={onEditSide('target')}
-            onUndo={() => doc.undo()}
-            onRedo={() => doc.redo()}
+            onScrollRatio={handleTargetScroll}
+            onCursorChange={handleTargetCursor}
+            onHighlightClick={handleTargetHighlightClick}
+            onEdit={handleTargetEdit}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
           />
         </div>
       </div>
@@ -913,9 +931,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {!longSource && !retryHere && translatePrimary && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
-        {(holdsWork || historyLength > 0 || redoCount > 0) && <>
-          <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
-          {(!quick || redoCount > 0) && <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>}
+        {(holdsWork || canUndo || redoCount > 0) && <>
+          <button className="secondary-button" type="button" onClick={handleUndo} disabled={!canUndo}>{m.review.undo}</button>
+          {(!quick || redoCount > 0) && <button className="secondary-button" type="button" onClick={handleRedo} disabled={redoCount === 0}>{w.redo}</button>}
         </>}
         {!quick && !longSource && !retryHere && !translatePrimary && translateButton}
       </div>
@@ -1019,22 +1037,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     {quick && quickResult?.dictionaryMiss && <p className="field-hint">{m.translation.dictionaryMiss}</p>}
     {quick && copied === 'failed' && <p role="status">{m.translation.copyFailed}</p>}
     {quick && quickResult?.requestId && <RequestId value={quickResult.requestId} />}
-    {promptRefsOn && snapshot.documentPromptReference && (() => {
-      const docRef = snapshot.documentPromptReference;
-      const docRefStale = docRef.sourceText !== source
-        || docRef.targetText !== target
-        || docRef.sourceRevision !== snapshot.sourceRevision
-        || docRef.targetRevision !== snapshot.targetRevision;
-      return (
-        <PromptReferencesPanel
-          enabled={promptRefsOn}
-          record={docRef}
-          stale={docRefStale}
-          onClear={() => doc.clearPromptReferences()}
-          idPrefix="doc-prompt-refs"
-        />
-      );
-    })()}
+    {promptRefsOn && snapshot.hasDocumentPromptReference && (
+      <DocumentPromptReferences doc={doc} enabled={promptRefsOn} />
+    )}
     {!quick && <>
       <div className="actions draft-actions">
         <div className="draft-primary-actions">

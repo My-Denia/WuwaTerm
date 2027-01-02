@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { projection, summary, translationStateFor } from './draft-ownership.ts';
+import { hasSourceText, hasTargetText, projection, summary, translationStateFor } from './draft-ownership.ts';
 import type { HistoryGroup, Splice, ManuscriptSessionHandle } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
@@ -15,7 +15,6 @@ import { reviewAlignments, segmentInputs, workfileParts, type TargetedReviewStat
 import {
   MAX_V4_CHOICES,
   canonicalSnapshot,
-  recoverableWorkPresent,
   reconcileChoices,
 } from './manuscript.js';
 import { msg } from './messages.ts';
@@ -395,7 +394,10 @@ export type WorkbenchRuntimeState = {
   saveDigestSeq: number;
   historySerial: number;
   lastTyping: { side: 'source' | 'target'; at: number; end: number; group?: HistoryGroup } | null;
+  /** Textarea intermediate IME rollback state (cleared on endTyping). */
   composingSide: 'source' | 'target' | null;
+  /** CM6 local composition wait flag (pauses async delivery without rolling back history). */
+  editorComposingSide: 'source' | 'target' | null;
   future: TimelineStep[];
   documentEpoch: number;
   reconcileGeneration: number;
@@ -632,7 +634,11 @@ export function workPresent(
   envelope: FormatEnvelopeV6 | null = null,
   entityProfiles: readonly EntityProfile[] = [],
 ): boolean {
-  return recoverableWorkPresent({ ...draft, choices, reports })
+  return hasSourceText(draft)
+    || hasTargetText(draft)
+    || choices.length > 0
+    || draft.alignments !== null
+    || reports.length > 0
     || semantic.decisions.length > 0
     || semantic.results.length > 0
     || envelope !== null

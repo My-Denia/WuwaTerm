@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, projection, isTranslated, planOf, releaseSession, summary,
+  canTranslatePart, hasSourceContent, hasTargetContent, projection, isTranslated, planOf, releaseSession, summary,
   sameOwnershipForPairing, project, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -52,10 +52,10 @@ export function buildTranslatePlan(
   d: Draft,
   group: HistoryGroup = {},
 ): { plan: TranslateRunPlan; total: number } | null {
-  if (!d.source.trim()) return null;
+  if (!hasSourceContent(d)) return null;
   const run = { group, source: d.source, direction: directionOf(d), received: 0, expectedTarget: d.target, serials: [] };
   const current = planOf(d);
-  if (!d.target.trim() && !current.omitted.length && !current.unresolved.length) {
+  if (!hasTargetContent(d) && !current.omitted.length && !current.unresolved.length) {
     const total = segmentText(d.source).length;
     return total ? { plan: { ...run, kind: 'blank', expectedTarget: '' }, total } : null;
   }
@@ -89,7 +89,7 @@ function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
     return current.session === base.session && current.step === base.step
       && draft.source === plan.staged.base.source && draft.target === plan.staged.base.target;
   }
-  return !draft.target.trim() || projection(draft).info.resumable;
+  return !hasTargetContent(draft) || projection(draft).info.resumable;
 }
 
 /** Whether the run in memory can go on where it paused or stopped. The same test `sendTranslate` makes before each unit. */
@@ -122,7 +122,7 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
 /** An unfinished run may be retried independently. A new run may only
  * fill the locations the current manuscript still offers. */
 export function resumableTranslate(d: Draft): 'known' | null {
-  return d.target.trim() && projection(d).info.resumable ? 'known' : null;
+  return hasTargetContent(d) && projection(d).info.resumable ? 'known' : null;
 }
 
 /**
@@ -236,7 +236,7 @@ const translationKind = (kind: string) => (kind === 'noop' || kind === 'exact' |
 
 /** An input method composing in a box would write its own text over a change made now: wait until it has finished. */
 async function composed(host: WorkbenchHost, live: () => boolean): Promise<void> {
-  while (host.rt.composingSide && live()) await new Promise<void>(resolve => { host.clock.setTimeout(() => resolve(), 100); });
+  while ((host.rt.composingSide || host.rt.editorComposingSide) && live()) await new Promise<void>(resolve => { host.clock.setTimeout(() => resolve(), 100); });
 }
 
 export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void> {
@@ -538,7 +538,7 @@ function emptyTranslation(draft: Draft, staged = false, group?: HistoryGroup): D
 export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
   const { draft } = state;
-  if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !draft.source.trim()) return;
+  if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !hasSourceContent(draft)) return;
   const tmEntries = host.currentTmEntries();
   host.discardInFlight();
   host.setState({ notice: null, error: null, tmReceipt: null });
@@ -565,7 +565,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating)) return;
   const d = state.draft;
-  if (!d.source.trim()) return;
+  if (!hasSourceContent(d)) return;
   const tmEntries = host.currentTmEntries();
   if (tmEntries.length > 0 && projection(d).info.count > 1) {
     const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, false);

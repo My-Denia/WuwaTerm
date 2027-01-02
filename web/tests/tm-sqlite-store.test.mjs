@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createNodeEnvironment, NODE_ENVIRONMENT } from '../lib/runtime/node.js';
-import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION } from '../lib/runtime/tm-store.js';
+import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION, tmDatabasePathForPool } from '../lib/runtime/tm-store.js';
 import {
   MAX_TM_BYTES,
   serializeTranslationMemory,
@@ -804,6 +804,13 @@ test('a TM snapshot reads the committed version while another connection holds t
   } finally {
     writer.close();
     store.close();
+  }
+});
+
+test('openTmStore and tmDatabasePathForPool reject relative paths, NUL bytes, and non-strings', () => {
+  for (const bad of ['relative/tm.sqlite3', './tm.sqlite3', 'tm.sqlite3', '/tmp/bad\0tm.sqlite3', '', null, 123]) {
+    assert.throws(() => openTmStore(bad), /Invalid self-host/, `openTmStore must reject ${String(bad)}`);
+    assert.throws(() => tmDatabasePathForPool(bad), /Invalid self-host/, `tmDatabasePathForPool must reject ${String(bad)}`);
   }
 });
 

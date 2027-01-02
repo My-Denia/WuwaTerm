@@ -1,6 +1,6 @@
 'use client';
 
-import { isTranslated, pairingKnown } from '../../lib/draft-ownership';
+import { hasSourceContent, hasTargetContent, isTranslated, pairingKnown, sourceChars } from '../../lib/draft-ownership';
 
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
@@ -553,10 +553,10 @@ export function SemanticWorkbench(props: Props) {
     }
     return map;
   }, [panelActive, run, deferredDraft]);
-  const deferredSourceLength = useMemo(() => panelActive ? scalarLength(deferredSource) : 0, [panelActive, deferredSource]);
+  const deferredSourceLength = useMemo(() => panelActive ? sourceChars(deferredDraft) : 0, [panelActive, deferredDraft]);
   const translateBlankLong = useMemo(
-    () => deferredSourceLength > 2000 && !deferredTarget.trim() && !!deferredSource.trim(),
-    [deferredSourceLength, deferredSource, deferredTarget],
+    () => deferredSourceLength > 2000 && !hasTargetContent(deferredDraft) && hasSourceContent(deferredDraft),
+    [deferredSourceLength, deferredDraft],
   );
   // The controller reads the run for this answer: what it finished or left off counts as much as the texts.
   const resumableText = useMemo(

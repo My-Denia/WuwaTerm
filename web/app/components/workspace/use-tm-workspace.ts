@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRuntime, useRuntimeStore } from '../../../lib/runtime-provider';
 import { DICTIONARY_FRESH_TTL_MS, META_FRESH_TTL_MS } from '../../../lib/runtime-store';
 import {
@@ -10,7 +10,7 @@ import {
   tmConfirmBasis,
   tmDisplayMatchBasis,
 } from '../../../lib/tm-live-provenance';
-import { describeTmSegmentAlignment, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
+import { resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import {
   TM_ORIGIN_HUMAN,
@@ -43,15 +43,20 @@ function tmFingerprint(entries: readonly TmEntry[]): string {
   ]));
 }
 
+export type TmCursorStore = {
+  get: () => TmSegmentCursor | null;
+  set: (next: TmSegmentCursor | null | ((prev: TmSegmentCursor | null) => TmSegmentCursor | null)) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
 export function useTmWorkspace(options: {
   doc: WorkbenchController;
-  draft: Draft;
   resetSignal: number;
   latest: Snapshot | null;
   selfHosted: boolean;
   onFocusTarget: () => void;
 }) {
-  const { doc, draft, resetSignal, latest, selfHosted, onFocusTarget } = options;
+  const { doc, resetSignal, latest, selfHosted, onFocusTarget } = options;
   const runtime = useRuntimeStore();
   const { meta, dictionary } = useRuntime();
 
@@ -62,21 +67,41 @@ export function useTmWorkspace(options: {
   const [tmBatchBusy, setTmBatchBusy] = useState(false);
   const tmStorageVersionRef = useRef<string | null>(null);
   const [tmOpen, setTmOpen] = useState(false);
-  const [tmCursorState, setTmCursorState] = useState<{ resetSignal: number; cursor: TmSegmentCursor | null }>({
+  const cursorStateRef = useRef<{ resetSignal: number; cursor: TmSegmentCursor | null }>({
     resetSignal,
     cursor: null,
   });
+  const cursorListenersRef = useRef<Set<() => void>>(new Set());
   const [, setTmTtlVersion] = useState(0);
 
-  const tmCursor = tmCursorState.resetSignal === resetSignal ? tmCursorState.cursor : null;
-  const setTmCursor = useCallback((next: TmSegmentCursor | null | ((prev: TmSegmentCursor | null) => TmSegmentCursor | null)) => {
-    setTmCursorState(prev => {
-      const current = prev.resetSignal === resetSignal ? prev.cursor : null;
+  const tmCursorStore = useMemo<TmCursorStore>(() => ({
+    get() {
+      const liveReset = doc.getSnapshot().resetSignal;
+      return cursorStateRef.current.resetSignal === liveReset ? cursorStateRef.current.cursor : null;
+    },
+    set(next) {
+      const liveReset = doc.getSnapshot().resetSignal;
+      const prev = cursorStateRef.current;
+      const current = prev.resetSignal === liveReset ? prev.cursor : null;
       const resolved = typeof next === 'function' ? next(current) : next;
-      if (prev.resetSignal === resetSignal && prev.cursor === resolved) return prev;
-      return { resetSignal, cursor: resolved };
-    });
+      if (prev.resetSignal === liveReset && prev.cursor === resolved) return;
+      cursorStateRef.current = { resetSignal: liveReset, cursor: resolved };
+      for (const listener of cursorListenersRef.current) listener();
+    },
+    subscribe(listener) {
+      cursorListenersRef.current.add(listener);
+      return () => { cursorListenersRef.current.delete(listener); };
+    },
+  }), [doc]);
+
+  useEffect(() => {
+    if (cursorStateRef.current.resetSignal !== resetSignal) {
+      cursorStateRef.current = { resetSignal, cursor: null };
+      for (const listener of cursorListenersRef.current) listener();
+    }
   }, [resetSignal]);
+
+  const setTmCursor = tmCursorStore.set;
 
   const markTmSaved = useCallback((entries: readonly TmEntry[]) => {
     setTmSavedBaseline(entries.length === 0 ? null : tmFingerprint(entries));
@@ -86,17 +111,6 @@ export function useTmWorkspace(options: {
     () => !selfHosted && tmEntries.length > 0 && tmFingerprint(tmEntries) !== tmSavedBaseline,
     [selfHosted, tmEntries, tmSavedBaseline],
   );
-
-  const tmSegmentInput = useMemo(() => ({ draft, tmCursor }), [draft, tmCursor]);
-  const lagging = useDeferredValue(tmSegmentInput);
-  const deferredTmSegmentInput = lagging.draft === draft ? lagging : tmSegmentInput;
-  const activeTmSegment = useMemo(
-    () => resolveActiveSegment(deferredTmSegmentInput.draft, deferredTmSegmentInput.tmCursor),
-    [deferredTmSegmentInput],
-  );
-  const tmAlignmentStatus = useMemo(() => deferredTmSegmentInput === tmSegmentInput
-    ? describeTmSegmentAlignment(activeTmSegment) : { status: 'updating' as const },
-  [deferredTmSegmentInput, tmSegmentInput, activeTmSegment]);
 
   // Self-hosted instances load persisted confirmed TM entries from private `/api/tm` on mount;
   // public Cloudflare Web stays strictly in React page memory and never calls `/api/tm`.
@@ -327,13 +341,13 @@ export function useTmWorkspace(options: {
     };
   }, [selfHosted]);
 
-  const applyMemorySuggestion = useCallback((suggestionText: string) => {
-    if (doc.getSnapshot().draft !== deferredTmSegmentInput.draft || tmCursor !== deferredTmSegmentInput.tmCursor) return false;
-    if (!doc.applyMemorySuggestion(activeTmSegment.index, suggestionText)) return false;
-    setTmCursor({ kind: 'index', index: activeTmSegment.index });
+  const applyMemorySuggestion = useCallback((activeIndex: number, suggestionText: string, expectedDraft: Draft) => {
+    if (doc.getSnapshot().draft !== expectedDraft) return false;
+    if (!doc.applyMemorySuggestion(activeIndex, suggestionText)) return false;
+    setTmCursor({ kind: 'index', index: activeIndex });
     onFocusTarget();
     return true;
-  }, [doc, deferredTmSegmentInput, tmCursor, activeTmSegment.index, setTmCursor, onFocusTarget]);
+  }, [doc, setTmCursor, onFocusTarget]);
 
   const getTermPromoteContext = useCallback((direction: TmDirection, segmentIndex: number, source: string, target: string): {
     beforeTarget: string | null;
@@ -509,9 +523,8 @@ export function useTmWorkspace(options: {
     tmBatchBusy,
     tmOpen,
     setTmOpen,
+    tmCursorStore,
     setTmCursor,
-    activeTmSegment,
-    tmAlignmentStatus,
     tmDisplayBasis,
     tmDictionaryStatus,
     loadSelfhostTm,

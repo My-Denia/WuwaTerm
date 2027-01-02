@@ -5,7 +5,7 @@
 // coordinates over the LF-only editor buffer, keeps cross-line IME replacements
 // as one undo step, renders verified inline highlight decorations, and uses native
 // EditorSelection + EditorView.scrollIntoView (zero mirror DOM).
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import {
   Annotation,
   ChangeSet,
@@ -283,7 +283,7 @@ export type Cm6EditorHandle = EditorSurfaceHandle & {
   showStart(): void;
 };
 
-export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm6Editor(props, ref) {
+export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm6Editor(props, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   // Whether this box is following a draft: from the start of a translation until the reader scrolls or clicks in either box,
@@ -492,36 +492,44 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     const view = new EditorView({ state: createEditorState.current(), parent });
     viewRef.current = view;
     // Subscribe synchronously: React can skip intermediate deliveries in a batch.
-    const unsubscribe = doc.subscribeSelector(s => s.draft, (next, before) => {
-      const state = doc.getSnapshot();
-      if (submitting || state.resetSignal !== reset.current || next[side] === before[side]) return;
-      const receipt = summary(next);
-      const prev = summary(before);
-      const sameSession = prev && receipt && receipt.session === prev.session;
-      const native = sameSession && receipt !== prev && receipt.utf16?.filter(e => e.side === side);
-      const edits = sameSession && state.editorSplices?.base === before ? state.editorSplices.edits.filter(e => e.side === side) : undefined;
-      const length = before[side].length;
-      let changes: ChangeSet | undefined;
-      if (native && native.length) {
-        changes = ChangeSet.empty(length);
-        for (const { from_u16: from, to_u16: to, text: insert } of native) {
-          if (!(0 <= from && from <= to && to <= changes.newLength)) { changes = undefined; break; }
-          changes = changes.compose(ChangeSet.of({ from, to, insert }, changes.newLength));
+    const unsubscribe = doc.subscribeSelector(
+      s => ({ draft: s.draft, rev: side === 'source' ? s.sourceRevision : s.targetRevision, reset: s.resetSignal }),
+      (nextSlice, beforeSlice) => {
+        if (submitting || nextSlice.reset !== reset.current || nextSlice.rev === beforeSlice.rev) return;
+        const state = doc.getSnapshot();
+        const next = nextSlice.draft;
+        const before = beforeSlice.draft;
+        const receipt = summary(next);
+        const prev = summary(before);
+        const sameSession = prev && receipt && receipt.session === prev.session;
+        const native = sameSession && receipt !== prev && receipt.utf16?.filter(e => e.side === side);
+        const edits = sameSession && state.editorSplices?.base === before ? state.editorSplices.edits.filter(e => e.side === side) : undefined;
+        const u16Key = side === 'source' ? 'source_utf16' : 'target_utf16';
+        const length = prev ? prev.stats[u16Key] : before[side].length;
+        const nextLength = receipt ? receipt.stats[u16Key] : next[side].length;
+        let changes: ChangeSet | undefined;
+        if (native && native.length) {
+          changes = ChangeSet.empty(length);
+          for (const { from_u16: from, to_u16: to, text: insert } of native) {
+            if (!(0 <= from && from <= to && to <= changes.newLength)) { changes = undefined; break; }
+            changes = changes.compose(ChangeSet.of({ from, to, insert }, changes.newLength));
+          }
+        } else if (edits?.length) {
+          const at = offsets(before[side]);
+          if (edits.every(e => 0 <= e.start && e.start <= e.end && e.end <= at.length)) {
+            changes = ChangeSet.of(edits.map(e => ({ from: at.unit(e.start), to: at.unit(e.end), insert: e.text })).reverse(), length);
+          }
         }
-      } else if (edits?.length) {
-        const at = offsets(before[side]);
-        if (edits.every(e => 0 <= e.start && e.start <= e.end && e.end <= at.length)) {
-          changes = ChangeSet.of(edits.map(e => ({ from: at.unit(e.start), to: at.unit(e.end), insert: e.text })).reverse(), length);
+        if (changes?.newLength !== nextLength) changes = ChangeSet.of({ from: 0, to: length, insert: next[side] }, length);
+        if (pending) {
+          const mapped = pending.map(changes);
+          changes = changes.map(pending, true);
+          pending = mapped;
         }
-      }
-      if (changes?.newLength !== next[side].length) changes = ChangeSet.of({ from: 0, to: length, insert: next[side] }, length);
-      if (pending) {
-        const mapped = pending.map(changes);
-        changes = changes.map(pending, true);
-        pending = mapped;
-      }
-      view.dispatch({ changes, annotations: externalSync.of(true) });
-    });
+        view.dispatch({ changes, annotations: externalSync.of(true) });
+      },
+      (a, b) => a.draft === b.draft || (a.rev === b.rev && a.reset === b.reset),
+    );
     // Scrolling or clicking in either box says where the reader wants to look, so the draft is not followed past that.
     const panes = view.dom.closest('.editor-panes') ?? view.dom;
     const takeOverEvents = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
@@ -784,4 +792,4 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       hidden={!!props.hidden}
     />
   );
-});
+}));

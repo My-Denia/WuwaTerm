@@ -15,9 +15,10 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { openSession, query, replayText, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
+import { markSessionMutated, openSession, query, replayText, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
-  project, projection, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
+  hasSourceContent, hasSourceText, hasTargetContent, hasTargetText,
+  project, projection, readLiveText, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { captureChoiceBases, reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -169,6 +170,29 @@ function applyRanges(text: string, ranges: TypedChanges['ranges']) {
   return text;
 }
 
+const MAX_LAZY_DEPTH = 128;
+const lazyDepth = new WeakMap<Draft, number>();
+
+function defineLazyText(draft: Draft, side: 'source' | 'target', resolve: () => string) {
+  let compute: (() => string) | null = resolve;
+  const seal = (value: string) => {
+    compute = null;
+    Object.defineProperty(draft, side, { value, writable: true, enumerable: true, configurable: true });
+    return value;
+  };
+  Object.defineProperty(draft, side, {
+    enumerable: true, configurable: true,
+    get: () => seal(readLiveText(draft, side) ?? compute!()),
+    set: seal,
+  });
+}
+
+function copySide(from: Draft, to: Draft, side: 'source' | 'target') {
+  const desc = Object.getOwnPropertyDescriptor(from, side);
+  if (desc && 'value' in desc) to[side] = desc.value;
+  else defineLazyText(to, side, () => from[side]);
+}
+
 export function editText(
   host: WorkbenchHost, side: 'source' | 'target', rawValue: string | Omit<TypedChanges, 'base'>,
   options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges; changes?: readonly TextChange[] } = {},
@@ -176,16 +200,46 @@ export function editText(
   const state = host.getState();
   const { draft: before } = state;
   const direct = typeof rawValue !== 'string';
-  const value = direct ? applyRanges(before[side], rawValue.ranges) : toLf(rawValue);
-  let typed = direct ? { ...rawValue, base: before[side] } : rawValue === value ? options.typed : undefined;
   const composing = !!options.composing;
   const ime = host.rt.composingSide === side;
-  if (value === before[side] && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) {
-    if (ime && !composing) host.endTyping();
-    return;
-  }
   const session = host.session;
-  const next: Draft = { ...before, [side]: value, alignments: null };
+  const fastDirect = direct && !ime;
+  let value = '';
+  let typed: TypedChanges | undefined;
+  let unchangedText = false;
+  if (fastDirect) {
+    const { ranges, pasted } = rawValue;
+    if (!ranges.length) return;
+    if (ranges.every(r => r.to - r.from === r.insert.length)) {
+      const isBmp = session.isBmp(side);
+      unchangedText = ranges.every(r => r.from === r.to
+        || session.readSlice(side, isBmp ? r.from : session.utf16ToScalar(side, r.from), isBmp ? r.to : session.utf16ToScalar(side, r.to)) === r.insert);
+    }
+    if (unchangedText && !(pasted && ranges.some(r => r.to > r.from))) return;
+  } else {
+    value = direct ? applyRanges(before[side], rawValue.ranges) : toLf(rawValue);
+    typed = direct ? { ...rawValue, base: before[side] } : rawValue === value ? options.typed : undefined;
+    unchangedText = value === before[side];
+    if (unchangedText && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) {
+      if (ime && !composing) host.endTyping();
+      return;
+    }
+  }
+  const nextDepth = fastDirect ? (lazyDepth.get(before) ?? 0) + 1 : 0;
+  let next: Draft;
+  if (fastDirect) {
+    next = {} as Draft;
+    for (const s of ['source', 'target'] as const) {
+      if (s === side && !unchangedText) {
+        defineLazyText(next, s, () => applyRanges(before[s], rawValue.ranges));
+        lazyDepth.set(next, nextDepth);
+      } else copySide(before, next, s);
+    }
+    next.direction = before.direction;
+    next.alignments = null;
+  } else {
+    next = { ...before, [side]: value, alignments: null };
+  }
   const top = state.history.at(-1);
   let from = before;
   let semantic = state.semantic;
@@ -193,6 +247,7 @@ export function editText(
   if (ime && top?.kind === 'session') {
     // Intermediate candidates can unlink a paragraph. Native undo restores
     // its identity before applying the next candidate at the same occurrence.
+    markSessionMutated(session);
     const restored = session.undo();
     const { direction = before.direction, alignments = before.alignments, quickReply } = top.patch;
     from = { ...before, direction, alignments };
@@ -216,9 +271,14 @@ export function editText(
     }
   }
   if (options.changes) edits = options.changes.map(({ start, oldEnd, inserted }) => ({ side, start, end: oldEnd, text: inserted })).reverse();
-  const raw = typed?.base === from[side] && typed.ranges.length && (direct || applyRanges(typed.base, typed.ranges) === value)
-    ? typed.ranges.map(({ from, to, insert }) => ({ side, start: from, end: to, text: insert,
-      transfer: typed.transfer || undefined, pasted: typed.pasted })).reverse() : null;
+  const raw = fastDirect
+    ? rawValue.ranges.map(({ from: start, to: end, insert }) => ({
+      side, start, end, text: insert,
+      transfer: rawValue.transfer || undefined, pasted: rawValue.pasted,
+    })).reverse()
+    : typed?.base === from[side] && typed.ranges.length && (direct || applyRanges(typed.base, typed.ranges) === value)
+      ? typed.ranges.map(({ from: start, to: end, insert }) => ({ side, start, end, text: insert,
+        transfer: typed!.transfer || undefined, pasted: typed!.pasted })).reverse() : null;
   if (raw) edits = session.isBmp(side) ? raw : raw.map(e => ({
     ...e, start: session.utf16ToScalar(side, e.start), end: session.utf16ToScalar(side, e.end),
   }));
@@ -230,6 +290,7 @@ export function editText(
   if (side === 'source' && raw?.length === 1 && !next.direction) {
     editDirection(from, next, e.start === e.end ? '' : session.readSlice(side, e.start, e.end), e.text);
   }
+  const beforeHasSource = hasSourceText(before);
   const replacedSource = side === 'source' && splice?.start === 0 && splice.oldEnd === projection(from).stats.source_chars;
   const now = host.clock.now();
   const typing = host.rt.lastTyping;
@@ -244,9 +305,17 @@ export function editText(
     ? session.editUtf16(side, raw[0].start, raw[0].end, e.text, { coalesce: !!adjacent && !group, pasted: e.pasted })
     : session.editBatch(raw, false, 'utf16')
     : session.editBatch(edits);
-  if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
+  if (side === 'source' && beforeHasSource && !unchangedText && state.workspaceMode === 'manuscript'
     && (!step.stats.source_non_ws_chars || replacedSource)) next.direction = null;
   project(next, session, step, projection(from).restoredProtection);
+  if (fastDirect && nextDepth >= MAX_LAZY_DEPTH) {
+    next[side] = session.readText(side);
+    const otherSide = side === 'source' ? 'target' : 'source';
+    if (!('value' in (Object.getOwnPropertyDescriptor(next, otherSide) ?? {}))) {
+      next[otherSide] = session.readText(otherSide);
+    }
+    lazyDepth.delete(next);
+  }
   const crlf = options.eol === '\r\n' || (!direct && rawValue.includes('\r\n'));
   const patch = priorFields(state, next);
   if (crlf) Object.assign(patch, { sourceEol: state.sourceEol, targetEol: state.targetEol });
@@ -282,9 +351,11 @@ export function editText(
     generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
+    sourceRevision: side === 'source' && !unchangedText ? state.sourceRevision + 1 : state.sourceRevision,
+    targetRevision: side === 'target' && !unchangedText ? state.targetRevision + 1 : state.targetRevision,
     ...(crlf
       ? side === 'source'
-        ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
+        ? { sourceEol: '\r\n' as const, ...(!hasTargetText(before) ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }
       : {}),
     editorSplices: !direct && !ime ? { base: before, edits } : undefined,
@@ -855,7 +926,7 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
   const { draft } = host.getState();
   const { source, target } = draft;
   const direction = directionOf(draft);
-  const validInput = !!source.trim() && !!target.trim() && !isLong(draft);
+  const validInput = hasSourceContent(draft) && hasTargetContent(draft) && !isLong(draft);
   if (!validInput || options.reviewsClosed) return;
 
   const { latest, submitted, ready } = reviewSelection(host.getState());
@@ -1051,7 +1122,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   const { source, target, alignments } = draft;
   const direction = directionOf(draft);
   if (
-    !source.trim()
+    !hasSourceContent(draft)
     || phase === 'loading'
     || translating
     || tmPreparing
@@ -1060,8 +1131,9 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   ) return;
   // The same unit plan applies to a reopened file, a fresh edit and an undo.
   // Replacing means the user explicitly chose the whole manuscript.
-  const replace = !!target.trim() && !!options.replace;
-  const priorQuick = !!target.trim() && state.quickReply !== undefined;
+  const hasTarget = hasTargetContent(draft);
+  const replace = hasTarget && !!options.replace;
+  const priorQuick = hasTarget && state.quickReply !== undefined;
   const doc = projection(draft);
   if (!allowsSingleRequestTranslation({
     source,
@@ -1127,7 +1199,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     show({});
     // Core trims a draft; the checked text keeps the source's leading blank lines.
     const lead = source.slice(0, source.length - source.trimStart().length);
-    const ticket = host.rt.translationNumber.take(draft, startEpoch, !!target.trim());
+    const ticket = host.rt.translationNumber.take(draft, startEpoch, hasTarget);
     const result = await translateDocument(host.streamPost, body, abort.signal, {
       start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
       unit: () => show({ stage: 'translating' }),

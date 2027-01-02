@@ -1,5 +1,5 @@
 import { directionOf } from './direction.js';
-import { projection, summary } from './draft-ownership.ts';
+import { hasTargetContent, projection, summary } from './draft-ownership.ts';
 import { sha256Hex } from './review-report.js';
 import type { Draft } from './workbench-model.ts';
 
@@ -79,7 +79,7 @@ export function translationNumber(keep: boolean) {
     // replacement is retryable only against the same original on both sides.
     const key = replacing ? `replace.${direction}.${sha256Hex(JSON.stringify([id, draft.source, draft.target]))}`
       : `doc.${direction}.${id}`;
-    const blank = !draft.target.trim();
+    const blank = !hasTargetContent(draft);
     const paste = !epoch && blank ? draft.source : undefined;
     let prior = entries.get(key);
     if (!prior && paste) {

@@ -285,6 +285,19 @@ test('the in-page home link does not open the leave dialog', async ({ page }) =>
   await expectEditorValue(page, '#review-source', '只在此页。');
 });
 
+test('Ctrl/Meta click on a navigation link does not open the leave dialog', async ({ page, context }) => {
+  await open(page);
+  await fillEditor(page, '#review-source', '只在此页。');
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  const popup = context.waitForEvent('page');
+  await page.getByRole('link', { name: '隐私说明' }).first().click({ modifiers: [modifier] });
+  const newTab = await popup;
+  await expect(newTab).toHaveURL(/\/privacy$/);
+  await newTab.close();
+  await expect(leaveDialog(page)).toHaveCount(0);
+  await expectEditorValue(page, '#review-source', '只在此页。');
+});
+
 test('unexported personal termbase, public TM, and review-later queue guard leaving with zero browser storage', async ({ page }) => {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;

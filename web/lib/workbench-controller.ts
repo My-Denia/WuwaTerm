@@ -12,10 +12,10 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { projection, summary, releaseSession, editedByHand, canTranslatePart, translationKeys, translationPart } from './draft-ownership.ts';
+import { projection, summary, releaseSession, editedByHand, canTranslatePart, hasTargetContent, sourceChars, translationKeys, translationPart } from './draft-ownership.ts';
 import type { ManuscriptSessionHandle, PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
-import { scalarLength, type TypedChanges } from './text-offsets.js';
+import type { TypedChanges } from './text-offsets.js';
 import { captureChoiceBases, emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
@@ -264,6 +264,7 @@ export class WorkbenchController {
       lastTyping: null,
       future: [],
       composingSide: null,
+      editorComposingSide: null,
       documentEpoch: 0,
       reconcileGeneration: 0,
       capabilitiesAbort: null,
@@ -431,6 +432,7 @@ export class WorkbenchController {
   dispose(): void {
     this.rt.disposed = true;
     this.endTyping();
+    this.rt.editorComposingSide = null;
     this.stopDocumentWork();
     releaseSession(this.state.draft, this.active);
     this.active = undefined;
@@ -474,13 +476,14 @@ export class WorkbenchController {
     const prev = this.state;
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
-      carryDirection(prev.draft, update.draft);
+      const sameSource = update.sourceRevision !== undefined ? update.sourceRevision === prev.sourceRevision : undefined;
+      carryDirection(prev.draft, update.draft, sameSource);
       if (!('quickReply' in patch)) patch.quickReply = undefined;
       patch.editorSplices = update.editorSplices;
-      if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
+      if (update.sourceRevision === undefined && update.draft.source !== prev.draft.source) {
         patch.sourceRevision = prev.sourceRevision + 1;
       }
-      if (update.draft.target !== prev.draft.target && update.targetRevision === undefined) {
+      if (update.targetRevision === undefined && update.draft.target !== prev.draft.target) {
         patch.targetRevision = prev.targetRevision + 1;
       }
     }
@@ -520,7 +523,7 @@ export class WorkbenchController {
     const pair = this.rt.pairRequest;
     if (!revoked && (next.draft === prev.draft || (!pair && next.run.kind !== 'translate'))) return;
     const directionChanged = directionOf(next.draft) !== directionOf(prev.draft);
-    const textChanged = directionChanged || next.draft.source !== prev.draft.source;
+    const textChanged = directionChanged || next.sourceRevision !== prev.sourceRevision;
     if (pair && (revoked || directionChanged || (next.draft !== prev.draft && !pair.current(next.draft)))) {
       pair.abort();
       this.setState({ notice: 'sem:segmentChanged' });
@@ -597,6 +600,7 @@ export class WorkbenchController {
   private replaceDocumentState(nextPatch: Partial<WorkbenchSnapshot>, nextSemantic: SemanticState): void {
     const previousStructured = this.state.structuredFormat;
     this.endTyping();
+    this.rt.editorComposingSide = null;
     this.rt.columnChangeAttempt += 1;
     this.stopDocumentWork();
 
@@ -939,7 +943,7 @@ export class WorkbenchController {
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
   setComposition(side: 'source' | 'target', active: boolean) {
-    if (active || this.rt.composingSide === side) this.rt.composingSide = active ? side : null;
+    if (active || this.rt.editorComposingSide === side) this.rt.editorComposingSide = active ? side : null;
   }
   editText(side: 'source' | 'target', value: string | Omit<TypedChanges, 'base'>, options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
@@ -1068,8 +1072,8 @@ export class WorkbenchController {
       if (!part?.targetSpan || !canTranslatePart(draft, part)) return false;
       return this.retranslationReplaces(part) > 0 || editedByHand(draft, part.sourceSpan, part.targetSpan);
     }
-    return !!draft.target.trim() && (this.retranslationReplaces() > 0
-      || (this.state.quickReply === undefined && (scalarLength(draft.source) > 2000 || editedByHand(draft))));
+    return hasTargetContent(draft) && (this.retranslationReplaces() > 0
+      || (this.state.quickReply === undefined && (sourceChars(draft) > 2000 || editedByHand(draft))));
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
@@ -1082,7 +1086,7 @@ export class WorkbenchController {
     if (pool.data.translations.remaining && pool.data.characters.remaining) return false;
     const draft = this.state.draft;
     if (view && view !== 'resume') return !this.pendingPairs(draft, [view]).has(view);
-    return !this.rt.translationNumber.pending(draft, this.rt.documentEpoch, view !== 'resume' && !!draft.target.trim());
+    return !this.rt.translationNumber.pending(draft, this.rt.documentEpoch, view !== 'resume' && hasTargetContent(draft));
   }
 
   pendingPairs(draft: Draft, views: readonly (PairView | TranslationPart)[]) {

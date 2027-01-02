@@ -5,7 +5,7 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { projection, readCore, sameOwnershipForPairing } from './draft-ownership.ts';
+import { projection, readCore, sameOwnershipForPairing, summary } from './draft-ownership.ts';
 import { offsets, scalarLength, scalarSlice as slice, sliceEquals } from './text-offsets.js';
 import {
   MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId,
@@ -217,6 +217,8 @@ export const isAmbiguousMention = (f: { reason?: unknown } | null | undefined): 
 
 /** The native plan respects both the character and confirmed-row limits of a single check. */
 export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): boolean {
+  const view = summary(draft);
+  if (view) return view.info.segmented;
   return (!!draft.source || !!draft.target) && projection(draft).info.segmented;
 }
 
@@ -658,7 +660,7 @@ export function applyReviewEdit(
   after: Draft,
   splices?: DraftEditSplices,
 ): LongState {
-  if (before === after || (before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
+  if (before === after || (!splices && before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
     && sameOwnershipForPairing(before, after))) return long;
   const history = [...long.history];
   if (!isLong(after)) {
@@ -674,7 +676,7 @@ export function applyReviewEdit(
   const priorDoc = old.length ? projection(before) : null;
   const shared = priorDoc?.session === doc.session;
   const { items } = segmentInputs(after);
-  const edits = reviewEdits(before.source, after.source, splices?.source);
+  const edits = splices ? reviewEdits('', '', splices.source ?? []) : reviewEdits(before.source, after.source);
   const delta = doc.review;
   const local = delta && !delta.window_structural_change && delta.window_count === old.length
     && delta.window_count === items.length && sameDirection && shared;
