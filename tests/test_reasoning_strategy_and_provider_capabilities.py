@@ -391,7 +391,8 @@ def test_direct_sentence_translator_stays_on_default_profile_while_runtime_entri
     assert app_translator._provider_profile == OPENAI_REASONING_PROVIDER_PROFILE
     out_app, _, _ = _run_with_translator(app_translator, lambda t: t.translate_async("你好世界。", to_chinese=False))
     assert out_app == "Hello." and app_llm.calls == 1
-    assert app_llm.body(0).get("reasoning_effort") == "medium" and "thinking" not in app_llm.body(0)
+    assert app_llm.body(0).get("reasoning_effort") == "medium"
+    assert "thinking" not in app_llm.body(0) and "temperature" not in app_llm.body(0)
 
     api_app = create_app(ApiSettings(db_path=db_path, device_db_path=tmp_path / "devices.db"))
     try:

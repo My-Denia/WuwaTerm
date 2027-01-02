@@ -28,6 +28,7 @@ ThinkingProtocol = Literal[
     "openai_reasoning_effort",
     "omit_all",
 ]
+MaxTokensField = Literal["max_tokens", "max_completion_tokens"]
 
 PROVIDER_PROFILE_ENV = "WUWATERM_PROVIDER_PROFILE"
 CONCRETE_THINKING_MODES: tuple[ConcreteThinkingMode, ...] = (
@@ -39,6 +40,7 @@ _CONCRETE_BY_VALUE: dict[str, ConcreteThinkingMode] = {
 _THINKING_PROTOCOLS = frozenset(
     {"deepseek_thinking_and_reasoning_effort", "openai_reasoning_effort", "omit_all"}
 )
+_MAX_TOKENS_FIELDS = frozenset({"max_tokens", "max_completion_tokens"})
 _KNOWN_WIRE_EFFORTS = frozenset({"disabled", "none", "off", "low", "medium", "high", "omit"})
 
 
@@ -83,10 +85,12 @@ class EffortResolution:
 
 @dataclass(frozen=True)
 class ProviderProfile:
-    """Wire protocol for sending reasoning controls to an OpenAI-compatible gateway."""
+    """Wire protocol for sending model parameters to an OpenAI-compatible gateway."""
 
     name: str = "openai_compatible_deepseek"
     thinking_protocol: ThinkingProtocol = "deepseek_thinking_and_reasoning_effort"
+    max_tokens_field: MaxTokensField = "max_tokens"
+    supports_temperature: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -97,6 +101,8 @@ class ProviderProfile:
             raise ValueError("provider profile name must be valid UTF-8") from exc
         if self.thinking_protocol not in _THINKING_PROTOCOLS:
             raise ValueError(f"unknown thinking_protocol {self.thinking_protocol!r}")
+        if self.max_tokens_field not in _MAX_TOKENS_FIELDS:
+            raise ValueError(f"unknown max_tokens_field {self.max_tokens_field!r}")
 
     def resolve_effort(self, mode: ConcreteThinkingMode) -> EffortResolution:
         """Resolve ``mode`` into provider wire fields and queryable metadata."""
@@ -124,15 +130,44 @@ class ProviderProfile:
         """Map a concrete thinking mode onto provider-specific JSON fields."""
         return self.resolve_effort(mode).extra_body
 
+    def effective_temperature(self, temperature: float | None = 0) -> float | None:
+        """Return ``temperature`` if supported by this profile, else ``None`` to omit it."""
+        return temperature if self.supports_temperature else None
+
+    def apply_request_options(
+        self,
+        *,
+        max_tokens: int | None = None,
+        temperature: float | None = 0,
+        extra_body: dict[str, Any] | None = None,
+    ) -> tuple[float | None, int | None, dict[str, Any]]:
+        """Map ``temperature`` and ``max_tokens`` onto this profile's wire parameters."""
+        eff_temp = self.effective_temperature(temperature)
+        merged = dict(extra_body) if extra_body else {}
+        if max_tokens is None:
+            return eff_temp, None, merged
+        if self.max_tokens_field == "max_tokens":
+            return eff_temp, max_tokens, merged
+        merged[self.max_tokens_field] = max_tokens
+        return eff_temp, None, merged
+
     def to_identity_dict(self) -> dict[str, Any]:
         """Stable identity dictionary for the translation cache key."""
-        return {"name": self.name, "thinking_protocol": self.thinking_protocol}
+        return {
+            "name": self.name,
+            "thinking_protocol": self.thinking_protocol,
+            "max_tokens_field": self.max_tokens_field,
+            "supports_temperature": self.supports_temperature,
+        }
 
 
 DEFAULT_PROVIDER_PROFILE = ProviderProfile()
 DEEPSEEK_PROVIDER_PROFILE = DEFAULT_PROVIDER_PROFILE
 OPENAI_REASONING_PROVIDER_PROFILE = ProviderProfile(
-    name="openai_reasoning", thinking_protocol="openai_reasoning_effort"
+    name="openai_reasoning",
+    thinking_protocol="openai_reasoning_effort",
+    max_tokens_field="max_completion_tokens",
+    supports_temperature=False,
 )
 OMIT_ALL_PROVIDER_PROFILE = ProviderProfile(
     name="omit_all", thinking_protocol="omit_all"

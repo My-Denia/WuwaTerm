@@ -887,7 +887,7 @@ class TranslationRequestSpec:
 
     model: str
     messages: tuple[dict[str, str], ...]
-    temperature: float
+    temperature: float | None
     extra_body: dict[str, Any]
     timeout_seconds: float | None
     direction: Direction
@@ -943,8 +943,9 @@ class TranslationRequestSpec:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [dict(message) for message in self.messages],
-            "temperature": self.temperature,
         }
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
         for key, value in self.extra_body.items():
             if key in payload:
                 raise ValueError(f"extra_body may not replace {key}")
@@ -954,6 +955,8 @@ class TranslationRequestSpec:
     def transport_options(self) -> dict[str, Any]:
         """Keyword arguments for ``llm_transport.post_chat_completion``."""
         options: dict[str, Any] = {}
+        if self.temperature is None:
+            options["temperature"] = None
         if self.extra_body:
             options["extra_body"] = dict(self.extra_body)
         if self.timeout_seconds is not None:
@@ -985,11 +988,11 @@ def build_translation_request_spec(
     effort_resolution = provider_profile.resolve_effort(thinking_mode)
     extra_body = dict(effort_resolution.extra_body)
     if max_tokens is not None:
-        extra_body["max_tokens"] = max_tokens
+        extra_body[provider_profile.max_tokens_field] = max_tokens
     return TranslationRequestSpec(
         model=resolved_model,
         messages=messages,
-        temperature=0,
+        temperature=provider_profile.effective_temperature(0),
         extra_body=extra_body,
         timeout_seconds=timeout_override,
         direction=plan.direction,

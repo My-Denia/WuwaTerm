@@ -199,11 +199,14 @@ Optional LLM environment variables:
 - `WUWATERM_LLM_MAX_CONCURRENCY`, default `4`, range `1..64`; max
   in-flight LLM calls.
 - `WUWATERM_PROVIDER_PROFILE`, optional built-in provider profile controlling
-  how thinking modes map onto outbound wire fields (default `deepseek` /
-  `openai_compatible_deepseek`: `disabled` -> `thinking: {"type": "disabled"}`,
-  `low` -> `low`, `medium`/`high` -> `high`, `omit` -> no reasoning fields;
-  `openai` / `openai_reasoning`: `low`/`medium`/`high` -> `reasoning_effort`,
-  `disabled`/`omit` -> no fields; `omit_all`: never sends reasoning fields).
+  how thinking modes and output parameters map onto outbound wire fields
+  (default `deepseek` / `openai_compatible_deepseek`: `disabled` ->
+  `thinking: {"type": "disabled"}`, `low` -> `low`, `medium`/`high` -> `high`,
+  `omit` -> no reasoning fields, `max_tokens`, `temperature: 0`; `openai` /
+  `openai_reasoning`: `low`/`medium`/`high` -> `reasoning_effort`,
+  `disabled`/`omit` -> no reasoning fields, `max_completion_tokens`, omits
+  `temperature`; `omit_all`: never sends reasoning fields, `max_tokens`,
+  `temperature: 0`).
 - `WUWATERM_TRANSLATION_THINKING_ZH_EN` (requests translating Chinese into
   English) and `WUWATERM_TRANSLATION_THINKING_EN_ZH` (English into Chinese),
   defaulting to `disabled` in both directions; `disabled`, `low`, `medium`,

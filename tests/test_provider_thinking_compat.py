@@ -16,7 +16,23 @@ from tests.test_api import bearer, build_client_app, issue_device
 from wuwaterm import llm_transport as lt
 from wuwaterm.application import TranslationJob, translate_request_async
 from wuwaterm.db import connect, initialize
+from wuwaterm.provider_capabilities import (
+    OMIT_ALL_PROVIDER_PROFILE,
+    OPENAI_REASONING_PROVIDER_PROFILE,
+)
+from wuwaterm.review import ReviewCoverage, ReviewDictionary, ReviewReport
+from wuwaterm.semantic_review import (
+    SEMANTIC_MAX_OUTPUT_TOKENS_REASONING,
+    SemanticReviewJob,
+    resolve_semantic_review_request_options,
+    review_segment,
+)
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.translation_plan import (
+    RequestPolicy,
+    TranslationPlan,
+    build_translation_request_spec,
+)
 from wuwaterm_api.errors import MESSAGE_BY_CODE
 
 
@@ -193,6 +209,177 @@ def test_plain_response_isolates_reasoning_content(provider, empty_db):
         },
     )
     assert translate(empty_db) == ANSWER
+
+
+def test_openai_reasoning_translation_succeeds_on_first_post_without_400_probing():
+    sent: list[dict] = []
+
+    def strict_openai_reasoning(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        for forbidden in ("thinking", "max_tokens", "temperature"):
+            if forbidden in body:
+                return httpx.Response(
+                    400, json={"error": {"code": "unsupported_parameter", "param": forbidden}}
+                )
+        return httpx.Response(200, json={"choices": [{"message": {"content": ANSWER}}]})
+
+    cfg = lt.LlmRuntimeConfig(
+        base_url="https://openai.example.invalid/v1",
+        api_key="sk-synthetic-openai",
+        model="o4-mini",
+    )
+    plan = TranslationPlan(
+        source_text=SOURCE, prepared_text=SOURCE, locked_text=SOURCE,
+        locks=(), references=(), to_chinese=False,
+    )
+
+    async def go() -> tuple[str, str, dict, dict]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(strict_openai_reasoning)) as client:
+            med_spec = build_translation_request_spec(
+                plan,
+                policy=RequestPolicy(configured_thinking_zh_en="medium"),
+                provider_profile=OPENAI_REASONING_PROVIDER_PROFILE,
+                max_tokens=2048,
+                llm_config=cfg,
+            )
+            out_med = await lt.post_chat_completion(
+                client,
+                [dict(m) for m in med_spec.messages],
+                purpose=med_spec.purpose,
+                llm_config=cfg,
+                **med_spec.transport_options(),
+            )
+            dis_spec = build_translation_request_spec(
+                plan,
+                policy=RequestPolicy(configured_thinking_zh_en="disabled"),
+                provider_profile=OPENAI_REASONING_PROVIDER_PROFILE,
+                llm_config=cfg,
+            )
+            out_dis = await lt.post_chat_completion(
+                client,
+                [dict(m) for m in dis_spec.messages],
+                purpose=dis_spec.purpose,
+                llm_config=cfg,
+                **dis_spec.transport_options(),
+            )
+            return out_med, out_dis, med_spec.wire_payload(), dis_spec.wire_payload()
+
+    out_med, out_dis, med_wire, dis_wire = asyncio.run(go())
+    assert out_med == out_dis == ANSWER
+    assert len(sent) == 2
+    assert sent[0] == med_wire
+    assert sent[0]["max_completion_tokens"] == 2048
+    assert sent[0]["reasoning_effort"] == "medium"
+    assert all(k not in sent[0] for k in ("thinking", "max_tokens", "temperature"))
+    assert sent[1] == dis_wire
+    assert all(k not in sent[1] for k in ("thinking", "reasoning_effort", "max_tokens", "temperature"))
+
+
+@pytest.mark.parametrize(
+    ("profile", "forbidden_keys", "expected_fields"),
+    [
+        pytest.param(
+            OPENAI_REASONING_PROVIDER_PROFILE,
+            ("thinking", "max_tokens", "temperature"),
+            {
+                "max_completion_tokens": SEMANTIC_MAX_OUTPUT_TOKENS_REASONING,
+                "reasoning_effort": "low",
+                "response_format": {"type": "json_object"},
+            },
+            id="openai_reasoning",
+        ),
+        pytest.param(
+            OMIT_ALL_PROVIDER_PROFILE,
+            ("thinking", "reasoning_effort", "max_completion_tokens"),
+            {
+                "max_tokens": SEMANTIC_MAX_OUTPUT_TOKENS_REASONING,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+            },
+            id="omit_all",
+        ),
+    ],
+)
+def test_semantic_review_follows_provider_profile_on_first_post(
+    empty_db, profile, forbidden_keys, expected_fields
+):
+    sent: list[dict] = []
+
+    def strict_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        for forbidden in forbidden_keys:
+            if forbidden in body:
+                return httpx.Response(
+                    400, json={"error": {"code": "unsupported_parameter", "param": forbidden}}
+                )
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": '{"issues": []}'}}]}
+        )
+
+    cfg = lt.LlmRuntimeConfig(
+        base_url="https://provider.example.invalid/v1",
+        api_key="sk-synthetic-review",
+        model="strict-model",
+    )
+    job = SemanticReviewJob(
+        source=SOURCE, target=ANSWER, direction="en", explain_language="en"
+    )
+    empty_report = ReviewReport(
+        source_revision="0" * 64,
+        target_revision="1" * 64,
+        rule_version="review-v2",
+        dictionary=ReviewDictionary(
+            schema_version="2", source_commit="test", term_count=0, revision="2" * 64
+        ),
+        coverage=ReviewCoverage(evaluated=0, not_evaluated=0, rules=()),
+        findings=(),
+        matcher_revision="3" * 64,
+    )
+
+    async def go() -> tuple[str, str]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(strict_handler)) as client:
+            direct = await review_segment(
+                job,
+                request_id="req-direct",
+                term_reviewer=lambda _s, _t, _d: empty_report,
+                llm_config=cfg,
+                provider_profile=profile,
+                client=client,
+            )
+        translator = SentenceTranslator(
+            empty_db,
+            provider_profile=profile,
+            llm_transport=httpx.MockTransport(strict_handler),
+            llm_config=cfg,
+        )
+        try:
+            max_tokens, extra_body, timeout_s, resp_fmt = (
+                resolve_semantic_review_request_options(cfg, provider_profile=profile)
+            )
+            via_translator = await translator.complete_chat_async(
+                [{"role": "user", "content": "review"}],
+                purpose="semantic_review",
+                max_tokens=max_tokens,
+                response_format=resp_fmt,
+                extra_body=extra_body,
+                timeout_seconds=timeout_s,
+                llm_config=cfg,
+            )
+        finally:
+            await translator.aclose()
+        return direct.status, via_translator
+
+    status, via_translator = asyncio.run(go())
+    assert status == "complete"
+    assert via_translator == '{"issues": []}'
+    assert len(sent) == 2  # exactly 1 POST per entrypoint, zero 400 retries
+    for body in sent:
+        for key in forbidden_keys:
+            assert key not in body
+        for key, value in expected_fields.items():
+            assert body[key] == value
 
 
 @pytest.mark.parametrize(

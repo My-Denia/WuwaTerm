@@ -750,7 +750,7 @@ async def post_chat_completion(
     *,
     purpose: str,
     model: str | None = None,
-    temperature: float = 0,
+    temperature: float | None = 0,
     max_tokens: int | None = None,
     response_format: dict | None = None,
     model_env: str | None = None,
@@ -774,8 +774,9 @@ async def post_chat_completion(
     payload: dict[str, Any] = {
         "model": model if model is not None else resolved_model,
         "messages": messages,
-        "temperature": temperature,
     }
+    if temperature is not None:
+        payload["temperature"] = temperature
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     if response_format is not None:
