@@ -19,7 +19,7 @@ import {
   utf16ToScalar,
 } from '../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../lib/review-report.js';
-import { matchingSave, rememberSave } from '../lib/workbench-store.ts';
+import { matchingSave, rememberSave, saveMarker } from '../lib/workbench-store.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
 import { sha256Hex } from '../lib/review-report.js';
@@ -725,6 +725,63 @@ test('a coalesced edit cannot reuse a saved step and equal-length, IME, and undo
   assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
   assert.equal(calls, 0);
   doc.dispose();
+});
+
+test('multi-slot save markers keep Rust saved_state_rev accurate when clearing or undoing across slots', () => {
+  // 1. local@rev1 + download@rev2 (live): clearing local must not clear download's live saved mark.
+  const doc1 = createWorkbenchController();
+  doc1.editText('source', { ranges: [{ from: 0, to: 0, insert: '甲' }] });
+  const { session: s1 } = projection(doc1.getSnapshot().draft);
+  rememberSave(doc1.getSnapshot(), 'local', 'local-1');
+  assert.equal(s1.isDirty(), false);
+  doc1.editText('source', { ranges: [{ from: 1, to: 1, insert: '乙' }] });
+  rememberSave(doc1.getSnapshot(), 'download', 'dl-2');
+  assert.equal(s1.isDirty(), false);
+  rememberSave(doc1.getSnapshot(), 'local', null);
+  assert.equal(s1.isDirty(), false);
+  assert.equal(matchingSave(doc1.getSnapshot(), null, 'dl-2', 'local-1'), 'dl-2');
+  doc1.dispose();
+
+  // 2. import@rev0 + local@rev1: undoing back to rev0 and clearing local must re-anchor saved_state_rev to rev0.
+  const doc2 = createWorkbenchController();
+  const { session: s2 } = projection(doc2.getSnapshot().draft);
+  rememberSave(doc2.getSnapshot(), 'import', 'imp-0');
+  assert.equal(s2.isDirty(), false);
+  doc2.editText('source', { ranges: [{ from: 0, to: 0, insert: '今' }] });
+  rememberSave(doc2.getSnapshot(), 'local', 'local-1');
+  assert.equal(s2.isDirty(), false);
+  doc2.undo();
+  assert.equal(matchingSave(doc2.getSnapshot(), 'imp-0', null, 'local-1'), 'imp-0');
+  rememberSave(doc2.getSnapshot(), 'local', null);
+  assert.equal(s2.isDirty(), false);
+  assert.equal(matchingSave(doc2.getSnapshot(), 'imp-0', null, 'local-1'), 'imp-0');
+  doc2.dispose();
+
+  // 3. download@rev1 + local@rev2 -> edit to rev3 -> clear download -> undo to rev2 must stay clean.
+  const doc3 = createWorkbenchController();
+  doc3.editText('source', { ranges: [{ from: 0, to: 0, insert: '一' }] });
+  const { session: s3 } = projection(doc3.getSnapshot().draft);
+  rememberSave(doc3.getSnapshot(), 'download', 'dl-1');
+  doc3.editText('source', { ranges: [{ from: 1, to: 1, insert: '二' }] });
+  rememberSave(doc3.getSnapshot(), 'local', 'local-2');
+  doc3.editText('source', { ranges: [{ from: 2, to: 2, insert: '三' }] });
+  assert.equal(s3.isDirty(), true);
+  rememberSave(doc3.getSnapshot(), 'download', null);
+  assert.equal(s3.isDirty(), true);
+  doc3.undo();
+  assert.equal(s3.isDirty(), false);
+  assert.equal(matchingSave(doc3.getSnapshot(), null, 'dl-1', 'local-2'), 'local-2');
+
+  // 4. Overwriting the sole holder of markedRev with a non-live marker clears Rust saved_state_rev.
+  const staleMarker = saveMarker(doc3.getSnapshot());
+  doc3.editText('source', { ranges: [{ from: 2, to: 2, insert: '四' }] });
+  rememberSave(doc3.getSnapshot(), 'local', 'local-3');
+  assert.equal(s3.isDirty(), false);
+  doc3.editText('source', { ranges: [{ from: 3, to: 3, insert: '五' }] });
+  rememberSave(doc3.getSnapshot(), 'local', 'local-stale', staleMarker);
+  doc3.undo();
+  assert.equal(s3.isDirty(), true);
+  doc3.dispose();
 });
 
 test('workbench controller, model, editor and worker modules have zero React imports', () => {

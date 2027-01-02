@@ -681,23 +681,49 @@ export function saveMarker(input: SaveInput) {
 }
 
 type SaveKind = 'import' | 'download' | 'local';
-const markers = new WeakMap<ManuscriptSessionHandle, Partial<Record<SaveKind, { hash: string; matches: ReturnType<typeof saveMarker> }>>>();
+type SaveEntry = { hash: string; matches: ReturnType<typeof saveMarker> };
+type SaveRecord = { slots: Partial<Record<SaveKind, SaveEntry>>; markedRev: number | null };
+const markers = new WeakMap<ManuscriptSessionHandle, SaveRecord>();
 
 export function rememberSave(input: SaveInput, kind: SaveKind, hash: string | null, matches = saveMarker(input)) {
   const session = summary(input.draft)?.session;
   if (!session) return;
-  const next = { ...markers.get(session) };
+  const prev = markers.get(session);
+  const slots: Partial<Record<SaveKind, SaveEntry>> = { ...prev?.slots };
+  let markedRev = prev?.markedRev ?? null;
+  const replaced = slots[kind];
+  const hasRev = (rev: number) => Object.values(slots).some(e => e?.matches.stateRev === rev);
+
   if (!hash) {
-    const removed = next[kind];
-    delete next[kind];
-    markers.set(session, next);
-    if (removed && isDraftLive(input.draft)
-      && !Object.values(next).some(e => e?.matches.stateRev === removed.matches.stateRev)) session.clearSaved();
+    delete slots[kind];
+    if (isDraftLive(input.draft)) {
+      const liveRev = session.stateRev();
+      if (hasRev(liveRev)) {
+        if (markedRev !== liveRev) {
+          session.markSaved();
+          markedRev = liveRev;
+        }
+      } else if (replaced && markedRev === replaced.matches.stateRev && !hasRev(markedRev)) {
+        session.clearSaved();
+        markedRev = null;
+      }
+    }
+    markers.set(session, { slots, markedRev });
     return;
   }
-  next[kind] = { hash, matches };
-  markers.set(session, next);
-  if (isDraftLive(input.draft) && session.stateRev() === matches.stateRev) session.markSaved();
+
+  slots[kind] = { hash, matches };
+  if (isDraftLive(input.draft)) {
+    const liveRev = session.stateRev();
+    if (liveRev === matches.stateRev) {
+      session.markSaved();
+      markedRev = matches.stateRev;
+    } else if (replaced && markedRev === replaced.matches.stateRev && !hasRev(markedRev)) {
+      session.clearSaved();
+      markedRev = null;
+    }
+  }
+  markers.set(session, { slots, markedRev });
 }
 
 export function matchingSave(input: SaveInput, imported: string | null, downloaded: string | null, local: string | null, metadata = false) {
@@ -705,7 +731,7 @@ export function matchingSave(input: SaveInput, imported: string | null, download
   const saved = session && markers.get(session);
   if (!saved) return null;
   for (const key of ['import', 'download', 'local'] as const) {
-    const entry = saved[key];
+    const entry = saved.slots[key];
     if (entry && entry.hash === (key === 'import' ? imported : key === 'download' ? downloaded : local)
       && entry.matches(input) === (metadata ? 'metadata' : true)) return entry.hash;
   }
