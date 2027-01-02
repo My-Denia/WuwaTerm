@@ -1,18 +1,8 @@
 'use client';
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import {
-  createCanonicalComputer,
-  needsCanonicalCheck,
-  shouldGuard as shouldGuardSnapshot,
-  type CanonicalComputer,
-  type CanonicalInput,
-  type CanonicalResult,
-} from '../../../lib/canonical-worker-client';
-import type { EntityProfile } from '../../../lib/entity-profiles';
-import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../../lib/local-draft';
-import { manuscriptSaveView } from '../../../lib/manuscript.js';
-import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from '../../../lib/workbench-model';
+import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
+import { matchingSave, type SaveInput } from '../../../lib/workbench-store';
 
 function unloadUrl(anchor: HTMLAnchorElement): string | null {
   if (anchor.hasAttribute('download') || anchor.target === '_blank') return null;
@@ -30,26 +20,17 @@ export type SidebarUnsavedState = {
   pendingReview: boolean;
 };
 
-export function useCanonicalAndLeaveGuard(options: {
+export function useCanonicalAndLeaveGuard(options: SaveInput & {
   holdsWork: boolean;
-  draft: Draft;
-  choices: Choice[];
-  reports: Snapshot[];
-  semantic: SemanticState;
-  basis: SessionBasis;
-  formatEnvelope: FormatEnvelopeV6 | null;
-  entityProfiles: readonly EntityProfile[];
   importedCanonical: string | null;
   downloadedCanonical: string | null;
-  localDraftEnabled: boolean;
   localDraftSavedCanonical?: string | null;
-  resetSignal: number;
   checkInFlight: boolean;
   sidebarUnsaved?: SidebarUnsavedState;
 }) {
   const {
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
-    importedCanonical, downloadedCanonical, localDraftEnabled, localDraftSavedCanonical = null, resetSignal, checkInFlight, sidebarUnsaved,
+    importedCanonical, downloadedCanonical, localDraftSavedCanonical = null, checkInFlight, sidebarUnsaved,
   } = options;
   const hasSidebarUnsaved = Boolean(
     sidebarUnsaved?.termbase || sidebarUnsaved?.memory || sidebarUnsaved?.pendingReview,
@@ -64,87 +45,13 @@ export function useCanonicalAndLeaveGuard(options: {
   // inputs of a save, including a new ownership snapshot with identical text.
   const baseline = importedCanonical !== null || downloadedCanonical !== null;
   const track = holdsWork || baseline;
-  const input = useMemo<CanonicalInput | null>(
-    () => track ? { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } : null,
-    [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles],
-  );
-  const computer = useRef<CanonicalComputer | null>(null);
-  const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
-  const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null; capExceeded?: true } | null>(null);
-  const current = result?.input === input;
-  const canonical = current && localDraftEnabled ? (result?.value ?? null) : null;
-  const digest = current ? result.digest : null;
-  const capExceeded = current && result.capExceeded === true;
-  const needsValue = localDraftEnabled && current && !capExceeded && canonical === null && digest !== null;
-  const hasCachedValue = result !== null && result.value !== null;
-  const saveView = !input ? 'empty' : current
-    ? manuscriptSaveView({ holdsWork, canonical: digest, importedCanonical, downloadedCanonical })
-    : baseline ? 'diverged' : 'page-only';
-
-  useEffect(() => {
-    const instance = createCanonicalComputer();
-    computer.current = instance;
-    return () => {
-      instance.dispose();
-      computer.current = null;
-    };
-  }, []);
-
-  // Release any retained canonical JSON string independently of typing debounce
-  // so continuous typing after disabling local drafts never pins up to 44 MiB.
-  useEffect(() => {
-    if (localDraftEnabled || !hasCachedValue) return;
-    const timer = setTimeout(() => {
-      setResult(prev => (prev?.value != null ? { ...prev, value: null } : prev));
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [localDraftEnabled, hasCachedValue]);
-
-  useEffect(() => {
-    const previous = markers.current;
-    markers.current = { importedCanonical, downloadedCanonical, resetSignal };
-    if (current && !needsValue) return;
-    const immediate = !input || needsValue || previous.importedCanonical !== importedCanonical
-      || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      if (!input) return setResult(null);
-      // Leave the conservative page-only/diverged view in place. Draft
-      // persistence always needs the actual bytes at this idle boundary.
-      const previousDigest = result ? { input: result.input, value: result.digest } : null;
-      if (!localDraftEnabled && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) {
-        if (!baseline && result) setResult(null);
-        return;
-      }
-      void computer.current!.computeResult(input, { includeCanonical: localDraftEnabled }).then(next => {
-        if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest, capExceeded: next.capExceeded });
-      });
-    }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [input, current, needsValue, result, baseline, localDraftEnabled, importedCanonical, downloadedCanonical, resetSignal]);
-
-  function computeCanonicalAsync(): Promise<CanonicalResult> {
-    if (!input) return Promise.resolve({ canonical: null, digest: null });
-    if (capExceeded) return Promise.resolve({ canonical: null, digest, capExceeded: true });
-    if (current && (canonical !== null || digest === null)) {
-      return Promise.resolve({ canonical, digest });
-    }
-    return computer.current!.computeResult(input, { includeCanonical: true });
-  }
-
-  // Navigation can arrive before the debounced worker. Only an import
-  // or a confirmed local save can make it safe to leave without asking.
-  const shouldGuard = useEffectEvent(() => {
-    if (hasSidebarUnsaved || checkInFlight || capExceeded) return true;
-    if (!input) return false;
-    if (importedCanonical === null && localDraftSavedCanonical === null) return true;
-    const previousDigest = result ? { input: result.input, value: result.digest } : null;
-    if (!current && localDraftSavedCanonical === null
-      && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) return true;
-    return shouldGuardSnapshot(current ? { digest } : computer.current!.computeSync(input), {
-      holdsWork, importedCanonical, downloadedCanonical, localDraftSavedCanonical,
-    });
-  });
+  const input = useMemo(() => track ? { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } : null,
+    [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles]);
+  const canonicalHash = useMemo(() => input && matchingSave(input, importedCanonical, downloadedCanonical, localDraftSavedCanonical),
+    [input, importedCanonical, downloadedCanonical, localDraftSavedCanonical]);
+  const saveView = manuscriptSaveView({ holdsWork, canonical: canonicalHash ?? '', importedCanonical, downloadedCanonical });
+  const shouldGuard = useEffectEvent(() => hasSidebarUnsaved || checkInFlight ||
+    (input !== null && !(canonicalHash && canonicalHash === localDraftSavedCanonical) && leaveGuardActive({ view: saveView })));
 
   useEffect(() => {
     if (pendingLeaveUrl) {
@@ -195,7 +102,7 @@ export function useCanonicalAndLeaveGuard(options: {
   }
 
   return {
-    saveInput: input, canonical, capExceeded, canonicalHash: digest, computeCanonicalAsync,
+    saveInput: input, canonicalHash,
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };

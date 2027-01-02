@@ -119,3 +119,24 @@ test('CM6 local incremental edits (including multi-change and CRLF) remap alignm
   expect(units[0].t).toEqual([0, 4]);
   expect(units.map(({ s: [a, b] }) => Array.from(saved.source).slice(a, b).join('').trim())).toEqual(['甲乙甲一丙。', '甲二。', '甲三。']);
 });
+
+test('composition commits once and a cancelled candidate leaves no undo step', async ({ page }) => {
+  await openWorkbench(page);
+  const source = page.locator('#review-source');
+  await fillEditor(page, '#review-source', '🌊甲');
+  await source.focus();
+  const compose = async text => source.evaluate(async (el, text) => {
+    const view = el.__cm6View;
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    view.dispatch({ changes: { from: 2, to: 3, insert: 'yi' } });
+    view.dispatch({ changes: { from: 2, to: 4, insert: text } });
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: text }));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, text);
+  await compose('乙');
+  await expectEditorValue(page, '#review-source', '🌊乙');
+  await compose('乙');
+  await undo(page).click();
+  await expectEditorValue(page, '#review-source', '🌊甲');
+  expect(JSON.parse((await downloadFrom(page, m.review.save)).text).source).toBe('🌊甲');
+});

@@ -16,7 +16,7 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   let plan: Plan | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
-    session, info, stats, windows, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
+    session, info, stats, windows, utf16: step?.utf16_splices, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
     get overview() { return overview ??= session.overview(); },
     get planned() { return plan ??= session.plan() as Plan; },

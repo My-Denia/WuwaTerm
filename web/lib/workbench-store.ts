@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { translationStateFor } from './draft-ownership.ts';
+import { projection, summary, translationStateFor } from './draft-ownership.ts';
 import type { HistoryGroup, Splice, ManuscriptSessionHandle } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
@@ -649,6 +649,51 @@ export function canonicalSnapshotOf(
   extras: WorkfileExtras = {},
 ) {
   try { return canonicalSnapshot(manuscriptBody(nextDraft, nextChoices, nextReports, semantic, basis, extras), { fromEditor: true }); } catch { return null; }
+}
+
+export type SaveInput = Pick<WorkbenchSnapshot,
+  'draft' | 'choices' | 'reports' | 'semantic' | 'basis' | 'formatEnvelope' | 'entityProfiles'>;
+
+export function saveSnapshot(input: SaveInput) {
+  return canonicalSnapshotOf(input.draft, input.choices, input.reports, input.semantic, input.basis, input);
+}
+
+// A journal step can grow after a save (coalesced typing or streamed delivery).
+// Its immutable receipt identifies the exact revision even within that step.
+export function saveMarker(input: SaveInput) {
+  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = input;
+  const { session, info, stats, step } = projection(draft);
+  const direction = directionOf(draft);
+  const digest = session.stateDigest();
+  return (next: SaveInput) => {
+    const live = summary(next.draft);
+    if (!live || live.session !== session || next.choices !== choices || next.reports !== reports
+      || next.semantic !== semantic || next.basis !== basis || next.formatEnvelope !== formatEnvelope
+      || next.entityProfiles !== entityProfiles || directionOf(next.draft) !== direction) return false;
+    if (live.step === step && live.info === info) return true;
+    return live.stats.source_utf16 === stats.source_utf16 && live.stats.target_utf16 === stats.target_utf16
+      && live.stats.total === stats.total && session.stateDigest() === digest;
+  };
+}
+
+type SaveKind = 'import' | 'download' | 'local';
+const markers = new WeakMap<ManuscriptSessionHandle, Partial<Record<SaveKind, { hash: string; matches: ReturnType<typeof saveMarker> }>>>();
+
+export function rememberSave(input: SaveInput, kind: SaveKind, hash: string | null, matches = saveMarker(input)) {
+  const session = summary(input.draft)?.session;
+  if (session && hash) markers.set(session, { ...markers.get(session), [kind]: { hash, matches } });
+}
+
+export function matchingSave(input: SaveInput, imported: string | null, downloaded: string | null, local: string | null) {
+  const session = summary(input.draft)?.session;
+  const saved = session && markers.get(session);
+  if (!saved) return null;
+  for (const key of ['import', 'download', 'local'] as const) {
+    const entry = saved[key];
+    if (entry && entry.hash === (key === 'import' ? imported : key === 'download' ? downloaded : local)
+      && entry.matches(input)) return entry.hash;
+  }
+  return null;
 }
 
 export function canonicalOf(...args: Parameters<typeof canonicalSnapshotOf>): string | null {

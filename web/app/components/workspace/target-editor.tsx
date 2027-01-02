@@ -25,7 +25,7 @@ export const TargetEditor = forwardRef<EditorSurfaceHandle, Props>(function Targ
   const following = useWorkbenchSelector(doc, selectWriting);
   // The native box cannot hold a second text, so there the draft lies over it and clicks reach the box underneath.
   return <div className={props.enhanced ? 'draft-slot' : 'draft-stack'}>
-    <EditorSurfaceAdapter ref={ref} {...props} placeholder={shown ? '' : props.placeholder} draft={shown} draftLabel={draftLabel} following={following} />
+    <EditorSurfaceAdapter doc={doc} ref={ref} {...props} placeholder={shown ? '' : props.placeholder} draft={shown} draftLabel={draftLabel} following={following} />
     {!props.enhanced && shown && draftBox(draftLabel, shown.text)}
   </div>;
 });

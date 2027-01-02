@@ -3,7 +3,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { cutText, cutType, offsets, pastedArticle, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
-import type { ManuscriptSessionHandle, Splice } from '../../lib/ownership';
+import type { ManuscriptSessionHandle } from '../../lib/ownership';
 type Manuscript = { source: string; target: string; session: ManuscriptSessionHandle; info: { linked: boolean } };
 import { scalarOffset, type LineEnding, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
@@ -71,11 +71,10 @@ export type EditorHighlightClickInfo = {
   anchorRect: EditorAnchorRect;
 };
 
-export type EditorSplices = { base: string; edits: readonly Splice[] };
-
 export type EditorSurfaceProps = {
   id: string;
-  splices?: EditorSplices;
+  doc: import('../../lib/workbench-controller').WorkbenchController;
+  side: 'source' | 'target';
   resetSignal?: number;
   value: string;
   placeholder?: string;
@@ -612,7 +611,6 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfac
         hidden={!!props.preview}
         consumeInitialHandoff={consumeInitialHandoff}
         onStateSnapshot={handleStateSnapshot}
-        onEdit={onEdit}
       />
     ) : (
       <TextareaPane

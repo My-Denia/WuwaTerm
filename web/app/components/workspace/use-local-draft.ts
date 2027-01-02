@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
-  LOCAL_DRAFT_KEY,
+  LOCAL_DRAFT_DEBOUNCE_MS, LOCAL_DRAFT_KEY,
   LOCAL_DRAFT_MAX_WAIT_MS,
   clearAllDrafts,
   deleteUnheldDrafts,
@@ -20,7 +20,8 @@ import {
   type LocalDraftSummary,
 } from '../../../lib/local-draft';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import type { CanonicalInput, CanonicalResult } from '../../../lib/canonical-worker-client';
+import { rememberSave, saveMarker, saveSnapshot, type SaveInput } from '../../../lib/workbench-store';
+import { canonicalDigestAsync } from '../../../lib/manuscript.js';
 import type { PendingWorkfile } from '../../../lib/workbench-model';
 
 export type LocalDraftStatus =
@@ -62,12 +63,8 @@ type UseLocalDraftOptions = {
   quick: boolean;
   documentEpoch: number;
   holdsWork: boolean;
-  saveInput: CanonicalInput | null;
-  canonical: string | null;
-  capExceeded: boolean;
+  saveInput: SaveInput | null;
   canonicalHash: string | null;
-  computeCanonicalAsync: () => Promise<CanonicalResult>;
-  saveView: string;
   onSavedCanonicalChange: (digest: string | null) => void;
   onNeedsConfirm: (workfile: PendingWorkfile, record: LocalDraftRecord) => void;
 };
@@ -76,6 +73,7 @@ type DraftRuntime = {
   options: UseLocalDraftOptions;
   lock: Promise<HeldDraft | null> | null;
   lastEpoch: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
   maxWaitTimer: ReturnType<typeof setTimeout> | null;
   seq: number;
   computation: number;
@@ -83,7 +81,7 @@ type DraftRuntime = {
   attempted: string | null;
   // A clear can precede serialization. Remember that exact edit until its
   // file is available, then compare bytes as usual (including after undo).
-  cleared: CanonicalInput | string | null;
+  cleared: SaveInput | string | null;
 };
 
 type SetView = Dispatch<SetStateAction<LocalDraftView>>;
@@ -127,6 +125,7 @@ function removeCurrent(runtime: DraftRuntime): Promise<boolean> {
 }
 
 function stopTimers(runtime: DraftRuntime): void {
+  clearTimeout(runtime.idleTimer);
   if (runtime.maxWaitTimer !== null) {
     clearTimeout(runtime.maxWaitTimer);
     runtime.maxWaitTimer = null;
@@ -157,18 +156,22 @@ async function saveCurrent(
   runtime: DraftRuntime,
   setView: SetView,
 ): Promise<void> {
-  const { quick, holdsWork, saveInput, computeCanonicalAsync, saveView } = runtime.options;
+  const { quick, holdsWork, saveInput, canonicalHash, doc } = runtime.options;
   if (!runtime.enabled || quick || !holdsWork || !saveInput || saveInput === runtime.cleared) return;
   stopTimers(runtime);
+  if (canonicalHash && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared)) return;
+  if (doc.getSnapshot().draft !== saveInput.draft) return;
   const before = runtime.seq;
   const computation = ++runtime.computation;
-  const computed = await computeCanonicalAsync();
+  const computed = saveSnapshot(saveInput);
+  const matches = computed && saveMarker(saveInput);
+  const textDigest = computed?.capExceeded ? null : await canonicalDigestAsync(computed?.canonical);
   if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== before || runtime.computation !== computation) {
     return;
   }
-  const textDigest = computed.digest;
+
   if (textDigest !== null && textDigest === runtime.cleared) return;
-  const action = draftWriteAction(computed, runtime.attempted);
+  const action = draftWriteAction({ digest: textDigest, capExceeded: computed?.capExceeded }, runtime.attempted);
   if (action === 'skip') return;
   if (action === 'too_large') {
     runtime.seq += 1;
@@ -177,12 +180,10 @@ async function saveCurrent(
     setView(prev => ({ ...prev, status: 'too_large' }));
     return;
   }
-  const text = computed.canonical;
-  if (!text) {
-    if (saveView === 'not-serializable' || runtime.options.saveView === 'not-serializable') {
-      runtime.options.onSavedCanonicalChange(null);
-      setView(prev => ({ ...prev, status: 'not_serializable' }));
-    }
+  const text = computed?.canonical;
+  if (!text || !matches) {
+    runtime.options.onSavedCanonicalChange(null);
+    setView(prev => ({ ...prev, status: 'not_serializable' }));
     return;
   }
 
@@ -199,6 +200,7 @@ async function saveCurrent(
   if (runtime.seq !== seq) return;
   if (result.ok) {
     runtime.cleared = null;
+    rememberSave(saveInput, 'local', textDigest, matches);
     runtime.options.onSavedCanonicalChange(textDigest);
     setView(prev => ({ ...prev, status: 'saved', savedAt: result.savedAt }));
     return;
@@ -224,7 +226,7 @@ export function useLocalDraftView() {
 }
 
 export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: ReturnType<typeof useLocalDraftView>): LocalDraftControls {
-  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, saveView } = options;
+  const { doc, quick, documentEpoch, holdsWork, saveInput, canonicalHash } = options;
   const runtimeRef = useRef<DraftRuntime>({
     options,
     lock: null,
@@ -238,7 +240,9 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
   });
 
   useEffect(() => {
-    runtimeRef.current.options = options;
+    const runtime = runtimeRef.current;
+    if (runtime.options.saveInput !== options.saveInput) runtime.computation++;
+    runtime.options = options;
   });
 
   useEffect(() => {
@@ -280,11 +284,14 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       }
     };
 
+    const flush = () => { void saveCurrent(runtime, setView); };
+    window.addEventListener('blur', flush);
     window.addEventListener('storage', onStorage);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
       releaseDraft(runtime);
+      window.removeEventListener('blur', flush);
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
@@ -332,11 +339,6 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       return;
     }
 
-    if (saveView === 'not-serializable') {
-      stopTimers(runtime);
-      return;
-    }
-
     if (saveInput === runtime.cleared && canonicalHash !== null) runtime.cleared = canonicalHash;
     const alreadyHandled = canonicalHash !== null && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared);
     if (saveInput === runtime.cleared || alreadyHandled) {
@@ -347,17 +349,15 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       return;
     }
 
-    // The leave guard already waits for idle before preparing this exact
-    // file. Persist it now. Only continuous typing needs a separate deadline.
-    if (canonical !== null || capExceeded) {
-      void saveCurrent(runtime, setView);
-    } else if (runtime.maxWaitTimer === null) {
+    clearTimeout(runtime.idleTimer);
+    runtime.idleTimer = setTimeout(() => void saveCurrent(runtime, setView), LOCAL_DRAFT_DEBOUNCE_MS);
+    if (runtime.maxWaitTimer === null) {
       runtime.maxWaitTimer = setTimeout(() => {
         runtime.maxWaitTimer = null;
         void saveCurrent(runtime, setView);
       }, LOCAL_DRAFT_MAX_WAIT_MS);
     }
-  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, capExceeded, canonicalHash, saveView, setView]);
+  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonicalHash, setView]);
 
   const completeRestore = (record: LocalDraftRecord) => {
     const runtime = runtimeRef.current;
@@ -383,13 +383,8 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     void saveCurrent(runtime, setView);
   }
 
-  const status: LocalDraftStatus = view.enabled && !quick && holdsWork && saveView === 'not-serializable'
-    ? 'not_serializable'
-    : view.status;
-
   return {
     ...view,
-    status,
     markConfirmedRestore: completeRestore,
     retrySave,
     deleteOwnDraft() {

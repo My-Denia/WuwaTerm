@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { BASE, installRoutes, openManuscript } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab } from '../helpers/editor.mjs';
-import { canonicalDigest } from '../../lib/manuscript.js';
+import { MAX_V8_WORKFILE_BYTES } from '../../lib/manuscript.js';
 import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../lib/local-draft.ts';
 import { msg } from '../../lib/messages.ts';
 import { TM_FORMAT, TM_SCHEMA_VERSION, serializeTranslationMemory } from '../../lib/translation-memory.ts';
@@ -501,7 +501,7 @@ test('deleting an unreadable recovery draft retries the same quota-blocked edit'
   expect((await readStorage(page)).drafts.map(row => JSON.parse(row.text).source)).toEqual(['未改动的修订']);
 });
 
-test('over-cap Worker replies protect the previous draft and expire after undo', async ({ page }) => {
+test('over-cap serialization protects the previous draft and expires after undo', async ({ page }) => {
   await openTab(page);
   await fillEditor(page, '#review-source', '原文');
   await fillEditor(page, '#review-target', 'First revision.');
@@ -511,55 +511,23 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
   const { drafts } = await readStorage(page);
   const guarded = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   expect(await guarded()).toBe(false);
-
-  // The serializer unit test exercises the real byte limit. Here control
-  // the order of its replies without mounting 44 MiB in the browser.
-  await page.evaluate(() => {
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (request, ...args) {
-      if (!request?.includeCanonical) return post.call(this, request, ...args);
-      window.finishSave = (digest = 'a'.repeat(64)) => {
-        delete window.finishSave;
-        this.dispatchEvent(new MessageEvent('message', {
-          data: { id: request.id, canonical: null, digest, capExceeded: true },
-        }));
-      };
+  // Pad only the serialized file, keeping the mounted editor small.
+  await page.evaluate(limit => {
+    const stringify = JSON.stringify;
+    JSON.stringify = function (value, ...args) {
+      const text = stringify(value, ...args);
+      return value?.translation_state && value.target?.includes('Oversize ')
+        ? text.padEnd(limit + 1) : text;
     };
-  });
-  const flush = () => page.evaluate(() => {
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
-    document.dispatchEvent(new Event('visibilitychange'));
-    delete document.visibilityState;
-  });
-  const pending = async (word = 'Oversize ') => {
-    await fillEditor(page, '#review-target', word.repeat(500));
-    await page.waitForFunction(() => typeof window.finishSave === 'function');
-    // Join the guard's pending computation with a forced persistence flush.
-    await flush();
-  };
-  await pending();
-  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
-  await expectEditorValue(page, '#review-target', 'First revision.');
-  await expect(status).toContainText('已暂存到当前浏览器');
-  await page.evaluate(async () => {
-    window.finishSave();
-    await new Promise(resolve => requestAnimationFrame(resolve));
-  });
-  await expect(status).toContainText('已暂存到当前浏览器');
-  // Hold the saved marker constant so a digest mismatch cannot mask a missing cap guard.
-  await pending('Boundary ');
-  await page.evaluate(digest => window.finishSave(digest), canonicalDigest(drafts[0].text));
-  await expect(page.locator('.manuscript-save-state')).toContainText('已暂存在这个浏览器里');
-  expect(await guarded()).toBe(true);
-
-  await pending();
-  await page.evaluate(() => window.finishSave());
+  }, MAX_V8_WORKFILE_BYTES);
+  await fillEditor(page, '#review-target', 'Oversize '.repeat(500));
   await expect(page.getByTestId('local-draft-error')).toContainText('44 MiB');
   expect((await readStorage(page)).drafts).toEqual(drafts);
   expect(await guarded()).toBe(true);
-  // The cap is terminal for this revision. Even a flush must not ask for its bytes again.
-  await flush();
-  expect(await page.evaluate(() => typeof window.finishSave)).toBe('undefined');
+  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'First revision.');
+  await expect(status).toContainText('已暂存到当前浏览器');
+  expect(await guarded()).toBe(false);
 });
 
 test('a stale recovery choice forks immediately while another tab owns the original', async ({ page, context }) => {
@@ -634,16 +602,12 @@ test('a late serialization after effect cleanup cannot evict the newer saved res
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();
   await page.evaluate(() => {
-    const post = Worker.prototype.postMessage;
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
     window.serializations = 0;
-    Worker.prototype.postMessage = function (request, ...args) {
-      if (request?.includeCanonical && ++window.serializations === 1) {
-        window.finishOld = () => this.dispatchEvent(new MessageEvent('message', {
-          data: { id: request.id, canonical: null, digest: 'a'.repeat(64), capExceeded: true },
-        }));
-        return;
-      }
-      return post.call(this, request, ...args);
+    crypto.subtle.digest = async (algorithm, bytes) => {
+      if (bytes.byteLength > 4000 && new TextDecoder().decode(bytes).includes('"translation_state"')
+        && ++window.serializations === 1) await new Promise(resolve => { window.finishOld = resolve; });
+      return digest(algorithm, bytes);
     };
   });
   await fillEditor(page, '#review-source', '旧稿'.repeat(2200));
@@ -661,7 +625,7 @@ test('a late serialization after effect cleanup cannot evict the newer saved res
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     await frame();
     await frame();
-    // A visibility flush reuses the current bytes without another Worker call.
+    // A visibility flush reuses the current bytes without another serialization.
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
     delete document.visibilityState;
