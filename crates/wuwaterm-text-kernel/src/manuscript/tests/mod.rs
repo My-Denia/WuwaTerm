@@ -144,7 +144,7 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
         Action::Edit { edits, coord, .. } => {
             let edits = match coord {
                 api::Coord::Scalar => edits,
-                api::Coord::Utf16 => session::resolve_utf16_edits(doc, edits)?,
+                api::Coord::Utf16 => super::session::resolve_utf16_edits(doc, edits)?,
             };
             let delta = new.edits(edits, &doc.units)?;
             return changed(new, (), Some(delta));

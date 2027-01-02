@@ -1068,3 +1068,42 @@ fn state_digest_tracks_text_metadata_and_roundtrips_through_save_and_undo() {
     s.undo().unwrap();
     assert_eq!(s.state_digest(), d0);
 }
+
+#[test]
+fn reuse_into_non_empty_target_invalidates_body_digest_and_roundtrips_v8_state() {
+    // Open with one linked unit and one pending unit so target is non-empty when reuse runs.
+    let mut s = ManuscriptSession::open_json(
+        &json!({
+            "op": "open",
+            "key": KEY,
+            "source": "甲\n\n乙",
+            "target": "One",
+            "units": [{"start": 0, "end": 1, "left": 0, "right": 3, "drafted": true}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Populate cached body_digest and state_digest before Action::Reuse mutates non-empty target.
+    let digest_before = s.state_digest().to_string();
+    let saved_before = s.save_state_json(true).unwrap();
+    assert!(!saved_before.is_empty());
+
+    s.request_json(r#"{"op":"reuse","matches":[[[3,4],null,"Two"]]}"#)
+        .unwrap();
+    let digest_after = s.state_digest().to_string();
+    assert_ne!(digest_after, digest_before);
+    let target_after = s.read_text(Side::Target);
+    assert_eq!(target_after, "One\n\nTwo");
+
+    // save_state_json must carry the updated body digest so from_v8_state reopens cleanly.
+    let saved_after = s.save_state_json(true).unwrap();
+    let restored = ManuscriptSession::from_v8_state(
+        "22222222222222222222222222222222",
+        "甲\n\n乙",
+        &target_after,
+        &saved_after,
+    )
+    .unwrap();
+    assert_eq!(restored.state_digest(), digest_after);
+    assert_eq!(restored.save_state_json(true).unwrap(), saved_after);
+}
