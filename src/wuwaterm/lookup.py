@@ -21,7 +21,6 @@ from .constants import (
     LOCALIZED_TERM_LANGS,
     LOWERCASE_ENGLISH_PAIRS_KEY,
 )
-from .db import row_to_entry
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
@@ -87,7 +86,11 @@ def preferred_exact_entry(
     if source_lang:
         entries = tuple(
             row for row in entries
-            if normalize_text(row.en if source_lang == "en" else row.zh) == norm
+            if (
+                (row.en_norm or normalize_text(row.en))
+                if source_lang == "en"
+                else (row.zh_norm or normalize_text(row.zh))
+            ) == norm
         )
     return select_preferred_exact_entry(entries, query)
 
@@ -325,9 +328,9 @@ def build_lockable_snapshot(
 def _build_exact_index(entries: tuple[TermEntry, ...]) -> Mapping[str, tuple[TermEntry, ...]]:
     grouped: dict[str, list[TermEntry]] = {}
     for entry in sorted(entries, key=_exact_entry_order):
-        zh_norm = normalize_text(entry.zh)
+        zh_norm = entry.zh_norm or normalize_text(entry.zh)
         grouped.setdefault(zh_norm, []).append(entry)
-        en_norm = normalize_text(entry.en)
+        en_norm = entry.en_norm or normalize_text(entry.en)
         if en_norm != zh_norm:
             grouped.setdefault(en_norm, []).append(entry)
     return MappingProxyType({s: tuple(rows) for s, rows in grouped.items()})
@@ -685,9 +688,23 @@ class TermService:
                 for r in conn.execute("SELECT key, value FROM metadata ORDER BY key").fetchall()
             }
             entries = tuple(
-                row_to_entry(r)
+                TermEntry(
+                    id=int(r[0]),
+                    category=r[1],
+                    source_file=r[2],
+                    source_id=r[3],
+                    text_key=r[4],
+                    zh=r[5],
+                    en=r[6],
+                    pinyin=r[7],
+                    pinyin_abbrev=r[8],
+                    zh_norm=r[9] or "",
+                    en_norm=r[10] or "",
+                )
                 for r in conn.execute(
-                    "SELECT * FROM terms ORDER BY priority, zh_norm, en_norm, category, source_file, source_id"
+                    "SELECT id, category, source_file, source_id, text_key, zh, en, "
+                    "pinyin, pinyin_abbrev, zh_norm, en_norm "
+                    "FROM terms ORDER BY priority, zh_norm, en_norm, category, source_file, source_id"
                 ).fetchall()
             )
             localized_available = False
