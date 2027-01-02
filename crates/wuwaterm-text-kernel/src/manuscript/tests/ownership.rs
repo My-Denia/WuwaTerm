@@ -1838,6 +1838,8 @@ fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
             "segmented": true,
             "source_chars": n * 7 - 1,
             "target_chars": n * 10 - 1,
+            "source_utf16": n * 7 - 1,
+            "target_utf16": n * 10 - 1,
             "source_non_ws_chars": n * 6,
             "target_non_ws_chars": n * 8,
         })
@@ -2251,6 +2253,8 @@ fn unit_stats_tracks_origins_and_counts_accurately() {
             "segmented": false,
             "source_chars": 9,
             "target_chars": 3,
+            "source_utf16": 9,
+            "target_utf16": 3,
             "source_non_ws_chars": 5,
             "target_non_ws_chars": 3,
         })

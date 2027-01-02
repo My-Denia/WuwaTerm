@@ -14,9 +14,11 @@ use aho_corasick::{AhoCorasick as AcEngine, AhoCorasickBuilder, AhoCorasickKind,
 use crate::text_spans::{build_byte_to_scalar_map, count_utf8_scalars};
 
 /// Maximum end scalar offset served by the zero-allocation stack bitmap
-/// (`64 * 64 = 4096` bits = 512 bytes on stack). Larger texts use `BTreeMap`.
+/// (`64 * 64 = 4096` bits = 512 bytes on stack). Texts up to `65536` scalars
+/// use a compact heap bitmap (at most 8 KiB); larger texts use `BTreeMap`.
 const BITMAP_WORDS: usize = 64;
 const BITMAP_MAX_END: usize = BITMAP_WORDS * 64;
+const HEAP_BITMAP_MAX_END: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermPattern {
@@ -319,59 +321,46 @@ pub fn find_all_naive(patterns: &[TermPattern], text: &str) -> Vec<RawMatch> {
     matches
 }
 
-struct StackBitmap {
-    words: [u64; BITMAP_WORDS],
-}
-
-impl StackBitmap {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            words: [0u64; BITMAP_WORDS],
-        }
+#[inline]
+fn bitmap_overlaps(words: &[u64], start: usize, end: usize) -> bool {
+    debug_assert!(start < end && end <= words.len() * 64);
+    let first_word = start >> 6;
+    let last_word = (end - 1) >> 6;
+    let first_mask = !0u64 << (start & 63);
+    let last_mask = !0u64 >> ((64 - (end & 63)) & 63);
+    if first_word == last_word {
+        return (words[first_word] & first_mask & last_mask) != 0;
     }
-
-    #[inline]
-    fn overlaps(&self, start: usize, end: usize) -> bool {
-        debug_assert!(start < end && end <= BITMAP_MAX_END);
-        let first_word = start >> 6;
-        let last_word = (end - 1) >> 6;
-        let first_mask = !0u64 << (start & 63);
-        let last_mask = !0u64 >> ((64 - (end & 63)) & 63);
-        if first_word == last_word {
-            return (self.words[first_word] & first_mask & last_mask) != 0;
-        }
-        if (self.words[first_word] & first_mask) != 0 {
+    if (words[first_word] & first_mask) != 0 {
+        return true;
+    }
+    for &w in &words[(first_word + 1)..last_word] {
+        if w != 0 {
             return true;
         }
-        for w in (first_word + 1)..last_word {
-            if self.words[w] != 0 {
-                return true;
-            }
-        }
-        (self.words[last_word] & last_mask) != 0
     }
-
-    #[inline]
-    fn mark(&mut self, start: usize, end: usize) {
-        debug_assert!(start < end && end <= BITMAP_MAX_END);
-        let first_word = start >> 6;
-        let last_word = (end - 1) >> 6;
-        let first_mask = !0u64 << (start & 63);
-        let last_mask = !0u64 >> ((64 - (end & 63)) & 63);
-        if first_word == last_word {
-            self.words[first_word] |= first_mask & last_mask;
-            return;
-        }
-        self.words[first_word] |= first_mask;
-        for w in (first_word + 1)..last_word {
-            self.words[w] = !0u64;
-        }
-        self.words[last_word] |= last_mask;
-    }
+    (words[last_word] & last_mask) != 0
 }
 
-/// Shared O(h log h) / stack-bitmap greedy non-overlapping interval selector.
+#[inline]
+fn bitmap_mark(words: &mut [u64], start: usize, end: usize) {
+    debug_assert!(start < end && end <= words.len() * 64);
+    let first_word = start >> 6;
+    let last_word = (end - 1) >> 6;
+    let first_mask = !0u64 << (start & 63);
+    let last_mask = !0u64 >> ((64 - (end & 63)) & 63);
+    if first_word == last_word {
+        words[first_word] |= first_mask & last_mask;
+        return;
+    }
+    words[first_word] |= first_mask;
+    for w in &mut words[(first_word + 1)..last_word] {
+        *w = !0u64;
+    }
+    words[last_word] |= last_mask;
+}
+
+/// Shared O(h log h) / stack-and-heap-bitmap greedy non-overlapping interval selector.
 ///
 /// Sorts candidates with `cmp` (preserving WuwaTerm's global priority: length
 /// descending -> dictionary order -> start -> surface), accepts each candidate
@@ -409,13 +398,23 @@ where
 
     let mut selected: Vec<T> = Vec::new();
     if !has_degenerate && max_end <= BITMAP_MAX_END {
-        let mut bitmap = StackBitmap::new();
+        let mut words = [0u64; BITMAP_WORDS];
         for item in items {
             let (start, end) = bounds(&item);
-            if bitmap.overlaps(start, end) {
+            if bitmap_overlaps(&words, start, end) {
                 continue;
             }
-            bitmap.mark(start, end);
+            bitmap_mark(&mut words, start, end);
+            selected.push(item);
+        }
+    } else if !has_degenerate && max_end <= HEAP_BITMAP_MAX_END {
+        let mut words = vec![0u64; (max_end + 63) >> 6];
+        for item in items {
+            let (start, end) = bounds(&item);
+            if bitmap_overlaps(&words, start, end) {
+                continue;
+            }
+            bitmap_mark(&mut words, start, end);
             selected.push(item);
         }
     } else if !has_degenerate {

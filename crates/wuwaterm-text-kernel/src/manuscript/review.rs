@@ -263,6 +263,8 @@ pub struct UnitStats {
     pub segmented: bool,
     pub source_chars: usize,
     pub target_chars: usize,
+    pub source_utf16: usize,
+    pub target_utf16: usize,
     pub source_non_ws_chars: usize,
     pub target_non_ws_chars: usize,
 }
@@ -938,6 +940,8 @@ impl UnitStats {
         use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
         self.source_chars = doc.source.len_chars();
         self.target_chars = doc.target.len_chars();
+        self.source_utf16 = doc.source.len_utf16_cu();
+        self.target_utf16 = doc.target.len_utf16_cu();
         self.inferred = doc.inferred;
         self.orphans = doc.orphans.len();
         self.segmented = self.source_chars.max(self.target_chars) > MAX_ALIGNMENT_SPAN_SCALARS

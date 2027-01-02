@@ -488,3 +488,40 @@ fn explicit_source_and_target_only_headers_never_alias_the_translation() {
         );
     }
 }
+
+#[test]
+fn delimited_scratch_buffer_doubles_losslessly_across_4kib_boundaries() {
+    use super::delimited::{format_rfc4180_rows, parse_rfc4180_rows};
+
+    // Exercise exact 4095, 4096, 4097, and >20 KiB cells (unquoted, escaped quotes,
+    // multiline CRLF, and multi-byte UTF-8) plus EOF without trailing newline.
+    for size in [4095usize, 4096, 4097, 22_000] {
+        let plain = "a".repeat(size);
+        let quoted_with_escapes = format!("{}\"中\r\n文\"{}", "x".repeat(size / 2), "🌊".repeat(600));
+        let rows = vec![
+            vec!["source".to_string(), "target".to_string()],
+            vec![plain.clone(), quoted_with_escapes.clone()],
+            vec!["tail".to_string(), "b".repeat(size)],
+        ];
+        for trailing_newline in [false, true] {
+            let csv = format_rfc4180_rows(&rows, b',', "\r\n", false, trailing_newline);
+            let (parsed, has_nl) = parse_rfc4180_rows(&csv, b',').expect("large cell parse ok");
+            assert_eq!(has_nl, trailing_newline);
+            assert_eq!(parsed.len(), 3);
+            assert_eq!(parsed[1].cells[0].value, plain);
+            assert_eq!(parsed[1].cells[1].value, quoted_with_escapes);
+            assert_eq!(parsed[2].cells[1].value, "b".repeat(size));
+        }
+    }
+
+    // Single-row, single-cell exact 4096-byte input hitting EOF without trailing newline
+    // exercises initial 4 KiB scratch doubling directly at EOF.
+    let exact_4k = "z".repeat(4096);
+    let (parsed, has_nl) = parse_rfc4180_rows(&exact_4k, b',').expect("exact 4096 EOF parse ok");
+    assert!(!has_nl);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].cells.len(), 1);
+    assert_eq!(parsed[0].cells[0].value, exact_4k);
+    assert_eq!(parsed[0].cells[0].raw_start, 0);
+    assert_eq!(parsed[0].cells[0].raw_end, 4096);
+}

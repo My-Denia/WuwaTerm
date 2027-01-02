@@ -74,6 +74,14 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Coord {
+    #[default]
+    Scalar,
+    Utf16,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum Action {
@@ -114,9 +122,12 @@ pub(super) enum Action {
     },
     Info,
     DeliveryCheck,
+    StateDigest,
     Edit {
         #[serde(default)]
         coalesce: bool,
+        #[serde(default)]
+        coord: Coord,
         edits: Vec<edit::Edit>,
     },
     Align {

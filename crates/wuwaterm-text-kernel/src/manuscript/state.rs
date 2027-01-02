@@ -35,11 +35,73 @@ pub(super) fn body_hash(bodies: [ropey::RopeSlice<'_>; 2]) -> Sha256 {
     }
     hash
 }
-fn digest(s: &Rope, t: &Rope) -> String {
+pub(super) fn digest(s: &Rope, t: &Rope) -> String {
     format!("{:x}", body_hash([s.slice(..), t.slice(..)]).finalize())
 }
 
+fn hash_bytes(hash: &mut Sha256, bytes: &[u8]) {
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+
+fn hash_opt_str(hash: &mut Sha256, value: Option<&str>) {
+    match value {
+        None => hash.update([0u8]),
+        Some(text) => {
+            hash.update([1u8]);
+            hash_bytes(hash, text.as_bytes());
+        }
+    }
+}
+
 impl Document {
+    /// Lightweight fingerprint combining the cached `body_digest` with the
+    /// materialized v3 state metadata (document id, flags, units and orphans).
+    /// Avoids re-hashing the Ropes when only unit metadata changed and avoids
+    /// allocating a full serialized state JSON string.
+    pub(super) fn state_digest(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"wuwaterm-state-v3\0");
+        hash.update(self.body_digest().as_bytes());
+        hash_bytes(&mut hash, self.id.as_bytes());
+        hash.update([if self.inferred { 4u8 } else { 0u8 }]);
+        hash.update((self.units.len() as u64).to_le_bytes());
+        for u in self.iter() {
+            hash.update((u.s[0] as u64).to_le_bytes());
+            hash.update((u.s[1] as u64).to_le_bytes());
+            match u.t {
+                None => hash.update([0u8]),
+                Some([a, b]) => {
+                    hash.update([1u8]);
+                    hash.update((a as u64).to_le_bytes());
+                    hash.update((b as u64).to_le_bytes());
+                }
+            }
+            let r = &u.record;
+            hash_bytes(&mut hash, r.id.as_bytes());
+            hash.update([r.origin as u8]);
+            hash.update([match r.confirmed {
+                None => 0u8,
+                Some(Direction::ToEnglish) => 1u8,
+                Some(Direction::ToChinese) => 2u8,
+            }]);
+            hash_opt_str(&mut hash, r.before.as_deref());
+            hash_opt_str(&mut hash, r.draft.as_deref());
+            hash.update((r.refs.len() as u64).to_le_bytes());
+            for item in &r.refs {
+                hash_bytes(&mut hash, item.kind.as_bytes());
+                hash_bytes(&mut hash, item.source.as_bytes());
+                hash_bytes(&mut hash, item.target.as_bytes());
+            }
+        }
+        hash.update((self.orphans.len() as u64).to_le_bytes());
+        for &[a, b] in self.orphans.iter() {
+            hash.update((a as u64).to_le_bytes());
+            hash.update((b as u64).to_le_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    }
+
     pub(super) fn save(&self, draft: bool) -> Result<String> {
         let mut units = self.units.clone();
         let trim = !draft && units.iter().any(Unit::stale);
@@ -55,7 +117,7 @@ impl Document {
         let state = State {
             version: 3,
             document: self.id.to_string(),
-            digest: digest(&self.source, &self.target),
+            digest: self.body_digest().to_string(),
             flags: if self.inferred { 4 } else { 0 },
             units,
             orphans: self.orphans.clone(),
@@ -70,7 +132,7 @@ impl Document {
         let state: State = serde_json::from_value(value).map_err(|_| INVALID)?;
         if !matches!(state.flags, 0 | 4)
             || !key_ok(&state.document)
-            || state.digest != digest(&self.source, &self.target)
+            || state.digest != self.body_digest()
         {
             return Err(INVALID.into());
         }

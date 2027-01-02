@@ -128,6 +128,7 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
             return observed(full);
         }
         Action::UnitStats => return observed(doc.unit_stats()),
+        Action::StateDigest => return observed(doc.state_digest()),
         Action::Edited { source, target } => {
             return observed(doc.edited(source, target));
         }
@@ -140,7 +141,11 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
         }
         Action::RestoreProtection { entries, version } => new.restore_protection(entries, version),
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
-        Action::Edit { edits, .. } => {
+        Action::Edit { edits, coord, .. } => {
+            let edits = match coord {
+                api::Coord::Scalar => edits,
+                api::Coord::Utf16 => super::session::resolve_utf16_edits(doc, edits)?,
+            };
             let delta = new.edits(edits, &doc.units)?;
             return changed(new, (), Some(delta));
         }

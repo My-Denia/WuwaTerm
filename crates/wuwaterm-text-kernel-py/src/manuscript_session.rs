@@ -58,6 +58,52 @@ impl ManuscriptSession {
     fn step_id(&self) -> u64 {
         self.0.step_id()
     }
+    fn state_digest(&self) -> String {
+        self.0.state_digest().to_string()
+    }
+    fn text_len(&self, side: &str) -> PyResult<usize> {
+        Ok(self.0.text_len(parse_side(side)?))
+    }
+    fn text_len_utf16(&self, side: &str) -> PyResult<usize> {
+        Ok(self.0.text_len_utf16(parse_side(side)?))
+    }
+    fn read_text(&self, side: &str) -> PyResult<String> {
+        Ok(self.0.read_text(parse_side(side)?))
+    }
+    #[pyo3(signature=(side, start=0, end=None))]
+    fn read_slice(&self, side: &str, start: usize, end: Option<usize>) -> PyResult<String> {
+        let side = parse_side(side)?;
+        let end = end.unwrap_or_else(|| self.0.text_len(side));
+        self.0
+            .read_slice(side, start, end)
+            .map_err(PyValueError::new_err)
+    }
+    fn utf16_to_scalar(&self, side: &str, utf16: usize) -> PyResult<usize> {
+        self.0
+            .utf16_to_scalar(parse_side(side)?, utf16)
+            .map_err(PyValueError::new_err)
+    }
+    fn scalar_to_utf16(&self, side: &str, scalar: usize) -> PyResult<usize> {
+        self.0
+            .scalar_to_utf16(parse_side(side)?, scalar)
+            .map_err(PyValueError::new_err)
+    }
+    #[pyo3(signature=(side, from_u16, to_u16, text, coalesce=false))]
+    fn edit_utf16<'py>(
+        &mut self,
+        py: Python<'py>,
+        side: &str,
+        from_u16: usize,
+        to_u16: usize,
+        text: String,
+        coalesce: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        step(
+            py,
+            self.0
+                .edit_utf16(parse_side(side)?, from_u16, to_u16, text, coalesce),
+        )
+    }
 
     #[pyo3(signature=(side,start,end,text,coalesce=false))]
     fn edit_text<'py>(

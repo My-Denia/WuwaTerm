@@ -82,6 +82,130 @@ for (let i = 0; i < 20; ++i) {
   assert.throws(() => session.undo(), WuwaTermKernelError);
 }
 
+// 0b. Incremental UTF-16 hot-path exports, BMP O(1) shortcut, 64 KiB scratch
+// buffer + >64 KiB wasm_alloc fallback, readSlice, stateDigest, utf16_splices.
+{
+  const s = kernel.openManuscriptSession({
+    key: "3".repeat(32),
+    source: "甲🌙乙🚀丙",
+    target: "Hello",
+    units: [{ start: 0, end: 5, left: 0, right: 5, drafted: true }],
+  });
+  const initStats = s.unitStats();
+  assert.equal(initStats.source_chars, 5);
+  assert.equal(initStats.source_utf16, 7);
+  assert.equal(initStats.target_chars, 5);
+  assert.equal(initStats.target_utf16, 5);
+  assert.equal(s.isBmp("source"), false);
+  assert.equal(s.isBmp("target"), true);
+  assert.equal(s.textLen("source"), 5);
+  assert.equal(s.textLenUtf16("source"), 7);
+  assert.equal(s.textLen("target"), 5);
+  assert.equal(s.textLenUtf16("target"), 5);
+
+  // BMP O(1) identity shortcut & OOB fail-closed on target.
+  assert.equal(s.utf16ToScalar("target", 3), 3);
+  assert.equal(s.scalarToUtf16("target", 5), 5);
+  assert.deepEqual(Array.from(s.mapCoords("target", "utf16_to_scalar", [0, 2, 5])), [0, 2, 5]);
+  assert.throws(() => s.utf16ToScalar("target", 6), WuwaTermKernelError);
+  assert.throws(() => s.scalarToUtf16("target", 6), WuwaTermKernelError);
+
+  // Astral coordinates on source & split-surrogate fail-closed.
+  const expectedU16 = [0, 1, 3, 4, 6, 7];
+  for (let sc = 0; sc <= 5; sc += 1) {
+    assert.equal(s.scalarToUtf16("source", sc), expectedU16[sc]);
+    assert.equal(s.utf16ToScalar("source", expectedU16[sc]), sc);
+  }
+  assert.throws(() => s.utf16ToScalar("source", 2), WuwaTermKernelError);
+  assert.throws(() => s.utf16ToScalar("source", 5), WuwaTermKernelError);
+  assert.throws(() => s.utf16ToScalar("source", 8), WuwaTermKernelError);
+  assert.deepEqual(
+    Array.from(s.mapCoords("source", "scalar_to_utf16", [0, 1, 2, 3, 4, 5])),
+    expectedU16,
+  );
+  assert.deepEqual(
+    Array.from(s.mapCoords("source", "utf16_to_scalar", expectedU16)),
+    [0, 1, 2, 3, 4, 5],
+  );
+  assert.throws(() => s.mapCoords("source", "utf16_to_scalar", [0, 2]), WuwaTermKernelError);
+
+  // Direct readSlice / readText without JSON escaping (includes quotes & backslashes).
+  assert.equal(s.readText("source"), "甲🌙乙🚀丙");
+  assert.equal(s.readSlice("source", 1, 4), "🌙乙🚀");
+  assert.equal(s.readSlice("source", 2, 2), "");
+  assert.equal(s.readSlice("source", 2), "乙🚀丙");
+  assert.throws(() => s.readSlice("source", 4, 2), WuwaTermKernelError);
+  assert.throws(() => s.readSlice("source", 0, 6), WuwaTermKernelError);
+
+  // stateDigest invariance on markStep, change on edit, restoration on undo.
+  const d0 = s.stateDigest();
+  assert.equal(d0.length, 64);
+  s.markStep();
+  assert.equal(s.stateDigest(), d0);
+  s.undo();
+
+  // Direct editUtf16 fails closed on split surrogate, succeeds on valid boundary.
+  assert.throws(() => s.editUtf16("source", 2, 3, "X"), WuwaTermKernelError);
+  const edited = s.editUtf16("source", 1, 4, '🌊"\\');
+  assert.equal(s.readText("source"), '甲🌊"\\🚀丙');
+  assert.equal(edited.stats.source_chars, 6);
+  assert.equal(edited.stats.source_utf16, 8);
+  assert.notEqual(s.stateDigest(), d0);
+
+  // Undo emits utf16_splices matching JS String.prototype.slice!
+  const beforeUndo = s.readText("source");
+  const undone = s.undo();
+  assert.equal(undone.utf16_splices.length, 1);
+  const [sp] = undone.utf16_splices;
+  assert.equal(
+    beforeUndo.slice(0, sp.from_u16) + sp.text + beforeUndo.slice(sp.to_u16),
+    "甲🌙乙🚀丙",
+  );
+  assert.equal(s.stateDigest(), d0);
+
+  // Multi-edit batch with coord: "utf16"
+  const batched = s.editBatch(
+    [
+      { side: "source", start: 1, end: 3, text: "A" },
+      { side: "source", start: 3, end: 5, text: "B" },
+    ],
+    false,
+    "utf16",
+  );
+  assert.equal(s.readText("source"), "甲A乙B丙");
+  assert.equal(batched.stats.source_chars, 5);
+  assert.equal(batched.stats.source_utf16, 5);
+  assert.equal(s.isBmp("source"), true);
+  s.undo();
+  assert.equal(s.isBmp("source"), false);
+  assert.equal(s.stateDigest(), d0);
+
+  // > 64 KiB payload overflow automatically falls back from scratch buffer to wasm_alloc
+  // for both editUtf16 (UTF-8 > 64 KiB) and mapCoords (Uint32Array > 64 KiB = > 16384 ints).
+  const bigInsert = "🌊".repeat(18_000); // 72,000 UTF-8 bytes > 65,536
+  const bigStep = s.editUtf16("target", 5, 5, bigInsert);
+  assert.equal(bigStep.stats.target_chars, 18_005);
+  assert.equal(bigStep.stats.target_utf16, 36_005);
+  assert.equal(s.isBmp("target"), false);
+  assert.equal(s.readText("target"), "Hello" + bigInsert);
+  const bigCoords = new Uint32Array(17_000); // 68,000 bytes > 65,536
+  for (let i = 0; i < bigCoords.length; i += 1) bigCoords[i] = i + 5;
+  const bigMapped = s.mapCoords("target", "scalar_to_utf16", bigCoords);
+  assert.equal(bigMapped.length, bigCoords.length);
+  assert.equal(bigMapped[0], 5);
+  assert.equal(bigMapped[1], 7);
+  assert.equal(bigMapped[bigMapped.length - 1], 5 + (bigCoords.length - 1) * 2);
+  s.undo();
+  assert.equal(s.readText("target"), "Hello");
+  assert.equal(s.isBmp("target"), true);
+  assert.equal(s.stateDigest(), d0);
+
+  s.free();
+  assert.throws(() => s.readText("source"), WuwaTermKernelError);
+  assert.throws(() => s.utf16ToScalar("target", 0), WuwaTermKernelError);
+  assert.throws(() => s.editUtf16("target", 0, 0, "a"), WuwaTermKernelError);
+}
+
 const original = "同".repeat(32);
 const copied = kernel.openManuscriptSession({
   ...openDocument, source: original, target: original,

@@ -998,6 +998,7 @@ impl Document {
             self.target = Rope::from_str(&body);
             edits.push([0, size, live]);
         }
+        self.invalidate_body_digest();
         let changes = review::Changes::new(edits)?;
         self.disconnect(&sources, &[], false);
         for u in Arc::make_mut(&mut self.units) {

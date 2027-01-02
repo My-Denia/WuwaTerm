@@ -316,6 +316,7 @@ impl Document {
                     self.replace_target(text, vec![])?;
                 } else {
                     self.source = Rope::from_str(&text);
+                    self.invalidate_body_digest();
                     self.units = Arc::default();
                     self.cut = None;
                     self.insertion = None;
@@ -597,6 +598,9 @@ impl Document {
             } else {
                 batch.indices.extend(touched);
             }
+        }
+        if lo < hi || n != 0 {
+            self.invalidate_body_digest();
         }
         let body = if side == Source {
             &mut self.source
