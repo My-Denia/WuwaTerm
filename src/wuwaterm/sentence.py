@@ -182,10 +182,16 @@ def pinned_cache_digest(prefix_digest: str, projected: Sequence[Sequence[Glossar
     return sha256_bytes(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def _restore_delimiter_placeholders(protected: ProtectedText, content: str) -> str:
+def _restore_delimiter_placeholders(
+    protected: ProtectedText, content: str, *, html_mode: bool = False
+) -> str:
     try:
         return protected.restore(content).render()
     except ProtectedTextIntegrityError as exc:
+        if html_mode:
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity",
+            ) from exc
         raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE, reason="invalid_response", detail="missing_placeholder",
         ) from exc
@@ -2299,5 +2305,7 @@ async def _call_llm_async_with_client(
         if spec.delimiter_protected is not None or not locked_text.startswith(opening) or inner.startswith(opening):
             content = _require_nonblank_llm_output(inner)
     if spec.delimiter_protected is not None:
-        content = _restore_delimiter_placeholders(spec.delimiter_protected, content)
+        content = _restore_delimiter_placeholders(
+            spec.delimiter_protected, content, html_mode=html_mode
+        )
     return content

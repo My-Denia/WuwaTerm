@@ -307,8 +307,8 @@ def test_frozen_directional_prefixes_and_source_envelope():
     # SHA-256 pins the exact UTF-8 bytes of the A1+ pure static directional
     # system prompts (~265 tokens each, spanning two 128-token cache blocks).
     for cn, digest in (
-        (True, "454b4d1b459a94fd11c7008e0f113610835890254bf1a74cd8a99469161190a8"),
-        (False, "e71619e2e730a22727eac1664d7e53453ccbbdd829f8aed82270bd37b758e7ea"),
+        (True, "de089631254398bdc66d0b116391830ee836b076a106e9b1e9a523dc42bfc18a"),
+        (False, "9026f9504658ec9763c6a942b4b0413a20195e90ca7d262d4e7016af99a3fd85"),
     ):
         spec = _spec(_plan("Sample", to_chinese=cn))
         assert hashlib.sha256(spec.system_prompt.encode()).hexdigest() == digest

@@ -1006,7 +1006,7 @@ class UnifiedLexiconScanner:
                 s for s in self._senses[to_chinese][idx]
                 if not (s.uppercase and not source.isupper())
                 and not (to_chinese and s.category == "official_phrase" and not source[0].isupper())
-                and not (lower_en and (s.category not in CASE_VARIANT_CATEGORIES or src_cf == "encore" or src_cf in HOMOGRAPH_ENGLISH_WORDS))
+                and not (lower_en and (s.category not in CASE_VARIANT_CATEGORIES or src_cf in HOMOGRAPH_ENGLISH_WORDS))
                 and not (
                     not to_chinese and s.category == "speaker"
                     and local_end < len(group_text) and is_cjk_character(group_text[local_end])

@@ -817,15 +817,18 @@ _PROMPT_DELIMITER_TAG_RE = re.compile(
     r"|document_context|memory_references|previous_context_readonly|tag_rules)(?:\s[^>]*)?>",
     re.IGNORECASE,
 )
+_DELIMITER_OR_PLACEHOLDER_RE = re.compile(
+    r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__|" + _PROMPT_DELIMITER_TAG_RE.pattern,
+    re.IGNORECASE,
+)
 
 
 def protect_prompt_delimiters(text: str) -> ProtectedText | None:
-    """Reversibly wrap reserved prompt envelope tags inside untrusted source text."""
-    matches = list(_PROMPT_DELIMITER_TAG_RE.finditer(text))
-    if not matches:
+    """Reversibly wrap reserved prompt envelope tags alongside any existing structural placeholders."""
+    if not _PROMPT_DELIMITER_TAG_RE.search(text):
         return None
     segments, structures, pos = [], [], 0
-    for match in matches:
+    for match in _DELIMITER_OR_PLACEHOLDER_RE.finditer(text):
         segments.append(text[pos : match.start()])
         structures.append(ProtectedStructure(match.group(0)))
         pos = match.end()

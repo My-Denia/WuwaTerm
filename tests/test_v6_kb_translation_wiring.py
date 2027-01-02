@@ -428,3 +428,97 @@ def test_reserved_prompt_delimiters_roundtrip_end_to_end(tmp_path, monkeypatch):
     ]
     # System prompt stays 100% static across plain and delimiter-containing calls.
     assert len({sys_m for sys_m, _ in seen_messages}) == 1
+
+
+def test_protected_text_and_document_structures_preserve_reserved_delimiters(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import aclosing, asynccontextmanager
+    import re
+    import httpx
+    import pytest
+    from tests._product_test_helpers import enable_llm_env, translation_source
+    from wuwaterm.application import DocumentRuntime, document_events
+    from wuwaterm.document_translation import CompletedSegment, DocumentRequest, DocumentStructure
+    from wuwaterm.lookup import TermService
+    from wuwaterm.protected_text import ProtectedStructure, ProtectedText
+    from wuwaterm.sentence import LLMTranslationError
+
+    enable_llm_env(monkeypatch)
+    terms = tmp_path / "terms.db"
+    make_terms_db(terms, records=[TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi")])
+    service = TermService(terms)
+
+    mode = "ok"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        src = translation_source(json.loads(req.content)["messages"][1]["content"])
+        assert not re.search(r"</?(?:source|reference)>", src, re.IGNORECASE)
+        if mode == "unknown":
+            out = src + "__WUWA_HTML_deadbeefdeadbeef_9999__"
+        elif mode == "drop":
+            out = re.sub(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", "", src, count=1)
+        elif mode == "reorder":
+            phs = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", src)
+            out = src.replace(phs[0], "TMP_A").replace(phs[1], phs[0]).replace("TMP_A", phs[1])
+        else:
+            out = (
+                src.replace("正文", "Body")
+                .replace("来源", "src")
+                .replace("引用", "ref")
+                .replace("孤立", "Lone")
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"content": out}, "finish_reason": "stop"}]})
+
+    async def run() -> None:
+        nonlocal mode
+        tr = SentenceTranslator(terms, service=service, llm_transport=httpx.MockTransport(handler))
+        try:
+            # 1. Direct ProtectedText combining <br> with paired <source>, paired <reference>, and isolated <source>.
+            cases = [
+                (
+                    ProtectedText(("正文<source>来源</source>。", "引用。"), (ProtectedStructure("<br>"),)),
+                    "Body<source>src</source>。<br>ref。",
+                ),
+                (
+                    ProtectedText(("正文<reference>引用</reference>。", "来源。"), (ProtectedStructure("<br>"),)),
+                    "Body<reference>ref</reference>。<br>src。",
+                ),
+                (
+                    ProtectedText(("孤立<source>标记。", "引用。"), (ProtectedStructure("<br>"),)),
+                    "Lone<source>标记。<br>ref。",
+                ),
+            ]
+            for pt, expected in cases:
+                assert (await tr.translate_protected_async(pt, to_chinese=False)).render() == expected
+
+            # 2. Document structures path delivers all parts cleanly.
+            @asynccontextmanager
+            async def acquire():
+                yield DocumentRuntime(service, tr)
+
+            doc_src = "正文<source>来源</source>。引用。"
+            req = DocumentRequest(
+                doc_src, False, structures=(DocumentStructure(len("正文<source>来源</source>。"), ""),)
+            )
+            segs: list[CompletedSegment] = []
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+            assert len(segs) == 1 and segs[0].result.parts is not None
+            assert [p.text for p in segs[0].result.parts] == ["Body<source>src</source>。", "ref。"]
+
+            # 3. Unknown, dropped, and reordered placeholders are still strictly rejected.
+            pt_check = ProtectedText(("正文<source>来源</source>。", "引用。"), (ProtectedStructure("<br>"),))
+            for bad_mode in ("unknown", "drop", "reorder"):
+                mode = bad_mode
+                with pytest.raises(LLMTranslationError) as exc:
+                    await tr.translate_protected_async(pt_check, to_chinese=False)
+                assert exc.value.reason == "protected_text_integrity"
+        finally:
+            await tr.aclose()
+
+    try:
+        asyncio.run(run())
+    finally:
+        service.close()

@@ -1019,16 +1019,23 @@ class KnowledgeBaseReader:
                         yield False, GlossarySense(tzh, ten, "character_title", "角色/说话人", eid, "official_derived")
                         yield True, GlossarySense(ten, tzh, "character_title", "角色/说话人", eid, "official_derived")
                 elif "战斗机制：" in ftext:
+                    # Emit either term:*-verified singular pairs or unconflicted kb_atomic_facts mechanics.
                     for part in ftext.partition("战斗机制：")[2].split(" / "):
                         if not (m := re.fullmatch(r"(.+?)\(([^()]+)\)", part.strip())):
                             continue
                         pzh, pen = m.group(1).strip(), m.group(2).strip()
-                        zh_t, en_o = term_zh_to_en.get(pzh, ()), term_en_to_zh.get(pen.casefold(), ())
-                        zh_bad = bool(zh_t) and pen.casefold() not in {f.casefold() for t in zh_t for f in (t, *plural_forms(t))}
+                        pen_cf = pen.casefold()
+                        zh_t, en_o = term_zh_to_en.get(pzh, ()), term_en_to_zh.get(pen_cf, ())
+                        zh_bad = bool(zh_t) and pen_cf not in {f.casefold() for t in zh_t for f in (t, *plural_forms(t))}
                         en_bad = bool(en_o) and pzh not in {z for z, _ in en_o}
                         pairs: list[tuple[str, str]] = []
                         if not zh_bad and not en_bad:
-                            pairs.append((pzh, pen))
+                            # Normalize plural mechanic spellings (e.g. 符文/Runes) back to the official singular term:*.
+                            canonical_en = next(
+                                (t for t in zh_t if pen_cf in {f.casefold() for f in (t, *plural_forms(t))}),
+                                pen,
+                            )
+                            pairs.append((pzh, canonical_en))
                         else:
                             if zh_bad and len(zh_t) == 1:
                                 pairs.append((pzh, zh_t[0]))

@@ -1246,3 +1246,62 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     assert seg_b.result.outcome.dictionary_miss is True
     assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["安娜"]
     assert seg_a_cached.result.outcome.dictionary_miss is False
+
+
+def test_batch_cache_replay_preserves_projected_dictionary_miss(tmp_path, monkeypatch) -> None:
+    """Batch cache replay must pass the document-projected has_dictionary_refs so a short
+    unit cut inside 安娜贝尔 keeps dictionary_miss=True instead of rescanning detached text."""
+    from tests._product_test_helpers import make_terms_db
+    from wuwaterm.models import TermRecord
+    from wuwaterm.translation_cache import TranslationCache
+
+    enable_llm_env(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    make_terms_db(db_path, records=[TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna")])
+    service = build_term_service(db_path)
+    cache = TranslationCache()
+    lead = "山" * 1799 + "\n\n我见到安娜"
+    source = lead + "贝尔。安娜。" + "水" * 5200
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        out = "Mountain paragraph.\n\nI saw Annabelle."
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_Stream([_sse_chunk(out), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]),
+        )
+
+    async def run_once() -> list[CompletedSegment]:
+        tr = SentenceTranslator(
+            db_path, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        segs: list[CompletedSegment] = []
+        try:
+            req = DocumentRequest(
+                source, False, scope=((0, len(lead)),), include_prompt_references=True, document_memory=True
+            )
+            async with aclosing(document_events(req, acquire)) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        segs.append(ev)
+        finally:
+            await tr.aclose()
+        return segs
+
+    try:
+        first = asyncio.run(run_once())
+        second = asyncio.run(run_once())
+    finally:
+        service.close()
+
+    assert calls == 1 and len(first) == len(second) == 2
+    assert first[1].result.outcome.dictionary_miss is True
+    assert second[1].result.outcome.dictionary_miss is True

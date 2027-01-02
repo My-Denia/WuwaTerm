@@ -1117,12 +1117,14 @@ def document_events(
                 pinned_analysis, pinned_rev, pinned_digest = await resolve_pinned_prefix(
                     runtime, call.context
                 )
+                projected_groups = (
+                    tuple(pinned_analysis.references_in_range(s, e) for s, e in group_spans)
+                    if pinned_analysis is not None
+                    else None
+                )
                 scoped_digest = (
-                    pinned_cache_digest(
-                        pinned_digest,
-                        tuple(pinned_analysis.references_in_range(s, e) for s, e in group_spans),
-                    )
-                    if pinned_analysis is not None and pinned_digest is not None
+                    pinned_cache_digest(pinned_digest, projected_groups)
+                    if projected_groups is not None and pinned_digest is not None
                     else None
                 )
                 async with _lookup_translation_cache(
@@ -1152,7 +1154,12 @@ def document_events(
                         if cached is not None:
                             for index, text in enumerate(cached.translated_segments[skip:], skip):
                                 refs = cached.group_references[index] if cached.group_references else None
-                                publish(runtime, index, text, refs)
+                                has_dict_refs = (
+                                    any(ref.entity_id is None for ref in projected_groups[index])
+                                    if projected_groups is not None
+                                    else None
+                                )
+                                publish(runtime, index, text, refs, has_dictionary_refs=has_dict_refs)
                             return BatchEnd(len(call.units), "done")
 
                         with scope.track():
