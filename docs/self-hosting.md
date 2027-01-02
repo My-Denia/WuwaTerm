@@ -409,12 +409,25 @@ at the release tag and follow its README for the `.env` and Compose steps.
 
 ### Telegram state migration
 
-Before upgrading to Telegram 0.21.0, stop all pollers and back up the complete
-state directory, including SQLite journals and any custom paths. Keep the
-existing queue persistence setting. With setup, the default database is
-`state-telegram/state/channel_queue.db`. Telegram upgrades schema 1 to 2
-on first open and imports settings and replies. Check the
-[Telegram upgrade instructions](https://github.com/My-Denia/WuwaTerm-Telegram/blob/v0.21.0/README.md)
+Telegram 0.22.0 uses SQLite schema 4 (`channel_queue.db` in WAL mode for
+body-free metadata plus a lazy sibling `<stem>.bodies.db` in
+`DELETE`/`EXTRA`/`secure_delete=ON` mode for persisted retry bodies). Stop all
+pollers and back up the complete state directory (including SQLite sidecars
+and any custom paths) before upgrading. Existing schema 2 and schema 3
+databases migrate losslessly to schema 4 on startup; see the
+[Telegram 0.22.0 upgrade instructions](https://github.com/My-Denia/WuwaTerm-Telegram/blob/v0.22.0/README.md)
+for details. Schema 4 is incompatible with 0.21.0's schema 2 (`DELETE` mode),
+and 0.22.0 does not ship `export-v1`: keep a pre-upgrade backup before
+migrating, and never remove `-wal`/`-shm` or `<stem>.bodies.db` before rolling
+back.
+
+For legacy JSON or schema 1 databases, upgrade via Telegram 0.21.0 first:
+stop all pollers and back up the complete state directory, including SQLite
+journals and any custom paths. Keep the existing queue persistence setting.
+With setup, the default database is `state-telegram/state/channel_queue.db`.
+Telegram 0.21.0 upgrades schema 1 to 2 on first open and imports settings and
+replies. Check the
+[Telegram 0.21.0 upgrade instructions](https://github.com/My-Denia/WuwaTerm-Telegram/blob/v0.21.0/README.md)
 if you override paths or have outstanding deliveries.
 
 An inline bot may have left `chat_settings.json`, `channel_replies.json` or
@@ -431,8 +444,9 @@ after Telegram archives it as `<name>.migrated.<timestamp>.bak`.
   persistence enabled, no previous queue import and no active tasks or delivery
   records. If states conflict, reconcile them before starting a poller.
 
-To roll back, stop Telegram and use the **0.21.0** environment to export the
-latest state into a new directory from the Core checkout (default paths):
+To roll back a 0.21.0 schema 2 state to 0.20.12, stop Telegram and use the
+**0.21.0** environment to export the latest state into a new directory from the
+Core checkout (default paths):
 
 ```bash
 python -m wuwaterm_telegram.channel_queue export-v1 state-telegram/state/channel_queue.db rollback-state
