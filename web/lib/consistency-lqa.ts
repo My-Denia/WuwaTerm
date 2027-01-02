@@ -5,7 +5,7 @@
 // Zero third-party libraries, zero React imports.
 import type { RuntimeRecord } from './long-review.ts';
 import { projection, project } from './draft-ownership.ts';
-import { groupWrites, offsets } from './ownership.ts';
+import { groupWrites, offsets, replayText } from './ownership.ts';
 import {
   wasmLqaPlan,
   wasmLqaScan,
@@ -724,20 +724,23 @@ export function applyConsistencyPatchesToDraft(
 ): { draft: Draft; splices: Splice[]; appliedCount: number; appliedSegments: number[] } {
   const unchanged = { draft, splices: [], appliedCount: 0, appliedSegments: [] };
   if (!patches.length) return unchanged;
-  const at = offsets(draft.target);
+  const current = projection(draft);
   const edits = [];
-  let previous = at.length;
+  let previous = current.stats.target_chars;
   for (const { docSpan: { start, end, text }, replacement } of [...patches].sort((a, b) => b.docSpan.start - a.docSpan.start)) {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > previous
       || typeof replacement !== 'string' || !replacement.trim() || ISOLATED_SURROGATE_RE.test(replacement)
-      || text === replacement || draft.target.slice(at.unit(start), at.unit(end)) !== text) return unchanged;
+      || text === replacement || current.session.readSlice('target', start, end) !== text) return unchanged;
     edits.push({ side: 'target' as const, start, end, text: replacement });
     previous = start;
   }
-  const current = projection(draft);
+  // Ordinary batch edits consume the caller's ranges without echoing them.
+  const ranges = edits.map(({ side, start, end, text }) => ({ side, text,
+    from_u16: current.session.scalarToUtf16(side, start), to_u16: current.session.scalarToUtf16(side, end) }));
   groupWrites(current.session);
   const step = current.session.editBatch(edits);
-  const next = { ...draft, target: current.query<string>({ op: 'text', side: 'target' }), alignments: null };
+  if (!step.utf16_splices?.length) step.utf16_splices = ranges;
+  const next = { ...draft, target: replayText(draft.target, 'target', step), alignments: null };
   project(next, current.session, step, current.restoredProtection);
   return {
     draft: next,

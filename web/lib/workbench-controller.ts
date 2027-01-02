@@ -697,7 +697,7 @@ export class WorkbenchController {
     const editing = next && next !== before.draft;
     if (editing || push) this.endTyping();
     const written = editing && !summary(next) ? writeDraft(this.host, next, splices) : undefined;
-    const edits = written?.edits ?? (editing && splices ? replacements(before.draft, next, splices) : undefined);
+    const edits = written?.edits ?? (editing && splices && !summary(next)?.utf16?.length ? replacements(before.draft, next, splices) : undefined);
     const native = !!editing && summary(next)?.info !== summary(before.draft)?.info;
     const patch = priorFields(before, next, !!update);
     const pushed = push ? this.pushUndo(patch, native) : null;
@@ -938,7 +938,10 @@ export class WorkbenchController {
   // ---- Document edits & choices ----
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
-  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
+  setComposition(side: 'source' | 'target', active: boolean) {
+    if (active || this.rt.composingSide === side) this.rt.composingSide = active ? side : null;
+  }
+  editText(side: 'source' | 'target', value: string | Omit<TypedChanges, 'base'>, options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);

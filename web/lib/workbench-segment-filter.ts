@@ -20,7 +20,6 @@ import {
   type TmEntry,
 } from './translation-memory.ts';
 import {
-  type Direction,
   type Draft,
   type PairView,
   type SemanticState,

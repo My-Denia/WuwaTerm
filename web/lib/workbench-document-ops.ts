@@ -15,7 +15,7 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { openSession, query, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
+import { openSession, query, replayText, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
   project, projection, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
@@ -48,7 +48,7 @@ import {
   nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
-  reviewSelection,
+  reviewSelection, rememberSave,
   toLf,
   workPresent,
   type ActiveTranslationStream,
@@ -59,7 +59,7 @@ import {
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT, thrownCode } from './workbench-transport.ts';
-import { directionOf } from './direction.js';
+import { directionOf, editDirection } from './direction.js';
 
 function abortActiveStream(host: WorkbenchHost): void {
   if (host.rt.activeStream) {
@@ -159,32 +159,25 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   });
 }
 
-// A delayed editor event can have the wrong base or describe only part
-// of the new value. Validate its UTF-16 ranges before converting to scalars.
-function typedEdits(side: Splice['side'], typed: TypedChanges, value: string): Splice[] | undefined {
-  const { base, ranges, transfer, pasted } = typed;
-  let cursor = 0, written = 0;
-  const at = offsets(base);
-  const edits: Splice[] = [];
-  for (const { from, to, insert } of ranges) {
-    if (from < cursor || to < from || to > base.length || !value.startsWith(base.slice(cursor, from), written)) return;
-    written += from - cursor;
-    if (!value.startsWith(insert, written)) return;
-    written += insert.length;
-    cursor = to;
-    edits.push({ side, start: at.point(from), end: at.point(to), text: insert, transfer: transfer || undefined, pasted });
+// CM changes use the original UTF-16 coordinates, so apply them right to left.
+// The textarea still submits an independent value and can deliver stale ranges.
+function applyRanges(text: string, ranges: TypedChanges['ranges']) {
+  for (let i = ranges.length - 1; i >= 0; i--) {
+    const { from, to, insert } = ranges[i];
+    text = text.slice(0, from) + insert + text.slice(to);
   }
-  if (edits.length && value.slice(written) === base.slice(cursor)) return edits.reverse();
+  return text;
 }
 
 export function editText(
-  host: WorkbenchHost, side: 'source' | 'target', rawValue: string,
+  host: WorkbenchHost, side: 'source' | 'target', rawValue: string | Omit<TypedChanges, 'base'>,
   options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges; changes?: readonly TextChange[] } = {},
 ): void {
   const state = host.getState();
   const { draft: before } = state;
-  const value = toLf(rawValue);
-  const typed = rawValue === value ? options.typed : undefined;
+  const direct = typeof rawValue !== 'string';
+  const value = direct ? applyRanges(before[side], rawValue.ranges) : toLf(rawValue);
+  let typed = direct ? { ...rawValue, base: before[side] } : rawValue === value ? options.typed : undefined;
   const composing = !!options.composing;
   const ime = host.rt.composingSide === side;
   if (value === before[side] && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) {
@@ -202,7 +195,8 @@ export function editText(
     // its identity before applying the next candidate at the same occurrence.
     const restored = session.undo();
     const { direction = before.direction, alignments = before.alignments, quickReply } = top.patch;
-    from = { ...before, direction, alignments, [side]: session.request({ op: 'text', side }) as string };
+    from = { ...before, direction, alignments };
+    from[side] = replayText(before[side], side, restored);
     project(from, session, restored, projection(before).restoredProtection);
     semantic = top.patch.semantic ?? semantic;
     if (value === from[side]) {
@@ -214,22 +208,29 @@ export function editText(
     // before the next candidate changes the native review windows.
     captureChoiceBases(from, semantic.long);
     next.direction = direction;
-    const inverse = restored.splices[0];
+    const inverse = restored.utf16_splices?.[0];
     if (inverse && typed?.base === before[side] && restored.splices.length === 1) {
-      const at = offsets(from[side]), start = at.unit(inverse.start), end = start + inverse.text.length;
+      const start = inverse.from_u16, end = start + inverse.text.length;
       const insert = value.slice(start, end + value.length - from[side].length);
-      edits = typedEdits(side, { base: from[side], ranges: [{ from: start, to: end, insert }] }, value);
+      typed = { base: from[side], ranges: [{ from: start, to: end, insert }] };
     }
   }
   if (options.changes) edits = options.changes.map(({ start, oldEnd, inserted }) => ({ side, start, end: oldEnd, text: inserted })).reverse();
-  if (typed?.base === from[side]) edits = typedEdits(side, typed, value);
+  const raw = typed?.base === from[side] && typed.ranges.length && (direct || applyRanges(typed.base, typed.ranges) === value)
+    ? typed.ranges.map(({ from, to, insert }) => ({ side, start: from, end: to, text: insert,
+      transfer: typed.transfer || undefined, pasted: typed.pasted })).reverse() : null;
+  if (raw) edits = session.isBmp(side) ? raw : raw.map(e => ({
+    ...e, start: session.utf16ToScalar(side, e.start), end: session.utf16ToScalar(side, e.end),
+  }));
   edits ??= replacements(from, next);
   const e = edits[0];
   if (!e) return;
   const ranges = rangesOf(edits);
   const splice = ranges.length === 1 ? ranges[0] : undefined;
-  if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
-    && (!value.trim() || (splice?.start === 0 && splice.oldEnd === scalarLength(from.source)))) next.direction = null;
+  if (side === 'source' && raw?.length === 1 && !next.direction) {
+    editDirection(from, next, e.start === e.end ? '' : session.readSlice(side, e.start, e.end), e.text);
+  }
+  const replacedSource = side === 'source' && splice?.start === 0 && splice.oldEnd === projection(from).stats.source_chars;
   const now = host.clock.now();
   const typing = host.rt.lastTyping;
   const single = options.coalesce !== false && !e.transfer && !e.pasted && !composing && !ime && splice
@@ -239,11 +240,14 @@ export function editText(
   if (!adjacent) host.endTyping();
   const group = adjacent && typing?.group || (single && (e.inferred || e.start !== e.end) ? {} : undefined);
   groupWrites(session, group);
-  const step = edits.length === 1 && !e.transfer && !e.inferred && !e.pasted
-    ? session.editText(side, e.start, e.end, e.text, !!adjacent && !group)
+  const step = raw ? raw.length === 1 && !e.transfer
+    ? session.editUtf16(side, raw[0].start, raw[0].end, e.text, { coalesce: !!adjacent && !group, pasted: e.pasted })
+    : session.editBatch(raw, false, 'utf16')
     : session.editBatch(edits);
+  if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
+    && (!step.stats.source_non_ws_chars || replacedSource)) next.direction = null;
   project(next, session, step, projection(from).restoredProtection);
-  const crlf = options.eol === '\r\n' || rawValue.includes('\r\n');
+  const crlf = options.eol === '\r\n' || (!direct && rawValue.includes('\r\n'));
   const patch = priorFields(state, next);
   if (crlf) Object.assign(patch, { sourceEol: state.sourceEol, targetEol: state.targetEol });
   const history = (ime || (adjacent && step.step_id === projection(before).step)) && top?.kind === 'session'
@@ -283,7 +287,7 @@ export function editText(
         ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }
       : {}),
-    editorSplices: options.changes ? { base: before, edits } : undefined,
+    editorSplices: !direct && !ime ? { base: before, edits } : undefined,
     quickReply: side === 'source' && state.quickReply !== undefined ? null : undefined,
     semantic: nextSemantic,
     notice: state.reports.length ? 'editedText' : '',
@@ -640,10 +644,11 @@ function travel(host: WorkbenchHost, redo: boolean) {
       reviewOrigins(before);
     }
     const restored = redo ? session.redo() : session.undo();
-    for (const side of new Set(restored.splices.map(e => e.side))) draft[side] = query(session, { op: 'text', side });
+    draft.source = replayText(before.source, 'source', restored);
+    draft.target = replayText(before.target, 'target', restored);
     const legacy = projection(before).restoredProtection;
     if (protection !== undefined) inverse.protection = legacy;
-    project(draft, session, restored, protection ?? legacy);
+    project(draft, session, restored, protection ?? legacy, true);
     patch.draft = draft;
     if (restored.splices.length) patch.editorSplices = { base: before, edits: restored.splices };
     if (fields.semantic) {
@@ -824,6 +829,7 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     notice: pending.notice ?? (pending.fromLocalDraft ? 'restoredLocalDraft' : 'imported'),
     workspaceMode: 'manuscript',
   }, pending.semantic);
+  if (host.getState().importedCanonical) rememberSave(host.getState(), 'import', host.getState().importedCanonical);
 }
 
 export function clearDraft(host: WorkbenchHost): boolean {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createCanonicalComputer, shouldGuard } from '../lib/canonical-worker-client.ts';
+import { saveSnapshot } from '../lib/workbench-store.ts';
 import { resolveEntityProfileEditIndex } from '../lib/entity-profiles.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
@@ -167,7 +167,7 @@ test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state
   semCtrl.dispose();
 });
 
-test('editing only entityProfiles marks the manuscript dirty, participates in undo/redo and checkpoints, and updates canonical worker', async () => {
+test('editing only entityProfiles marks the manuscript dirty, participates in undo/redo and checkpoints, and updates the saved snapshot', async () => {
   const doc = await open(readFixture(7, 'valid-v7-one-profile.json'));
   assert.equal(saveViewOf(doc), 'matches-import');
   assert.equal(doc.replacementNeedsConfirm(), false);
@@ -207,40 +207,9 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
   doc.undo();
   assert.equal(doc.getSnapshot().entityProfiles.length, 2);
 
-  // Canonical computer synchronous fallback path (`disableWorker: true`) includes entityProfiles in compute() and computeSync().
-  const computer = createCanonicalComputer({ disableWorker: true });
-  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = doc.getSnapshot();
-  const input = { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles };
-  const fallbackCanonical = (await computer.computeResult(input)).canonical;
-  assert.equal(fallbackCanonical, computer.computeSync(input).canonical);
-  assert.equal(JSON.parse(fallbackCanonical).format, WORKFILE_FORMAT_V8);
-  assert.equal(JSON.parse(fallbackCanonical).entity_profiles.length, 2);
-  computer.dispose();
-
-  // Canonical computer Worker offload path forwards entityProfiles in the postMessage payload.
-  const postedToWorker = [];
-  const offloadComputer = createCanonicalComputer({
-    offloadCharThreshold: 0,
-    workerFactory: () => {
-      const listeners = new Map();
-      return {
-        addEventListener(type, fn) { listeners.set(type, fn); },
-        postMessage(payload) {
-          if (payload instanceof WebAssembly.Module) return;
-          postedToWorker.push(payload);
-          const { draft, choices, reports, semantic, basis } = payload;
-          const canonical = canonicalOf(draft, choices, reports, semantic, basis, payload);
-          listeners.get('message')?.({ data: { id: payload.id, canonical } });
-        },
-        terminate() {},
-      };
-    },
-  });
-  const workerCanonical = (await offloadComputer.computeResult(input)).canonical;
-  assert.equal(postedToWorker.length, 1);
-  assert.deepEqual(postedToWorker[0].entityProfiles, input.entityProfiles);
-  assert.equal(workerCanonical, fallbackCanonical);
-  offloadComputer.dispose();
+  const snapshot = saveSnapshot(doc.getSnapshot());
+  assert.equal(JSON.parse(snapshot.canonical).format, WORKFILE_FORMAT_V8);
+  assert.equal(JSON.parse(snapshot.canonical).entity_profiles.length, 2);
 
   // A blank document with ONLY entityProfiles still counts as workPresent and supports clear + checkpoint restore.
   const profileOnly = manuscript();
@@ -407,16 +376,6 @@ test('cleared entityProfiles leave the saved file, and switching/clearing/openin
   plain.dispose();
 });
 
-test('before the Worker replies an over-cap snapshot guards even a matching import', () => {
-  const canonical = '{"source":"今汐"}';
-  const saved = {
-    holdsWork: true, importedCanonical: canonicalDigest(canonical),
-    downloadedCanonical: null, localDraftSavedCanonical: null,
-  };
-  assert.equal(shouldGuard({ canonical, capExceeded: false }, saved), false);
-  assert.equal(shouldGuard({ canonical, capExceeded: true }, saved), true);
-});
-
 function profileWorkfile(doc, source, target, extra) {
   return {
     draft: { source, target, direction: 'en', alignments: null },
@@ -462,13 +421,9 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
   assert.equal(afterHuge.entityProfiles.length, 1);
   assert.equal(afterHuge.formatEnvelope?.kind, 'csv');
 
-  // Navigation before the Worker replies must see the restore limit even
-  // when the comparison bytes are valid and match an imported baseline.
-  const computer = createCanonicalComputer();
-  const sync = computer.computeSync(afterHuge);
+  const sync = saveSnapshot(afterHuge);
   assert.equal(sync.capExceeded, true);
   assert.ok(sync.canonical.length > MAX_V7_WORKFILE_BYTES);
-  computer.dispose();
 
   doc.dispose();
   huge.dispose();

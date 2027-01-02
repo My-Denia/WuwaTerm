@@ -121,27 +121,3 @@ export function pastedArticle(previous, next, typed) {
   if (newEnd - start <= next.length / 2) return false;
   return !previous.trim() || oldEnd - start > previous.length / 2;
 }
-
-/**
- * Convert one disjoint run of sequential journal edits to simultaneous CM ranges.
- * An undo often travels left to right, a redo right to left. A group that revisits
- * an edited region starts another run in the resulting text.
- * @param {string} before @param {readonly import('./ownership.ts').Splice[]} edits @param {number} [first]
- * @returns {RawChange[]}
- */
-export function editorChanges(before, edits, first = 0) {
-  const at = offsets(before);
-  /** @type {RawChange[]} */
-  const changes = [];
-  const backwards = first + 1 < edits.length && edits[first + 1].end <= edits[first].start;
-  let delta = 0;
-  for (let i = first; i < edits.length; i++) {
-    const { start, end, text } = edits[i];
-    const from = at.unit(start - delta), to = at.unit(end - delta);
-    const last = changes.at(-1);
-    if (last && (backwards ? to > last.from : from < last.to)) break;
-    changes.push({ from, to, insert: text });
-    if (!backwards && i + 1 < edits.length) delta += scalarLength(text) - (end - start);
-  }
-  return backwards ? changes.reverse() : changes;
-}

@@ -33,11 +33,8 @@ function readMarks(el, changes) {
   const view = el.__cm6View ?? el.cmView?.view;
   if (changes) view.dispatch({ changes });
   const found = [];
-  for (const set of view.state.facet(view.constructor.decorations)) {
-    if (typeof set === 'function') continue;
-    for (const range = set.iter(); range.value; range.next()) {
-      if (String(range.value.spec.class).includes('cm-wt-hl-structure')) found.push({ text: view.state.sliceDoc(range.from, range.to), from: range.from });
-    }
+  for (const range = el.__cm6Marks.iter(); range.value; range.next()) {
+    if (String(range.value.spec.class).includes('cm-wt-hl-structure')) found.push({ text: view.state.sliceDoc(range.from, range.to), from: range.from });
   }
   return found;
 }

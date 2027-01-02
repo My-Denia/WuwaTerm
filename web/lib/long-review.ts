@@ -5,7 +5,7 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { projection, sameOwnershipForPairing } from './draft-ownership.ts';
+import { projection, readCore, sameOwnershipForPairing } from './draft-ownership.ts';
 import { offsets, scalarLength, scalarSlice as slice, sliceEquals } from './text-offsets.js';
 import {
   MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId,
@@ -302,7 +302,6 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
     },
   });
   const pageSize = 32;
-  let sourceIndex: TextIndex | undefined, targetIndex: TextIndex | undefined;
   function load(index: number) {
     const start = index - index % pageSize;
     const session = doc.session;
@@ -325,8 +324,8 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
           sourceKeys ??= doc.session.reviewKeysForRanges(page.pairs.map(({ source: s }) => [[s.core_start, s.core_end], [0, 0]]));
           return sourceKeys[j] ?? null;
         },
-        get sourceCore() { return source ??= slice(sourceIndex ??= offsets(draft.source), range.source_start, range.source_end); },
-        get targetCore() { return target ??= slice(targetIndex ??= offsets(draft.target), range.target_start, range.target_end); },
+        get sourceCore() { return source ??= readCore(draft, 'source', range.source_start, range.source_end); },
+        get targetCore() { return target ??= readCore(draft, 'target', range.target_start, range.target_end); },
         get alignments() {
           return alignments === undefined ? alignments = within ? requestAlignments(within, this.sourceCore, this.targetCore) : null : alignments;
         },

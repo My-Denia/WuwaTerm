@@ -8,27 +8,39 @@ type Range = { start: number; end: number };
 // Selectors share the native step's already computed summaries. Drafts stay
 // plain cloneable data. No selector can move the journal to an earlier step.
 const summaries = new WeakMap<Texts, ReturnType<typeof summarize>>();
-function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false) {
+function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false, replayed = false) {
   const info = step?.info ?? session.info();
   const stats = step?.stats ?? session.unitStats();
   const windows: import('./long-review.ts').ReviewCache = {};
   const hint = info.unchanged ?? info.repeated;
   let plan: Plan | undefined;
+  let digest: string | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
-    session, info, stats, windows, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
+    session, info, stats, windows, replayed, utf16: step?.utf16_splices, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
+    get digest() { return digest ??= session.stateDigest(); },
     get overview() { return overview ??= session.overview(); },
     get planned() { return plan ??= session.plan() as Plan; },
     query<T>(command: Parameters<ManuscriptSessionHandle['request']>[0]): T { return query(session, command); },
   };
 }
 
+const current = new WeakMap<ManuscriptSessionHandle, object>();
 export const summary = (draft: Texts) => summaries.get(draft);
-export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false) {
-  const value = summarize(session, step, protection);
+export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false, replayed = false) {
+  const value = summarize(session, step, protection, replayed);
   summaries.set(draft, value);
+  current.set(session, value.info);
   return value;
+}
+
+// Old lazy review pages can outlive the step, or even the session.
+export function readCore(draft: Texts, side: 'source' | 'target', start: number, end: number) {
+  const doc = summary(draft);
+  if (doc && current.get(doc.session) === doc.info) return doc.session.readSlice(side, start, end);
+  const at = offsets(draft[side]);
+  return draft[side].slice(at.unit(start), at.unit(end));
 }
 
 export function projection(draft: Texts) {
@@ -41,6 +53,7 @@ export function shareProjection(before: Texts, after: Texts) {
 }
 
 export function releaseSession(draft: Texts, session = summary(draft)?.session) {
+  if (session) current.delete(session);
   session?.free();
   if (summary(draft)?.session === session) summaries.delete(draft);
 }

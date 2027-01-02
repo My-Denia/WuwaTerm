@@ -610,6 +610,8 @@ export class FormatsDocumentHandle {
 }
 
 export type ManuscriptSide = "source" | "target";
+export type ManuscriptCoord = "scalar" | "utf16";
+export type ManuscriptCoordDir = "scalar_to_utf16" | "utf16_to_scalar";
 export type ManuscriptSpan = [number, number];
 interface SelectionRange { start: number; end: number; text?: string }
 export interface ManuscriptEdit extends SelectionRange {
@@ -618,6 +620,17 @@ export interface ManuscriptEdit extends SelectionRange {
   transfer?: string;
   pasted?: boolean;
   inferred?: boolean;
+}
+export interface ManuscriptEditUtf16Options {
+  coalesce?: boolean;
+  pasted?: boolean;
+  inferred?: boolean;
+}
+export interface ManuscriptUtf16Splice {
+  side: ManuscriptSide;
+  from_u16: number;
+  to_u16: number;
+  text: string;
 }
 export interface ManuscriptDeliveryItem {
   index: number; id: string; source: ManuscriptSpan | null; target: ManuscriptSpan | null;
@@ -653,18 +666,37 @@ export interface ManuscriptStep {
   /** Present after requesting a review partition. Re-read indices on structural change. */
   review?: { changed_windows: number[]; window_count: number; window_structural_change: boolean };
   splices: ManuscriptEdit[];
+  /** Present whenever `splices` is non-empty, giving application-order UTF-16 ranges. */
+  utf16_splices?: ManuscriptUtf16Splice[];
 }
 export interface ManuscriptStats {
   total: number; linked: number; unlinked: number; trusted: number; stale: number;
   protected: number; confirmed: number; machine: number; hand: number; memory: number;
   imported: number; pending: number; ready: number; omitted: number; doubt: number;
   orphans: number; inferred: boolean; segmented: boolean; source_chars: number;
-  target_chars: number; source_non_ws_chars: number; target_non_ws_chars: number;
+  target_chars: number; source_utf16: number; target_utf16: number;
+  source_non_ws_chars: number; target_non_ws_chars: number;
 }
 export class ManuscriptSessionHandle {
   request(action: { op: string; [field: string]: unknown }): unknown;
+  isBmp(side: ManuscriptSide): boolean | null;
+  textLen(side: ManuscriptSide): number;
+  textLenUtf16(side: ManuscriptSide): number;
+  stateDigest(): string;
+  utf16ToScalar(side: ManuscriptSide, utf16: number): number;
+  scalarToUtf16(side: ManuscriptSide, scalar: number): number;
+  mapCoords(side: ManuscriptSide, dir: ManuscriptCoordDir, coords: ArrayLike<number>): Uint32Array;
+  readSlice(side: ManuscriptSide, startScalar?: number, endScalar?: number | null): string;
+  readText(side: ManuscriptSide): string;
+  editUtf16(
+    side: ManuscriptSide,
+    fromU16: number,
+    toU16: number,
+    text: string,
+    options?: boolean | ManuscriptEditUtf16Options,
+  ): ManuscriptStep;
   editText(side: ManuscriptSide, start: number, end: number, text: string, coalesce?: boolean): ManuscriptStep;
-  editBatch(edits: ManuscriptEdit[], coalesce?: boolean): ManuscriptStep;
+  editBatch(edits: ManuscriptEdit[], coalesce?: boolean, coord?: ManuscriptCoord): ManuscriptStep;
   focus(side: ManuscriptSide | null, at: number): null | { loose: ManuscriptSpan } | {
     index: number; anchor: number | null; prev: ManuscriptSpan | null; next: ManuscriptSpan | null;
     row: { id: string; source: ManuscriptSpan; target: ManuscriptSpan | null; trusted: boolean;

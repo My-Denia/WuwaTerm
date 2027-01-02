@@ -62,7 +62,7 @@ import type {
 import { semanticExport, semanticFromWorkfile } from './workbench-persistence.ts';
 import {
   applyEol,
-  canonicalOf,
+  canonicalOf, rememberSave, saveMarker, saveSnapshot,
   cleanSnapshot,
   detectEol,
   effectiveSubtitleQaPreset,
@@ -710,8 +710,9 @@ export async function importFile(
     await breath();
     if (overtaken()) return { status: 'ignored' };
     // Recovery never establishes an imported-file baseline.
-    const importedBody = options.localDraft ? null
-      : await canonicalDigestAsync(canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles }));
+    const opened = options.localDraft ? null : saveSnapshot({ draft: nextDraft, choices: nextChoices,
+      reports: nextReports, semantic: nextSemantic, basis: null, formatEnvelope, entityProfiles });
+    const importedBody = opened?.capExceeded ? null : await canonicalDigestAsync(opened?.canonical);
     if (overtaken()) return { status: 'ignored' };
     const pendingWorkfile: PendingWorkfile = {
       draft: nextDraft,
@@ -817,10 +818,14 @@ export function saveWorkfile(host: WorkbenchHost, options: {
     host.endTyping();
     host.setState(saved);
   }
+  const written = host.getState();
+  const matches = saveMarker(written);
+  if (!deferDigest) rememberSave(written, 'download', written.downloadedCanonical, matches);
   if (deferDigest) {
     const epoch = host.rt.documentEpoch;
     void canonicalDigestAsync(file.content).then(digest => {
       if (!host.rt.disposed && host.rt.documentEpoch === epoch && host.rt.saveDigestSeq === digestSeq) {
+        rememberSave(written, 'download', digest, matches);
         host.setState({ downloadedCanonical: digest });
       }
     });

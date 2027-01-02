@@ -1,32 +1,25 @@
 import { projection } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { EditorState } from '@codemirror/state';
+import { ChangeSet, EditorState } from '@codemirror/state';
 import { buildWorkspaceHighlights } from '../app/components/workspace/workspace-highlights.ts';
 import {
-  editorChanges,
   pastedArticle,
   scalarLength,
   utf16Span,
   utf16ToScalar,
 } from '../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../lib/review-report.js';
-import {
-  createCanonicalComputer,
-  needsCanonicalCheck,
-  shouldOffloadCanonicalToWorker,
-  WORKER_OFFLOAD_CHAR_THRESHOLD,
-} from '../lib/canonical-worker-client.ts';
-import { canonicalOf, createWorkbenchController, EMPTY_DRAFT } from '../lib/workbench-controller.ts';
-import { canonicalDigest, makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
+import { matchingSave, rememberSave } from '../lib/workbench-store.ts';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
 import { sha256Hex } from '../lib/review-report.js';
 import { reconcileSemanticDecisions } from '../lib/semantic-decisions.js';
 import { semanticIssueId } from '../lib/semantic-review.js';
-import { emptySemantic, issueStatus } from '../lib/semantic-state.js';
+import { issueStatus } from '../lib/semantic-state.js';
 import { paragraphProtectionOf, protectedParagraphs } from '../lib/workbench-protection.ts';
 import { fixture as manuscriptFixture } from './fixtures/manuscript.mjs';
 
@@ -668,231 +661,22 @@ test('source and target revisions move exactly with their own text through edit,
   doc.dispose();
 });
 
-test('idle checks skip proven text changes but verify possible matches and review conflicts', () => {
-  const input = {
-    draft: { ...EMPTY_DRAFT, source: '今汐。', target: 'Jinhsi.' },
-    choices: [], reports: [], semantic: emptySemantic(), basis: null,
-  };
-  const saved = { input, value: 'import' };
-  const edit = { ...input, draft: { ...input.draft, target: 'Jinhsi!' } };
-  assert.equal(needsCanonicalCheck(edit, null, null, null), false);
-  assert.equal(needsCanonicalCheck(edit, saved, 'import', null), false);
-  assert.equal(needsCanonicalCheck(edit, saved, null, 'import'), false);
-  // A second baseline could match this edit. Identical text can also
-  // have a new ownership snapshot, including after undo.
-  assert.equal(needsCanonicalCheck(edit, saved, 'import', 'download'), true);
-  assert.equal(needsCanonicalCheck({ ...input, draft: { ...input.draft } }, saved, 'import', null), true);
-  assert.equal(needsCanonicalCheck({ ...edit, choices: [{}] }, saved, 'import', null), true);
-  assert.equal(needsCanonicalCheck({ ...edit, draft: { ...edit.draft, target: '\ud800' } }, null, null, null), true);
-});
-
-test('createCanonicalComputer keeps small drafts off Worker (before and after Worker spawn) and falls back on async Worker error', async t => {
-  const smallInput = {
-    draft: { ...EMPTY_DRAFT, source: '今汐。', target: 'Jinhsi.' },
-    choices: [],
-    reports: [],
-    semantic: emptySemantic(),
-    basis: null,
-  };
-  assert.equal(shouldOffloadCanonicalToWorker(smallInput), false);
-
-  let spawned = 0;
-  let posted = 0;
-  let messageListener = null;
-  let errorListener = null;
-  let terminated = 0;
-  let failNextPost = false;
-  // Connect the client to the actual worker entry point across a structured-clone boundary.
-  const originalSelf = globalThis.self;
-  t.after(() => {
-    if (originalSelf === undefined) delete globalThis.self;
-    else globalThis.self = originalSelf;
-  });
-  let receive;
-  let reply;
-  globalThis.self = {
-    addEventListener(type, fn) {
-      if (type === 'message') receive = fn;
-    },
-    postMessage(data) {
-      reply = structuredClone(data);
-      messageListener({ data: reply });
-    },
-  };
-  await import('../lib/canonical.worker.ts');
-  assert.equal(typeof receive, 'function');
-  const mockWorker = {
-    addEventListener(type, fn) {
-      if (type === 'message') messageListener = fn;
-      if (type === 'error') errorListener = fn;
-    },
-    postMessage(payload) {
-      if (payload instanceof WebAssembly.Module) return receive({ data: structuredClone(payload) });
-      posted += 1;
-      if (failNextPost) {
-        queueMicrotask(() => errorListener?.(new Event('error')));
-        return;
-      }
-      void receive({ data: structuredClone(payload) });
-    },
-    terminate() {
-      terminated += 1;
-    },
-  };
-
-  const computer = createCanonicalComputer({
-    workerFactory: () => {
-      spawned += 1;
-      return mockWorker;
-    },
-  });
-
-  // Small draft must NOT spawn a Worker (zero static worker network fetch in quick mode).
-  const expectedSmall = canonicalOf(smallInput.draft, smallInput.choices, smallInput.reports, smallInput.semantic, smallInput.basis);
-  assert.deepEqual(computer.computeSync(smallInput), { canonical: expectedSmall, capExceeded: false });
-  assert.equal((await computer.computeResult(smallInput)).canonical, expectedSmall);
-  assert.equal(spawned, 0);
-  assert.equal(posted, 0);
-
-  // Large draft crosses offload threshold -> spawns Worker and posts once.
-  const largeInput = {
-    draft: { ...EMPTY_DRAFT, source: '今汐。'.repeat(Math.ceil(WORKER_OFFLOAD_CHAR_THRESHOLD / 3) + 10), target: 'Jinhsi. '.repeat(200) },
-    choices: [],
-    reports: [],
-    semantic: emptySemantic(),
-    basis: null,
-  };
-  assert.equal(shouldOffloadCanonicalToWorker(largeInput), true);
-  const expectedLarge = canonicalOf(largeInput.draft, largeInput.choices, largeInput.reports, largeInput.semantic, largeInput.basis);
-  assert.notEqual(expectedLarge, null);
-  const digest = createHash('sha256').update(expectedLarge).digest('hex');
-  assert.deepEqual(await computer.computeResult(largeInput), { canonical: expectedLarge, digest });
-  assert.deepEqual(reply, { id: 1, canonical: expectedLarge, digest, capExceeded: false });
-  const saved = JSON.parse(reply.canonical);
-  assert.equal(saved.source, largeInput.draft.source);
-  assert.equal(saved.target, largeInput.draft.target);
-  assert.equal(spawned, 1);
-  assert.equal(posted, 1);
-
-  // Returning to a small draft after Worker creation must bypass postMessage and run locally.
-  assert.equal((await computer.computeResult(smallInput)).canonical, expectedSmall);
-  assert.equal(posted, 1);
-
-  // Async Worker `error` while a large request is in flight must resolve with real canonicalOf() (never null!).
-  failNextPost = true;
-  const resolved = await computer.computeResult(largeInput);
-  assert.equal(resolved.canonical, expectedLarge);
-  assert.equal(spawned, 1);
-  assert.equal(posted, 2);
-  assert.equal(terminated, 1);
-
-  // Subsequent call uses fallback without spawning a second broken Worker.
-  assert.equal((await computer.computeResult(largeInput)).canonical, expectedLarge);
-  assert.equal(spawned, 1);
-
-  computer.dispose();
-  assert.equal((await computer.computeResult(smallInput)).canonical, null);
-});
-
-test('createCanonicalComputer computeResult returns digest without retaining canonical when includeCanonical is false', async () => {
-  const input = {
-    draft: { ...EMPTY_DRAFT, source: '今汐。'.repeat(Math.ceil(WORKER_OFFLOAD_CHAR_THRESHOLD / 3) + 10), target: 'Jinhsi. '.repeat(200) },
-    choices: [],
-    reports: [],
-    semantic: emptySemantic(),
-    basis: null,
-  };
-  const expectedCanonical = canonicalOf(input.draft, input.choices, input.reports, input.semantic, input.basis);
-  const expectedDigest = canonicalDigest(expectedCanonical);
-  assert.match(expectedDigest, /^[0-9a-f]{64}$/u);
-
-  const posted = [];
-  const workerComputer = createCanonicalComputer({
-    workerFactory: () => {
-      let messageListener = null;
-      return {
-        addEventListener(type, fn) {
-          if (type === 'message') messageListener = fn;
-        },
-        postMessage(payload) {
-          if (payload instanceof WebAssembly.Module) return;
-          posted.push(payload);
-          const { draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = structuredClone(payload);
-          const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
-          const digest = canonicalDigest(canonical);
-          queueMicrotask(() => messageListener?.({ data: { id: payload.id, canonical: includeCanonical ? canonical : null, digest } }));
-        },
-        terminate() {},
-      };
-    },
-  });
-
-  const digestOnly = await workerComputer.computeResult(input, { includeCanonical: false });
-  assert.deepEqual(digestOnly, { canonical: null, digest: expectedDigest });
-  assert.equal(posted[0].includeCanonical, false);
-
-  const withBody = await workerComputer.computeResult(input, { includeCanonical: true });
-  assert.deepEqual(withBody, { canonical: expectedCanonical, digest: expectedDigest });
-  assert.equal(posted[1].includeCanonical, true);
-
-  workerComputer.dispose();
-
-  // Synchronous fallback honours includeCanonical and returns the exact digest.
-  const fallbackComputer = createCanonicalComputer({ disableWorker: true });
-  assert.deepEqual(await fallbackComputer.computeResult(input, { includeCanonical: false }), {
-    canonical: null,
-    digest: expectedDigest,
-  });
-  assert.deepEqual(await fallbackComputer.computeResult(input, { includeCanonical: true }), {
-    canonical: expectedCanonical,
-    digest: expectedDigest,
-  });
-  fallbackComputer.dispose();
-
-  // Concurrent same-input requests coalesce to one Worker postMessage (e.g. idle guard + visibilitychange/max-wait draft save).
-  const coalescedPosts = [];
-  const pendingReplies = [];
-  const coalescingComputer = createCanonicalComputer({
-    offloadCharThreshold: 0,
-    workerFactory: () => {
-      let messageListener = null;
-      return {
-        addEventListener(type, fn) {
-          if (type === 'message') messageListener = fn;
-        },
-        postMessage(payload) {
-          if (payload instanceof WebAssembly.Module) return;
-          coalescedPosts.push(payload);
-          pendingReplies.push(() => {
-            const { draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = structuredClone(payload);
-            const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
-            const digest = canonicalDigest(canonical);
-            messageListener?.({ data: { id: payload.id, canonical: includeCanonical ? canonical : null, digest } });
-          });
-        },
-        terminate() {},
-      };
-    },
-  });
-  const otherInput = { ...input, draft: { ...input.draft, target: `${input.draft.target}!` } };
-  const pFullA1 = coalescingComputer.computeResult(input, { includeCanonical: true });
-  const pFullA2 = coalescingComputer.computeResult(input, { includeCanonical: true });
-  const pDigestA = coalescingComputer.computeResult(input, { includeCanonical: false });
-  const pFullB = coalescingComputer.computeResult(otherInput, { includeCanonical: true });
-  assert.equal(pFullA1, pFullA2);
-  assert.equal(coalescedPosts.length, 2);
-  for (const flush of pendingReplies) flush();
-  assert.deepEqual(await pFullA1, { canonical: expectedCanonical, digest: expectedDigest });
-  assert.deepEqual(await pFullA2, { canonical: expectedCanonical, digest: expectedDigest });
-  assert.deepEqual(await pDigestA, { canonical: null, digest: expectedDigest });
-  assert.ok((await pFullB).canonical);
-
-  // After settling, a subsequent call for the same input starts a fresh request.
-  const pFresh = coalescingComputer.computeResult(input, { includeCanonical: true });
-  assert.equal(coalescedPosts.length, 3);
-  pendingReplies[2]();
-  assert.deepEqual(await pFresh, { canonical: expectedCanonical, digest: expectedDigest });
-  coalescingComputer.dispose();
+test('a coalesced edit cannot reuse a saved step and equal-length replacements do not request a digest', () => {
+  const doc = createWorkbenchController();
+  doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '今' }] });
+  const saved = doc.getSnapshot();
+  rememberSave(saved, 'local', 'saved');
+  const { session } = projection(saved.draft);
+  const digest = session.stateDigest.bind(session);
+  let calls = 0;
+  session.stateDigest = () => { calls++; return digest(); };
+  assert.equal(matchingSave(saved, null, null, 'saved'), 'saved');
+  doc.editText('source', { ranges: [{ from: 1, to: 1, insert: '汐' }] });
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  doc.editText('source', { ranges: [{ from: 0, to: 2, insert: '甲' }] });
+  assert.equal(matchingSave(doc.getSnapshot(), null, null, 'saved'), null);
+  assert.equal(calls, 0);
+  doc.dispose();
 });
 
 test('workbench controller, model, editor and worker modules have zero React imports', () => {
@@ -906,8 +690,6 @@ test('workbench controller, model, editor and worker modules have zero React imp
     '../lib/workbench-tm-translate.ts',
     '../lib/workbench-workfile-io.ts',
     '../lib/text-offsets.js',
-    '../lib/canonical.worker.ts',
-    '../lib/canonical-worker-client.ts',
     '../lib/structure-kernel.worker.ts',
     '../lib/structure-worker-client.ts',
     '../lib/structure-check-runner.ts',
@@ -1009,7 +791,10 @@ test('native undo and redo replay the typed occurrence and grouped scalar ranges
     const { editorSplices: { base, edits }, draft } = doc.getSnapshot();
     assert.ok(edits.every(e => e.side === 'source'));
     const state = EditorState.create({ doc: base.source });
-    const changes = state.changes(editorChanges(base.source, edits));
+    let changes = ChangeSet.empty(state.doc.length);
+    for (const { from_u16: from, to_u16: to, text: insert } of projection(draft).utf16) {
+      changes = changes.compose(ChangeSet.of({ from, to, insert }, changes.newLength));
+    }
     const actual = [];
     changes.iterChanges((from, to, _a, _b, text) => actual.push([from, to, text.toString()]));
     assert.deepEqual(actual, ranges);

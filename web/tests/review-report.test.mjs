@@ -133,6 +133,8 @@ test('review UI does not insert manuscripts as HTML', () => {
   const publicLimitsZh = limitsMsg('zh', false);
   assert.equal(publicLimitsZh.rowReview, '术语检查');
   assert.equal(publicLimitsZh.rowReviewCeiling, '{n} 次 / UTC 日');
-  assert.match(component, /fill\(m\.review\.charCounts/u);
+  const editor = readFileSync(new URL('../app/components/workspace/workspace-editor-pane.tsx', import.meta.url), 'utf8');
+  assert.equal(editor.includes('innerHTML'), false);
+  assert.match(editor, /fill\(m\.review\.charCounts/u);
   assert.equal(msg('zh').review.charCounts, '原文 {s} 字符 · 译文 {t} 字符');
 });
