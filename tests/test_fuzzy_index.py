@@ -332,3 +332,90 @@ def test_lookup_trusted_pinyin_matches_search_best_and_handles_competitors():
     index_sub_wins = FuzzyIndex.build([very_long_prefix, substring_win])
     assert index_sub_wins.search("changli", limit=1)[0].reason == "pinyin-substring"
     assert index_sub_wins.lookup_trusted_pinyin("changli") is None
+
+
+def test_kth_heap_upgrades_evictions_and_substring_blob_edges():
+    # Repeated substring inside a prefix must stay `pinyin-prefix` (not overridden
+    # by `pinyin-substring`), and a substring-filled top-K (> PY_WEIGHT) must keep
+    # better-ranked tied 86.0 substrings while pruning lower-scoring fuzzy rows.
+    dup_prefix = TermEntry(1, "item", "A.json", "1", "K1", "守岸重复", "DupPrefix", "shouanshouan", "sazf")
+    sub_low = TermEntry(2, "speaker", "Talk.json", "2", "K2", "异守岸一", "SubLow", "yishouanyi", "ysay")
+    sub_high = TermEntry(3, "resonator", "RoleInfo.json", "3", "K3", "异守岸二", "SubHigh", "yishouaner", "ysae")
+    fuzzy_only = TermEntry(4, "core_term", "Core.json", "4", "K4", "守岸模糊", "FuzzyOnly", "shxuan", "sam")
+    idx = FuzzyIndex.build([dup_prefix, sub_low, sub_high, fuzzy_only])
+
+    hits = idx.search("shouan", limit=2)
+    assert [(h.entry.id, h.reason) for h in hits] == [(1, "pinyin-prefix"), (3, "pinyin-substring")]
+
+    # Upgrading an existing (zh, en) pair at the heap minimum creates a stale heap
+    # entry that must be discarded without corrupting kth_score or evicting winners.
+    # For "abcdefgh" (len 8): py len=9 ("abcdefgxy") gives 14/17*82 = 67.53 before
+    # en len=8 ("abcdefgh") upgrades the same pair to 70.0.
+    pair_a_py = TermEntry(10, "item", "A.json", "10", "K10", "声骸甲", "abcdefgh", "abcdefgxy", "")
+    pair_b = TermEntry(11, "item", "A.json", "11", "K11", "声骸乙", "zzzzzzzz", "abcdefghx", "")
+    pair_c = TermEntry(12, "item", "A.json", "12", "K12", "声骸丙", "yyyyyyyy", "abcdefgxx", "")
+    pair_d = TermEntry(13, "core_term", "Core.json", "13", "K13", "声骸丁", "abcdefgh", "", "")
+    idx2 = FuzzyIndex.build([pair_a_py, pair_b, pair_c, pair_d])
+    hits2 = idx2.search("abcdefgh", limit=3)
+    assert [(h.entry.id, round(h.score, 2), h.reason) for h in hits2] == [
+        (11, 77.18, "fuzzy"),
+        (13, 70.0, "fuzzy"),
+        (10, 70.0, "fuzzy"),
+    ]
+
+
+def test_best_first_pruning_preserves_exact_upper_bound_ties_across_buckets():
+    # Query len 8: EN length 8 has exact upper bound 70.0; ZH length 10 has upper
+    # bound 16/18 * 80 = 71.11; PY length 11 has upper bound 16/19 * 82 = 69.05.
+    # A better-ranked EN row at exact 70.0 must beat a lower-ranked ZH row at 70.0.
+    zh_tie = TermEntry(1, "speaker", "Talk.json", "1", "K1", "abcdefgx", "zzzzzzzz", "", "")
+    en_tie = TermEntry(2, "core_term", "Core.json", "2", "K2", "11111111", "abcdefgh", "", "")
+    py_near = TermEntry(3, "item", "Item.json", "3", "K3", "声骸名", "Other", "abcdefghxyz", "")
+    idx = FuzzyIndex.build([zh_tie, en_tie, py_near])
+    hits = idx.search("abcdefgh", limit=2)
+    assert [(h.entry.id, round(h.score, 2)) for h in hits] == [(2, 70.0), (1, 70.0)]
+
+
+def test_kth_heap_stays_bounded_under_repeated_single_pair_upgrades():
+    # 26 rows share one (zh, en) pair with alphabetical prefixes of strictly
+    # decreasing lengths so scores strictly ascend while len(top_scores) < cap.
+    entries = [
+        TermEntry(
+            i, "item", "Item.json", str(i), f"K{i}", "声骸", "Echo",
+            "shouan" + chr(ord("a") + i) + "z" * (25 - i), "",
+        )
+        for i in range(26)
+    ]
+    idx = FuzzyIndex.build(entries)
+    cap = 5
+    max_heap_len = 0
+    real_heappush = heapq.heappush
+
+    def tracking_heappush(heap: list, item: object) -> None:
+        nonlocal max_heap_len
+        real_heappush(heap, item)
+        if len(heap) > max_heap_len:
+            max_heap_len = len(heap)
+
+    with patch("wuwaterm.fuzzy_index.heapq.heappush", side_effect=tracking_heappush):
+        hits = idx.search("shouan", limit=cap)
+
+    assert len(hits) == 1
+    assert (hits[0].entry.id, hits[0].score, hits[0].reason) == (25, 95.5, "pinyin-prefix")
+    assert max_heap_len <= 2 * cap + 1
+
+
+def test_pinyin_substring_handles_embedded_nul_without_corruption():
+    before_nul = TermEntry(1, "item", "A.json", "1", "K1", "守岸前", "BeforeNul", "xxshouan\0zz", "")
+    after_nul = TermEntry(2, "resonator", "RoleInfo.json", "2", "K2", "守岸后", "AfterNul", "xx\0shouan", "")
+    prefix_nul = TermEntry(3, "item", "A.json", "3", "K3", "守岸缀", "PrefixNul", "shouan\0zz", "")
+    normal_sub = TermEntry(4, "item", "A.json", "4", "K4", "守岸常", "NormalSub", "yishouan", "")
+    idx = FuzzyIndex.build([before_nul, after_nul, prefix_nul, normal_sub])
+
+    hits = idx.search("shouan", limit=5)
+    assert [(h.entry.id, h.score, h.reason) for h in hits] == [
+        (3, 94.5, "pinyin-prefix"),
+        (2, 86.0, "pinyin-substring"),
+        (1, 86.0, "pinyin-substring"),
+        (4, 86.0, "pinyin-substring"),
+    ]
