@@ -728,3 +728,9 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - Telegram 0.21.0 上线前停机备份，在断网副本演练 schema 2 升级与 `export-v1` 回退。上线后单实例轮询就绪，数据库完整性检查通过，队列持久化已开启。
 - 公共站 Web 1.1.23 已部署到 Sites 第 87 版，回退点为第 86 版，无数据迁移。新旧版各 25 个资源可读，线上 WASM 与 CI 和仓库一致。`/api/meta` 返回 200、13,990 个词条。新旧标签页的 250 段离线审校结果及 v8 导出 Blob 逐字节一致，新版编辑、撤销和重做通过。
 - Core 1.0.29 上线后，运行镜像摘要为 `sha256:74b30b42a1ab80e9fa7c2fd14797cdc91340f7e70656fdce752f4bbc66133f92`，双库摘要不变。`/readyz` 返回 200，容器重启 0 次。Telegram 0.21.0 轮询正常，已识别新版 Core。保留 1.0.28 供回退。
+
+## 2027-01-03 Core 1.0.30、Windows 1.1.20 发布与 Core 1.0.31 准备
+
+- [Core 1.0.30](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.30)（`0f2219dd`）于 `2027-01-02T13:53:17Z` 发布，10 项资产 SHA-256 与 `SHA256SUMS`、`release-manifest.json` 一致并已同步至[产品清单](../contracts/products.json)；运行时镜像摘要为 `sha256:2a7aefb9c50b549f3110a39a6822336e0d8bb365ba84e79ab71666d3106a482d`，构建器镜像摘要为 `sha256:34ce1875416c35325bd69d169b918aad383275400b1f808c24fefa365b42001e`，搭配原生内核 wheel `0.4.33` 和 4.0.0 游戏数据（`fb2fb23e`）。
+- [Windows 1.1.20](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.20)（`e08c85ba`）于 `2027-01-02T15:52:26Z` 发布，3 项资产（未签名 ZIP 80,967,206 字节、`manifest.json`、`SHA256SUMS`）摘要已核对并同步至[产品清单](../contracts/products.json)和契约引用。便携包内置 Core 1.0.30、本地 Web 1.1.24 和原生编辑内核 0.4.33。
+- Core 1.0.31 / 原生内核 wheel 0.4.34 准备分支汇总了 [#1160](https://github.com/My-Denia/WuwaTerm/pull/1160)、[#1161](https://github.com/My-Denia/WuwaTerm/pull/1161)、[#1162](https://github.com/My-Denia/WuwaTerm/pull/1162)、[#1163](https://github.com/My-Denia/WuwaTerm/pull/1163) 和 [#1164](https://github.com/My-Denia/WuwaTerm/pull/1164)。
