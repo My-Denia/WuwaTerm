@@ -175,6 +175,8 @@ enum UndoEntry {
 struct Transaction {
     before: u64,
     after: u64,
+    before_state_rev: u64,
+    after_state_rev: u64,
     // Empty for a decision. A typing run can cross ownership boundaries.
     changes: Vec<Change>,
     typing: bool,
@@ -277,6 +279,9 @@ pub struct ManuscriptSession {
     group: Option<(u64, HashSet<Arc<str>>)>,
     step: u64,
     next: u64,
+    state_rev: u64,
+    next_state_rev: u64,
+    saved_state_rev: Option<u64>,
 }
 
 fn count(text: &str) -> usize {
@@ -327,6 +332,9 @@ impl ManuscriptSession {
             group: None,
             step: 0,
             next: 1,
+            state_rev: 0,
+            next_state_rev: 1,
+            saved_state_rev: None,
         };
         session.info();
         session
@@ -335,6 +343,24 @@ impl ManuscriptSession {
     #[cfg(test)]
     pub(super) fn materialized_doc(&self) -> Document {
         self.doc.materialized()
+    }
+    #[cfg(test)]
+    pub(super) fn last_transaction_snapshot_count(&self) -> usize {
+        self.journal.back().map_or(0, |tx| {
+            tx.changes
+                .iter()
+                .filter(|c| matches!(c.entry, UndoEntry::Snapshot(..)))
+                .count()
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn last_transaction_change_count(&self) -> usize {
+        self.journal.back().map_or(0, |tx| tx.changes.len())
+    }
+
+    fn advance_state_rev(&mut self) {
+        self.state_rev = self.next_state_rev;
+        self.next_state_rev += 1;
     }
 
     pub fn fork(&self) -> Self {
@@ -345,6 +371,21 @@ impl ManuscriptSession {
     }
     pub fn step_id(&self) -> u64 {
         self.step
+    }
+    pub fn state_rev(&self) -> u64 {
+        self.state_rev
+    }
+    pub fn mark_saved(&mut self) {
+        self.saved_state_rev = Some(self.state_rev);
+        if let Some(last) = self.journal.back_mut() {
+            last.typing = false;
+        }
+    }
+    pub fn clear_saved(&mut self) {
+        self.saved_state_rev = None;
+    }
+    pub fn is_dirty(&self) -> bool {
+        self.saved_state_rev != Some(self.state_rev)
     }
     pub fn state_digest(&self) -> &str {
         self.state_digest.get_or_init(|| self.doc.state_digest())
@@ -411,11 +452,10 @@ impl ManuscriptSession {
     }
     pub fn end_group(&mut self) -> Result<()> {
         let (start, ids) = self.group.take().ok_or("no open group")?;
-        if self.step != start {
-            let last = &mut self.journal.back_mut().unwrap().changes[0];
-            let UndoEntry::Snapshot(before, _) = &last.entry else {
-                unreachable!()
-            };
+        if self.step != start
+            && let Some(last) = self.journal.back_mut().and_then(|tx| tx.changes.last_mut())
+            && let UndoEntry::Snapshot(before, _) = &last.entry
+        {
             last.delta = edit::structural_delta(&before.units, &self.doc.units, &ids);
         }
         Ok(())
@@ -536,12 +576,17 @@ impl ManuscriptSession {
 
     // Applying a transaction turns it into its own inverse. Snapshots restore
     // both ropes directly. Only a batch needs intermediate text for splices.
+    // Returns whether persisted v3 state changed (computed on forward edits,
+    // when `restore` is `None`).
     fn exchange(
         &mut self,
         entry: &mut UndoEntry,
         splices: &mut [Splice],
         restore: Option<UnitStats>,
-    ) {
+    ) -> bool {
+        let check_persisted = restore.is_none();
+        let mut persisted_changed = false;
+        let mut any_splice_diff = false;
         self.info.take();
         self.overview.take();
         self.state_digest.take();
@@ -552,6 +597,8 @@ impl ManuscriptSession {
                 .as_ref()
                 .map_or_else(|| self.doc.body(e.side), |b| &b[e.side as usize]);
             let removed = prior.slice(e.start..e.end).to_string();
+            let splice_diff = removed != e.text;
+            any_splice_diff |= splice_diff;
             let n = e.text.chars().count();
             if let UndoEntry::Patch {
                 gap,
@@ -567,6 +614,13 @@ impl ManuscriptSession {
             } = entry
             {
                 let doc = &mut self.doc;
+                if check_persisted && !persisted_changed {
+                    persisted_changed = splice_diff
+                        || *inferred != doc.inferred
+                        || (!Arc::ptr_eq(orphans, &doc.orphans) && **orphans != *doc.orphans)
+                        || range.len() != units.len()
+                        || *reindex;
+                }
                 swap(tickets, &mut doc.tickets);
                 swap(cut, &mut doc.cut);
                 swap(insertion, &mut doc.insertion);
@@ -628,6 +682,12 @@ impl ManuscriptSession {
                             }
                         }
                     }
+                    if check_persisted && !persisted_changed {
+                        persisted_changed = rows[range.clone()]
+                            .iter()
+                            .zip(units.iter())
+                            .any(|(old, new)| !state::unit_persisted_eq(old, new));
+                    }
                     if !*reindex
                         && rows[range.clone()]
                             .iter()
@@ -678,10 +738,15 @@ impl ManuscriptSession {
         }
         splices.reverse();
         if let UndoEntry::Snapshot(other, summary) = entry {
+            if check_persisted {
+                persisted_changed = (splices.len() == 1 && any_splice_diff)
+                    || !self.doc.persisted_eq(other.as_ref(), !any_splice_diff);
+            }
             swap(&mut self.doc, other);
             swap(&mut self.summary, summary);
             self.stats = restore.unwrap_or_else(|| self.doc.unit_stats());
         }
+        persisted_changed
     }
 
     pub fn edit(&mut self, edit: Edit, coalesce: bool) -> Result<Step> {
@@ -773,7 +838,6 @@ impl ManuscriptSession {
             })
             .collect();
         if let [e] = edits.as_slice()
-            && self.group.as_ref().is_none_or(|g| g.0 != self.step)
             && let Some((entry, delta)) = self.local(e)
         {
             return Ok(self.commit(entry, splices, delta, typing, coalesce));
@@ -790,6 +854,8 @@ impl ManuscriptSession {
     }
 
     fn patch_batch(&mut self, edits: Vec<Edit>) -> Result<Step> {
+        let before_state_rev = self.state_rev;
+        let mut persisted_changed = false;
         let mut changes = Vec::with_capacity(edits.len());
         let mut before = Replacements::default();
         let mut touched = HashSet::new();
@@ -832,7 +898,7 @@ impl ManuscriptSession {
             };
             let stats = self.stats;
             before.capture(&self.doc, &entry);
-            self.exchange(&mut entry, &mut splices, None);
+            persisted_changed |= self.exchange(&mut entry, &mut splices, None);
             local.record_ids(&self.doc, &mut touched);
             delta.structural_change |= local.structural_change;
             delta.changed_units.extend_from_slice(&local.changed_units);
@@ -844,6 +910,9 @@ impl ManuscriptSession {
                 delta: local,
             });
         }
+        if persisted_changed {
+            self.advance_state_rev();
+        }
         if delta.structural_change {
             delta = before.delta(&self.doc, &touched);
         } else {
@@ -852,7 +921,7 @@ impl ManuscriptSession {
             delta.changed_units.dedup();
         }
         let review = review.finish(self);
-        Ok(self.record(changes, false, delta, review))
+        Ok(self.record(before_state_rev, changes, false, delta, review))
     }
 
     fn commit(
@@ -863,6 +932,7 @@ impl ManuscriptSession {
         typing: bool,
         coalesce: bool,
     ) -> Step {
+        let before_state_rev = self.state_rev;
         let join = typing
             && coalesce
             && self.redo.is_empty()
@@ -876,16 +946,38 @@ impl ManuscriptSession {
             });
         let stats = self.stats;
         splices.reverse();
-        self.exchange(&mut entry, &mut splices, None);
+        let persisted_changed = self.exchange(&mut entry, &mut splices, None);
+        if persisted_changed {
+            self.advance_state_rev();
+        }
         let mut review = ReviewUpdates::default();
         review.push(self, &delta, &splices);
         let review = review.finish(self);
         if let Some((start, ids)) = &mut self.group {
-            delta.record_ids(&self.doc, ids);
             if *start != self.step {
-                let first = &mut self.journal.back_mut().unwrap().changes[0];
-                first.splices.extend(splices);
+                let tx = self.journal.back_mut().unwrap();
+                tx.after_state_rev = self.state_rev;
+                if let Some(last) = tx.changes.last_mut()
+                    && matches!(last.entry, UndoEntry::Snapshot(..))
+                {
+                    delta.record_ids(&self.doc, ids);
+                    last.splices.extend(splices);
+                } else {
+                    if matches!(entry, UndoEntry::Snapshot(..)) {
+                        ids.clear();
+                        delta.record_ids(&self.doc, ids);
+                    }
+                    tx.changes.push(Change {
+                        entry,
+                        stats,
+                        splices,
+                        delta: delta.clone(),
+                    });
+                }
                 return self.finish(self.step, delta, review, vec![], vec![]);
+            }
+            if matches!(entry, UndoEntry::Snapshot(..)) {
+                delta.record_ids(&self.doc, ids);
             }
         }
         let change = |entry, splices| Change {
@@ -895,9 +987,17 @@ impl ManuscriptSession {
             delta: delta.clone(),
         };
         if !join {
-            return self.record(vec![change(entry, splices)], typing, delta, review);
+            return self.record(
+                before_state_rev,
+                vec![change(entry, splices)],
+                typing,
+                delta,
+                review,
+            );
         }
-        let changes = &mut self.journal.back_mut().unwrap().changes;
+        let tx = self.journal.back_mut().unwrap();
+        tx.after_state_rev = self.state_rev;
+        let changes = &mut tx.changes;
         let last = changes.last_mut().unwrap();
         if !last.extend_typing(&entry, &delta, &splices[0]) {
             changes.push(change(entry, splices));
@@ -926,11 +1026,12 @@ impl ManuscriptSession {
                 delta: delta.clone(),
             });
         }
-        self.record(changes, false, delta, review)
+        self.record(self.state_rev, changes, false, delta, review)
     }
 
     fn record(
         &mut self,
+        before_state_rev: u64,
         changes: Vec<Change>,
         typing: bool,
         delta: EditDelta,
@@ -939,6 +1040,8 @@ impl ManuscriptSession {
         self.journal.push_back(Transaction {
             before: self.step,
             after: self.next,
+            before_state_rev,
+            after_state_rev: self.state_rev,
             changes,
             typing,
         });
@@ -1060,9 +1163,11 @@ impl ManuscriptSession {
             }
             if forward {
                 self.step = r.after;
+                self.state_rev = r.after_state_rev;
                 self.journal.push_back(r)
             } else {
                 self.step = r.before;
+                self.state_rev = r.before_state_rev;
                 self.redo.push_back(r)
             }
         }

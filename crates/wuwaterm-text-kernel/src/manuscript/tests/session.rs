@@ -1162,3 +1162,238 @@ fn multicursor_pending_edits_match_flat_ownership_and_atomic_history() {
         check(&doc, &mut s);
     }
 }
+
+#[test]
+fn state_rev_and_dirty_track_equal_len_edits_save_boundaries_noops_and_fork() {
+    let mut s = ManuscriptSession::open(KEY, "hello", "今汐").unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(s.is_dirty());
+
+    s.mark_saved();
+    assert!(!s.is_dirty());
+    assert_eq!(s.state_rev(), 0);
+
+    // Read-only queries, write_slice_utf8, mark_step, and no-op edits do not
+    // advance state_rev or dirty the session.
+    let mut buf = Vec::new();
+    s.write_slice_utf8(Side::Source, 0, 5, &mut buf).unwrap();
+    assert_eq!(buf, b"hello");
+    let _ = s.info();
+    let _ = s.overview();
+    let _ = s.state_digest();
+    s.mark_step();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+    s.undo().unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+
+    // Empty insert and identical-text replacement are persisted no-ops.
+    s.edit(Edit::text(Side::Source, 2, 2, String::new()), false)
+        .unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+    s.edit(Edit::text(Side::Source, 0, 1, "h".into()), false)
+        .unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+    s.edit_batch(
+        vec![
+            Edit::text(Side::Source, 1, 2, "e".into()),
+            Edit::text(Side::Target, 0, 1, "今".into()),
+        ],
+        false,
+    )
+    .unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+    s.undo_to(0).unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+
+    // Equal-length replacement (ASCII & CJK IME) immediately advances state_rev.
+    s.edit(Edit::text(Side::Source, 0, 1, "j".into()), false)
+        .unwrap();
+    let rev_jello = s.state_rev();
+    assert!(rev_jello > 0);
+    assert!(s.is_dirty());
+    assert_eq!(s.read_text(Side::Source), "jello");
+    s.undo().unwrap();
+    assert_eq!(s.state_rev(), 0);
+    assert!(!s.is_dirty());
+    s.redo().unwrap();
+    assert_eq!(s.state_rev(), rev_jello);
+    assert!(s.is_dirty());
+
+    s.mark_saved();
+    assert!(!s.is_dirty());
+    s.edit_utf16(Side::Target, 0, 1, "椿".into(), false)
+        .unwrap();
+    let rev_ime = s.state_rev();
+    assert!(rev_ime > rev_jello);
+    assert!(s.is_dirty());
+    s.undo().unwrap();
+    assert_eq!(s.state_rev(), rev_jello);
+    assert!(!s.is_dirty());
+
+    // mark_saved() breaks typing coalescing so a subsequent coalesce=true edit
+    // opens a fresh undo boundary and cannot pollute the saved state_rev.
+    let step_a = s
+        .edit(Edit::text(Side::Source, 5, 5, "a".into()), true)
+        .unwrap();
+    let rev_a = s.state_rev();
+    let step_b = s
+        .edit(Edit::text(Side::Source, 6, 6, "b".into()), true)
+        .unwrap();
+    assert_eq!(step_b.step_id, step_a.step_id);
+    let rev_ab = s.state_rev();
+    assert!(rev_ab > rev_a);
+    s.mark_saved();
+    assert!(!s.is_dirty());
+
+    let step_c = s
+        .edit(Edit::text(Side::Source, 7, 7, "c".into()), true)
+        .unwrap();
+    assert_ne!(step_c.step_id, step_b.step_id);
+    let rev_abc = s.state_rev();
+    assert!(rev_abc > rev_ab);
+    assert!(s.is_dirty());
+
+    // Undo once returns to the exact saved state_rev -> clean.
+    s.undo().unwrap();
+    assert_eq!(s.read_text(Side::Source), "jelloab");
+    assert_eq!(s.state_rev(), rev_ab);
+    assert!(!s.is_dirty());
+    // Redo returns to dirty.
+    s.redo().unwrap();
+    assert_eq!(s.state_rev(), rev_abc);
+    assert!(s.is_dirty());
+    // Undo past the saved point is dirty again; redo back to saved point is clean.
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(s.read_text(Side::Source), "jello");
+    assert_eq!(s.state_rev(), rev_jello);
+    assert!(s.is_dirty());
+    s.redo().unwrap();
+    assert_eq!(s.state_rev(), rev_ab);
+    assert!(!s.is_dirty());
+
+    // Branching after undo never reuses an abandoned state_rev.
+    s.undo().unwrap();
+    s.edit(Edit::text(Side::Source, 5, 5, "z".into()), false)
+        .unwrap();
+    assert!(s.state_rev() > rev_abc);
+    assert!(s.is_dirty());
+
+    // Fork clones state_rev and saved_state_rev independently.
+    s.mark_saved();
+    assert!(!s.is_dirty());
+    let mut forked = s.fork();
+    assert_eq!(forked.state_rev(), s.state_rev());
+    assert!(!forked.is_dirty());
+    forked
+        .edit(Edit::text(Side::Source, 0, 1, "k".into()), false)
+        .unwrap();
+    assert!(forked.is_dirty());
+    assert!(!s.is_dirty());
+    forked.undo().unwrap();
+    assert!(!forked.is_dirty());
+
+    // clear_saved() drops the clean baseline.
+    s.clear_saved();
+    assert!(s.is_dirty());
+
+    // Persisted structural metadata mutations advance state_rev and undo cleanly;
+    // session-only mark() does not.
+    let mut linked = ManuscriptSession::open(KEY, "甲", "A").unwrap();
+    linked.mark_saved();
+    linked.request_json(r#"{"op":"confirm_order"}"#).unwrap();
+    assert!(linked.is_dirty());
+    let rev_confirmed = linked.state_rev();
+    linked.mark(Some(vec![[0, 1]]), Some([0, 1])).unwrap();
+    assert_eq!(linked.state_rev(), rev_confirmed);
+    linked.undo().unwrap();
+    assert!(!linked.is_dirty());
+    assert_eq!(linked.state_rev(), 0);
+}
+
+#[test]
+fn begin_group_uses_local_patches_without_snapshot_and_handles_mixed_groups() {
+    let (_, mut s) = opened(repeated(4));
+    s.mark_saved();
+    let baseline_state = s.save_state_json(true).unwrap();
+    let baseline_digest = s.state_digest().to_string();
+    let baseline_rev = s.state_rev();
+
+    // Empty group and nested/invalid group calls preserve state_rev and dirty.
+    s.begin_group().unwrap();
+    assert!(s.begin_group().is_err());
+    assert!(s.undo().is_err());
+    s.end_group().unwrap();
+    assert!(s.end_group().is_err());
+    assert_eq!(s.state_rev(), baseline_rev);
+    assert!(!s.is_dirty());
+
+    // Local edits inside a group stay on UndoEntry::Patch (zero full snapshots).
+    s.begin_group().unwrap();
+    s.edit(Edit::text(Side::Target, 0, 1, "X".into()), false)
+        .unwrap();
+    s.edit(Edit::text(Side::Target, 3, 4, "Y".into()), false)
+        .unwrap();
+    s.end_group().unwrap();
+    assert_eq!(s.last_transaction_snapshot_count(), 0);
+    assert_eq!(s.last_transaction_change_count(), 2);
+    assert!(s.is_dirty());
+    let after_patch_group = s.save_state_json(true).unwrap();
+    let rev_after_patch_group = s.state_rev();
+    assert!(rev_after_patch_group > baseline_rev);
+
+    let undone = s.undo().unwrap();
+    assert_eq!(undone.splices.len(), 2);
+    assert_eq!(s.save_state_json(true).unwrap(), baseline_state);
+    assert_eq!(s.state_digest(), baseline_digest);
+    assert_eq!(s.state_rev(), baseline_rev);
+    assert!(!s.is_dirty());
+
+    let redone = s.redo().unwrap();
+    assert_eq!(redone.splices.len(), 2);
+    assert_eq!(s.save_state_json(true).unwrap(), after_patch_group);
+    assert_eq!(s.state_rev(), rev_after_patch_group);
+    assert!(s.is_dirty());
+
+    // Mixed group (Patch -> structural Snapshot -> Patch -> Snapshot) collapses
+    // all post-snapshot operations into a single Snapshot.
+    s.mark_saved();
+    let pre_mixed = s.save_state_json(true).unwrap();
+    let pre_mixed_rev = s.state_rev();
+    s.begin_group().unwrap();
+    s.edit(Edit::text(Side::Target, 0, 1, "Z".into()), false)
+        .unwrap();
+    assert_eq!(s.last_transaction_snapshot_count(), 0);
+    s.mark(Some(vec![[3, 5]]), Some([3, 5])).unwrap();
+    s.land([3, 5], "甲乙", "CD", false).unwrap().unwrap();
+    assert_eq!(s.last_transaction_snapshot_count(), 1);
+    s.edit(Edit::text(Side::Target, 0, 1, "W".into()), false)
+        .unwrap();
+    s.mark(Some(vec![[6, 8]]), Some([6, 8])).unwrap();
+    s.land([6, 8], "甲乙", "EF", false).unwrap().unwrap();
+    s.end_group().unwrap();
+    assert_eq!(s.last_transaction_snapshot_count(), 1);
+    assert_eq!(s.last_transaction_change_count(), 2);
+    assert_eq!(s.read_text(Side::Target), "WB\nCD\nEF\nAB");
+    assert!(s.is_dirty());
+    let post_mixed = s.save_state_json(true).unwrap();
+    let post_mixed_rev = s.state_rev();
+
+    let undo_mixed = s.undo().unwrap();
+    assert_eq!(undo_mixed.splices.len(), 4);
+    assert_eq!(s.save_state_json(true).unwrap(), pre_mixed);
+    assert_eq!(s.state_rev(), pre_mixed_rev);
+    assert!(!s.is_dirty());
+
+    let redo_mixed = s.redo().unwrap();
+    assert_eq!(redo_mixed.splices.len(), 4);
+    assert_eq!(s.save_state_json(true).unwrap(), post_mixed);
+    assert_eq!(s.state_rev(), post_mixed_rev);
+    assert!(s.is_dirty());
+}

@@ -204,6 +204,74 @@ for (let i = 0; i < 20; ++i) {
   assert.throws(() => s.readText("source"), WuwaTermKernelError);
   assert.throws(() => s.utf16ToScalar("target", 0), WuwaTermKernelError);
   assert.throws(() => s.editUtf16("target", 0, 0, "a"), WuwaTermKernelError);
+  assert.throws(() => s.stateRev(), WuwaTermKernelError);
+  assert.throws(() => s.markSaved(), WuwaTermKernelError);
+  assert.throws(() => s.clearSaved(), WuwaTermKernelError);
+  assert.throws(() => s.isDirty(), WuwaTermKernelError);
+}
+
+// 0c. Native O(1) stateRev / markSaved / clearSaved / isDirty contract.
+{
+  const s = kernel.openManuscriptSession({
+    key: "4".repeat(32),
+    source: "hello",
+    target: "今汐",
+  });
+  assert.equal(s.stateRev(), 0);
+  assert.equal(s.isDirty(), true);
+  s.markSaved();
+  assert.equal(s.isDirty(), false);
+
+  // No-op edit leaves stateRev and dirty state untouched.
+  s.editUtf16("source", 0, 1, "h");
+  assert.equal(s.stateRev(), 0);
+  assert.equal(s.isDirty(), false);
+
+  // Equal-length replacement immediately marks dirty and restores clean on undo.
+  s.editUtf16("source", 0, 1, "j");
+  const rev1 = s.stateRev();
+  assert.ok(rev1 > 0);
+  assert.equal(s.isDirty(), true);
+  s.undo();
+  assert.equal(s.stateRev(), 0);
+  assert.equal(s.isDirty(), false);
+  s.redo();
+  assert.equal(s.stateRev(), rev1);
+  assert.equal(s.isDirty(), true);
+
+  // markSaved breaks typing coalescing across save boundary.
+  const firstType = s.editUtf16("source", 5, 5, "a", { coalesce: true });
+  const secondType = s.editUtf16("source", 6, 6, "b", { coalesce: true });
+  assert.equal(secondType.step_id, firstType.step_id);
+  const revSaved = s.stateRev();
+  s.markSaved();
+  assert.equal(s.isDirty(), false);
+  const afterSaveType = s.editUtf16("source", 7, 7, "c", { coalesce: true });
+  assert.notEqual(afterSaveType.step_id, secondType.step_id);
+  assert.ok(s.stateRev() > revSaved);
+  assert.equal(s.isDirty(), true);
+  s.undo();
+  assert.equal(s.stateRev(), revSaved);
+  assert.equal(s.isDirty(), false);
+  s.redo();
+  assert.equal(s.isDirty(), true);
+
+  // Fork clones stateRev & saved baseline independently.
+  s.undo();
+  assert.equal(s.isDirty(), false);
+  const forked = s.fork();
+  assert.equal(forked.stateRev(), s.stateRev());
+  assert.equal(forked.isDirty(), false);
+  forked.editUtf16("target", 0, 1, "椿");
+  assert.equal(forked.isDirty(), true);
+  assert.equal(s.isDirty(), false);
+  forked.undo();
+  assert.equal(forked.isDirty(), false);
+  forked.free();
+
+  s.clearSaved();
+  assert.equal(s.isDirty(), true);
+  s.free();
 }
 
 const original = "同".repeat(32);

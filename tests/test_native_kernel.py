@@ -512,3 +512,96 @@ def test_manuscript_session_incremental_slices_utf16_and_state_digest() -> None:
     assert session.text_len("target") == session.text_len_utf16("target") == 3
     session.undo()
     assert session.state_digest() == digest0
+
+
+def test_manuscript_session_state_rev_dirty_and_utf16_batch() -> None:
+    kernel = pytest.importorskip("_wuwaterm_text_kernel")
+    session = kernel.ManuscriptSession("f" * 32, "hello", "今🌙汐")
+
+    assert session.state_rev() == 0
+    assert session.is_dirty() is True
+    session.mark_saved()
+    assert session.is_dirty() is False
+
+    # No-op edits do not advance state_rev or dirty the session.
+    session.edit_utf16("source", 0, 1, "h")
+    assert session.state_rev() == 0
+    assert session.is_dirty() is False
+
+    # Equal-length replacement advances state_rev immediately and restores on undo.
+    session.edit_utf16("source", 0, 1, "j")
+    rev_jello = session.state_rev()
+    assert rev_jello > 0
+    assert session.is_dirty() is True
+    session.undo()
+    assert session.state_rev() == 0
+    assert session.is_dirty() is False
+    session.redo()
+    assert session.state_rev() == rev_jello
+    assert session.is_dirty() is True
+
+    # mark_saved breaks typing coalescing across the save boundary.
+    step_a = session.edit_utf16("source", 5, 5, "a", coalesce=True)
+    step_b = session.edit_utf16("source", 6, 6, "b", coalesce=True)
+    assert step_b["step_id"] == step_a["step_id"]
+    rev_saved = session.state_rev()
+    session.mark_saved()
+    assert session.is_dirty() is False
+    step_c = session.edit_utf16("source", 7, 7, "c", coalesce=True)
+    assert step_c["step_id"] != step_b["step_id"]
+    assert session.state_rev() > rev_saved
+    assert session.is_dirty() is True
+    session.undo()
+    assert session.state_rev() == rev_saved
+    assert session.is_dirty() is False
+
+    # fork() carries state_rev and saved baseline independently.
+    branch = session.fork()
+    assert branch.state_rev() == rev_saved
+    assert branch.is_dirty() is False
+    branch.edit_utf16("target", 0, 1, "椿")
+    assert branch.is_dirty() is True
+    assert session.is_dirty() is False
+    branch.undo()
+    assert branch.is_dirty() is False
+
+    session.clear_saved()
+    assert session.is_dirty() is True
+
+    # edit_utf16_with_flags supports pasted/inferred/coalesce flags and fails closed on split surrogates.
+    session.mark_saved()
+    with pytest.raises(ValueError):
+        session.edit_utf16_with_flags("target", 2, 3, "X", pasted=True)
+    assert session.is_dirty() is False
+    session.edit_utf16_with_flags("target", 0, 4, "甲🌊乙", pasted=True)
+    assert session.read_text("target") == "甲🌊乙"
+    assert session.is_dirty() is True
+    session.undo()
+    assert session.read_text("target") == "今🌙汐"
+    assert session.is_dirty() is False
+
+    # edit_batch_utf16 resolves sequential UTF-16 coordinates atomically.
+    with pytest.raises(ValueError):
+        session.edit_batch_utf16([])
+    with pytest.raises(ValueError):
+        session.edit_batch_utf16([("target", 1, 3, "A"), ("target", 99, 100, "B")])
+    assert session.read_text("target") == "今🌙汐"
+    assert session.is_dirty() is False
+
+    # Replace 🌙 (UTF-16 1..3) with "A" (shifts "汐" to UTF-16 2..3), then replace "汐" with "🚀".
+    batched = session.edit_batch_utf16(
+        [("target", 1, 3, "A"), ("target", 2, 3, "🚀")],
+        coalesce=False,
+    )
+    assert session.read_text("target") == "今A🚀"
+    assert batched["stats"]["target_chars"] == 3
+    assert batched["stats"]["target_utf16"] == 4
+    assert session.is_dirty() is True
+
+    undone = session.undo()
+    assert session.read_text("target") == "今🌙汐"
+    assert session.is_dirty() is False
+    assert len(undone["utf16_splices"]) == 2
+    session.redo()
+    assert session.read_text("target") == "今A🚀"
+    assert session.is_dirty() is True

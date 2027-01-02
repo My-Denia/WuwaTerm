@@ -5,7 +5,7 @@ use super::*;
 use crate::text_spans::{paragraph_ranges_chars, segment_core_chars};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Direction {
     #[serde(rename = "zh-en")]
     ToEnglish,

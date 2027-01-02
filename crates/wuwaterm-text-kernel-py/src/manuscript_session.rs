@@ -58,6 +58,18 @@ impl ManuscriptSession {
     fn step_id(&self) -> u64 {
         self.0.step_id()
     }
+    fn state_rev(&self) -> u64 {
+        self.0.state_rev()
+    }
+    fn mark_saved(&mut self) {
+        self.0.mark_saved();
+    }
+    fn clear_saved(&mut self) {
+        self.0.clear_saved();
+    }
+    fn is_dirty(&self) -> bool {
+        self.0.is_dirty()
+    }
     fn state_digest(&self) -> String {
         self.0.state_digest().to_string()
     }
@@ -103,6 +115,46 @@ impl ManuscriptSession {
             self.0
                 .edit_utf16(parse_side(side)?, from_u16, to_u16, text, coalesce),
         )
+    }
+
+    #[pyo3(signature=(side, from_u16, to_u16, text, coalesce=false, pasted=false, inferred=false))]
+    fn edit_utf16_with_flags<'py>(
+        &mut self,
+        py: Python<'py>,
+        side: &str,
+        from_u16: usize,
+        to_u16: usize,
+        text: String,
+        coalesce: bool,
+        pasted: bool,
+        inferred: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        step(
+            py,
+            self.0.edit_utf16_with_flags(
+                parse_side(side)?,
+                from_u16,
+                to_u16,
+                text,
+                coalesce,
+                pasted,
+                inferred,
+            ),
+        )
+    }
+
+    #[pyo3(signature=(edits, coalesce=false))]
+    fn edit_batch_utf16<'py>(
+        &mut self,
+        py: Python<'py>,
+        edits: Vec<(String, usize, usize, String)>,
+        coalesce: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let edits = edits
+            .into_iter()
+            .map(|(s, a, b, t)| Ok(Edit::text(parse_side(&s)?, a, b, t)))
+            .collect::<PyResult<Vec<_>>>()?;
+        step(py, self.0.edit_batch_utf16(edits, coalesce))
     }
 
     #[pyo3(signature=(side,start,end,text,coalesce=false))]

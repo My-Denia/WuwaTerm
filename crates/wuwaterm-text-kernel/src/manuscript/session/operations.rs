@@ -156,6 +156,16 @@ impl ManuscriptSession {
             Action::Info => encode(self.info()),
             Action::DeliveryCheck => encode(self.delivery_check()),
             Action::StateDigest => encode(self.state_digest()),
+            Action::StateRev => encode(self.state_rev()),
+            Action::MarkSaved => {
+                self.mark_saved();
+                encode(())
+            }
+            Action::ClearSaved => {
+                self.clear_saved();
+                encode(())
+            }
+            Action::IsDirty => encode(self.is_dirty()),
             Action::ReviewHashes { from, to } => {
                 encode(self.review_hashes(from.unwrap_or(0), to.unwrap_or(usize::MAX))?)
             }

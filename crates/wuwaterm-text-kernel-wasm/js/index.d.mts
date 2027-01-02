@@ -682,6 +682,10 @@ export class ManuscriptSessionHandle {
   isBmp(side: ManuscriptSide): boolean | null;
   textLen(side: ManuscriptSide): number;
   textLenUtf16(side: ManuscriptSide): number;
+  stateRev(): number;
+  markSaved(): void;
+  clearSaved(): void;
+  isDirty(): boolean;
   stateDigest(): string;
   utf16ToScalar(side: ManuscriptSide, utf16: number): number;
   scalarToUtf16(side: ManuscriptSide, scalar: number): number;
