@@ -42,7 +42,8 @@
   "expected_pinyin": [
     {"query": "jinxi", "zh": "今汐", "reason": "pinyin"},
     {"query": "shenghai", "zh": "声骸", "reason": "pinyin"},
-    {"query": "shengha", "zh": "声骸", "reason": "pinyin-prefix"}
+    {"query": "shengha", "zh": "声骸", "reason": "pinyin-prefix"},
+    {"query": "sheng", "zh": "声骸", "reason": "pinyin-prefix"}
   ],
   "expected_exact_en": [
     {"query": "echo", "zh": "声骸"},

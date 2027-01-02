@@ -392,13 +392,25 @@ def test_repeated_single_pair_upgrades_and_large_limit_ties():
     assert len(hits) == 1
     assert (hits[0].entry.id, hits[0].score, hits[0].reason) == (25, 95.5, "pinyin-prefix")
 
-    # Large limits (> 32) take the static-floor linear path and preserve exact ranking.
+    # Large limits (> 32) keep bounded top-K pruning and preserve exact tie-break ranking.
     many = [
         TermEntry(i, "item", "Item.json", str(i), "K", f"词{i:03}", "abcdefgh" + chr(0x4E00 + i), "", "")
         for i in reversed(range(80))
     ]
-    large_hits = FuzzyIndex.build(many).search("abcdefgh", limit=50)
+    # Add low-scoring longer entries in a lower-UB bucket that must be pruned once cap=50 is full.
+    low_bucket = [
+        TermEntry(1000 + i, "item", "Item.json", str(1000 + i), "K", f"低{i:03}", "abcdefgh" + "z" * 4 + chr(0x4E00 + i), "", "")
+        for i in range(10)
+    ]
+    from rapidfuzz import process
+
+    large_idx = FuzzyIndex.build(many + low_bucket)
+    with patch("wuwaterm.fuzzy_index.process.extract", wraps=process.extract) as extract_spy:
+        large_hits = large_idx.search("abcdefgh", limit=50)
     assert [h.entry.id for h in large_hits] == list(range(50))
+    # Every extract call uses bounded limit (cap + 1), never limit=None, and skips the lower-UB bucket.
+    assert extract_spy.call_count == 1
+    assert all(call.kwargs.get("limit") == 51 for call in extract_spy.call_args_list)
 
 
 def test_prenormalized_term_entry_reuse_fallback_and_cjk_guard(sample_db: Path):
