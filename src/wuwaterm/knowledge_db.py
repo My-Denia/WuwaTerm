@@ -973,7 +973,7 @@ class KnowledgeBaseReader:
             "SELECT entity_id, alias_surface, lang, alias_kind, trust_tier "
             "FROM kb_aliases WHERE lang IN ('zh', 'en')"
         ):
-            if eid not in entities or alias.endswith("_ctx"):
+            if eid not in entities or (alias.endswith("_ctx") and not alias.startswith("community_")):
                 continue
             kind, zh, en = entities[eid]
             english = lang == "en"
@@ -982,6 +982,7 @@ class KnowledgeBaseReader:
                 surface, zh if english else en, kind,
                 "玩家常用词" if alias.startswith("community_") else "", eid, tier,
                 uppercase=english and len(short) <= 2 and short.isascii() and short.isupper(),
+                ambiguous=alias.endswith("_ctx"),
             )
         if self._has_atomic_tables:
             # Sink clean official bilingual titles/NPCs (favor_address) and term:*-verified
@@ -1003,10 +1004,13 @@ class KnowledgeBaseReader:
                 "WHERE category IN ('favor_address', 'combat_mechanic')"
             ):
                 if cat == "favor_address":
+                    pm = re.search(r"代词为「([^」]+)」\(([^()]+)\)", ftext)
+                    zh_note = f"官方中文代词用「{pm.group(1).strip()}」" if pm else ""
+                    en_note = f"official English pronoun: {pm.group(2).strip()}" if pm else ""
                     if szh and sen:
                         eid = f"fact_npc:{szh}:{sen}"
-                        yield False, GlossarySense(szh, sen, "mentioned_npc", "角色/说话人", eid, "official_derived")
-                        yield True, GlossarySense(sen, szh, "mentioned_npc", "角色/说话人", eid, "official_derived")
+                        yield False, GlossarySense(szh, sen, "mentioned_npc", "角色/说话人", eid, "official_derived", note=en_note)
+                        yield True, GlossarySense(sen, szh, "mentioned_npc", "角色/说话人", eid, "official_derived", note=zh_note)
                     tzh = ten = ""
                     if m := re.search(r"称.+?为「([^」]+)」\(([^()]+)\)", ftext):
                         tzh, ten = m.group(1).strip(), m.group(2).strip()

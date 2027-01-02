@@ -101,7 +101,7 @@ class TranslationContext:
 
 PROTECTED_MAX_STRUCTURES = 256
 PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS = 32
-WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000
+WHOLE_DOC_BATCH_CHAR_LIMIT = 10_000
 DocumentPlan = tuple[tuple[Segment, ...], set[int]]
 
 
@@ -504,7 +504,7 @@ def _select_batch(
     *,
     remaining_unit_limit: int | None,
 ) -> list[int]:
-    """Collect contiguous pending newline-separated groups into balanced <=5,000-char batches."""
+    """Collect contiguous pending newline-separated groups into balanced <=10,000-char batches."""
     first = segments[start_index]
     if (
         first.core_start >= first.core_end
@@ -513,7 +513,7 @@ def _select_batch(
         or (remaining_unit_limit is not None and remaining_unit_limit <= 1)
     ):
         return [start_index]
-    # Measure maximal contiguous batchable run so long docs split into balanced <=5,000-char batches.
+    # Measure maximal contiguous batchable run so long docs split into balanced <=10,000-char batches.
     run, prev = [start_index], first
     for j in range(start_index + 1, len(segments)):
         if remaining_unit_limit is not None and len(run) >= remaining_unit_limit:

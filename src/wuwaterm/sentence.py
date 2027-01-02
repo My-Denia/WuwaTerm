@@ -177,7 +177,7 @@ def pinned_cache_digest(prefix_digest: str, projected: Sequence[Sequence[Glossar
     """Combine document-level pinned prefix digest with per-unit projected references."""
     payload = [
         prefix_digest,
-        [[(r.source, r.zh, r.en, r.category, r.entity_id) for r in refs] for refs in projected],
+        [[(r.source, r.zh, r.en, r.category, r.entity_id, r.ambiguous, r.note) for r in refs] for refs in projected],
     ]
     return sha256_bytes(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
@@ -727,7 +727,7 @@ class SentenceTranslator:
         )
         analysis = scanner.analyze(document_source, to_chinese=to_chinese)
         digest = sha256_bytes(json.dumps({
-            "refs": [(r.source, r.zh, r.en, r.category, r.label, r.entity_id) for r in analysis.references],
+            "refs": [(r.source, r.zh, r.en, r.category, r.label, r.entity_id, r.ambiguous, r.note) for r in analysis.references],
             "kb_rev": revision,
         }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         return analysis, revision, digest
@@ -1848,14 +1848,17 @@ class SentenceTranslator:
         )
         sent = spec.rendered_prompt_references
         sent_items = sent.items
-        rec_by_ref = dict(zip(plan.references, sent_items))
+        rec_by_ref = {(r.source, r.zh, r.en, r.entity_id): rec for r, rec in zip(plan.references, sent_items)}
         has_ascii_gloss = any(
             item.kind == "user_glossary" and bool(item.source) and item.source.isascii()
             for item in sent_items
         )
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
         for g_idx, unit in enumerate(units):
-            local = {rec for ref in unit.references if (rec := rec_by_ref.get(ref)) is not None}
+            local = {
+                rec for ref in unit.references
+                if (rec := rec_by_ref.get((ref.source, ref.zh, ref.en, ref.entity_id))) is not None
+            }
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
                 if group_memory_references is not None

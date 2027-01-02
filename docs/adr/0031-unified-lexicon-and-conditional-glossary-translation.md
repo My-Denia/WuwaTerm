@@ -1,6 +1,6 @@
 # ADR 0031: Unified lexicon and conditional glossary translation
 
-- Status: Accepted (A1+ clean architecture, refining E1-prod)
+- Status: Accepted (R1b zero-hard-drop tiered references + 10k whole-doc, refining A1+ / E1-prod)
 - Date: 2027-01-02 (initial E1-prod: 2027-01-01)
 - Supersedes the translation admission rules in
   [ADR 0017](0017-contextual-term-references.md) and
@@ -45,42 +45,37 @@ exposed further data and caching defects:
 1. Build a single `UnifiedLexiconScanner` for each validated dictionary and
    companion revision pair, or for the dictionary alone. Strip `【...】`
    bidirectionally on surfaces, targets, and canonical names. Index eligible
-   official terms without a hard truncation cap, using data-driven filtering
-   rather than hand-maintained stopword lists: skip `*_ctx` noise aliases
-   (keeping `derived_sonata_short`, non-`_ctx` curated aliases, and
-   `community_expression` entities from `knowledge.db`), sink clean bilingual
-   titles/NPCs from `favor_address` and `term:*`-verified `combat_mechanic`
-   pairs directly into `translation_lexicon()`, filter conflicting `speaker`
-   variants against canonical non-speaker maps (preserving standalone
-   `Montelli -> 莫塔里` and `Tuner` dual senses), enforce Latin/ASCII word
-   boundaries (`_is_latin_word_char`), `NameBoundary`, and
-   `classify_single_character_mention`, and suppress all-lowercase non-resonator
-   English collisions while preserving capitalized official core terms (`Echo`,
-   `Shield`). See [reference selection](../translation-reference-admission.md).
-2. Keep the directional system prompts purely static (~265 tokens each,
-   aligned to 128-token provider cache blocks) with zero hardcoded game patch
-   rules. Place dynamic `<reference>` (`<wuwa_glossary>`) first in the user
-   message, followed by `<user_glossary>`, `<document_context>`,
-   `<memory_references>`, `<previous_context_readonly>`, conditional
-   `<tag_rules>` (so batch-local inline tags never mutate the system message
-   across batches), and `<source>`. Reversibly protect reserved prompt envelope
-   tags inside `<source>` using `ProtectedText` placeholders and restore them
-   on output.
-3. Do not inject runtime `<context_notes>` cards (pronouns or paragraph-level
-   `kb_atomic_facts`) or hardcoded `Forte` disambiguation rules; Exp 4 causal
-   ablation showed those runtime cards caused anti-intervention regressions
-   (character-name collapse and real-world trap pollution), whereas sinking
-   the missing official titles and mechanics into the normal bilingual lexicon
-   achieves exact-hit coverage with zero unmentioned-entity injection.
-4. Split long documents (>5,000 chars) into balanced medium-window streaming
-   batches (`WHOLE_DOC_BATCH_CHAR_LIMIT = 5_000`). For plain documents with
-   `document_memory=True` in the 5,001–50,000 scalar range, scan the full
-   document once to derive one pinned document-level `<reference>` prefix,
-   project per-unit `prompt-references-v1` receipts from that single scan's
-   matched spans, and include the pinned prefix plus per-unit projection
-   digest (and KB revision) in both `plain` and `batch` `TranslationCache`
-   keys and single-flight locks. Provider prefix cache reuse on Batch 2+ is
-   best-effort and applies only within that pinned-prefix boundary.
+   official terms without a hard truncation cap, retiring negative-ROI
+   runtime hard-drops (`lower_en`, `_SPEAKER_RIGHT_PARTICLES`, `official_phrase`
+   capital-only drop) in favor of data-driven two-tier confidence routing
+   (`<high_confidence_terms>` vs `<ambiguous_candidates>`): keep only mechanical
+   guards (`_is_latin_word_char`, 1–2 letter non-uppercase ASCII exclusion,
+   build-time conflicting `speaker` cleanup, and `ordinary_word` single-char
+   CJK filtering), while demoting all-lowercase `en->zh` hits (keeping
+   lowercase display), sentence-start `HOMOGRAPH_ENGLISH_WORDS`,
+   low-exclusivity categories, `free_text_exclusions`, `lowercase_english_pairs`
+   (spelled lowercase on `zh->en`), ordinary CJK words/homographs,
+   `NameBoundary` cuts, `ambiguous_mention` single-char hits, and
+   `community_*_ctx` shorthand into `<ambiguous_candidates>`. See
+   [reference selection](../translation-reference-admission.md).
+2. Keep the directional system prompts purely static (aligned to 128-token
+   provider cache blocks) with zero hardcoded game patch rules. Place dynamic
+   `<reference>` (`<high_confidence_terms>` + `<ambiguous_candidates>`, with a
+   0-anchor context signal on line 1 of `<ambiguous_candidates>` whenever
+   `<high_confidence_terms>` is empty) first in the user message, followed by
+   `<user_glossary>`, `<document_context>`, `<memory_references>`,
+   `<previous_context_readonly>`, conditional `<tag_rules>`, and `<source>`.
+   Reversibly protect reserved prompt envelope tags inside `<source>` using
+   `ProtectedText` placeholders and restore them on output.
+3. Attach official entity attributes directly to matched glossary entries
+   instead of runtime `<context_notes>` cards: data-driven pronoun notes parsed
+   from `favor_address` (`Meta -> 梅塔`), singular-person note on `Rover`, and
+   3-sense `Forte` disambiguation in `<ambiguous_candidates>`.
+4. Batch contiguous plain units up to 10,000 scalars in a single streaming
+   whole-document call (`WHOLE_DOC_BATCH_CHAR_LIMIT = 10_000`), avoiding
+   artificial 5,000-char mid-document splits while keeping pinned-prefix
+   multi-batch streaming for `10,001–50,000` scalar plain documents with
+   `document_memory=True` (no Stage 0 summary).
 5. Retire superseded paths in the same change: hardcoded prompt patch rules,
    `SPEAKER_PREFIX_RE` line rewriting, online empty `LockedSentence`
    wrapping/scanning, unused `without_cut_names` / `select_spans_batch` /
@@ -116,14 +111,33 @@ The initial blinded comparison used 46 texts on each model (`6fb6455e` → E1-pr
     zero anti-intervention (`Neon` 9W/15T/0L, `Astra` 10W/13T/1L), TTFT
     −54.5%, and 43.35% Batch 2+ provider prefix cache hit rate.
 
-Production Core implements the Exp 4 winning design: data-driven lexicon
-filtering with `favor_address` titles/NPCs and `term:*`-verified
-`combat_mechanic` terms sunk directly into `translation_lexicon()`, zero
-`<context_notes>` / `Forte` runtime injection, single-scan span projection for
-per-unit receipts, reversible `ProtectedText` delimiter protection, and
-projection-scoped pinned-prefix keys in `TranslationCache`. Production
-verification is carried by unit/CI tests and zero-call 4.0 dual-DB regression
-checks.
+Production Core implements the Exp 5 winning R1b + 10k whole-doc design:
+zero-hard-drop two-tier confidence references (`<high_confidence_terms>` +
+`<ambiguous_candidates>` + 0-anchor signal), `community_*_ctx` shorthand
+recovery, per-entry official attributes (`Meta` pronoun, `Rover` singular note,
+`Forte` 3-sense disambiguation), single-pass 10k whole-document streaming,
+single-scan span projection for per-unit receipts, reversible `ProtectedText`
+delimiter protection, and projection-scoped pinned-prefix keys in
+`TranslationCache`.
+
+### 2027-01-02 (Track 1 Exp 5 dual-blind evaluation, N=228 arm-doc records)
+
+Dual-family blind review (Pearson r = 0.972 on total must-fix edits,
+Spearman ρ = 0.909, Cohen's κ = 0.646 on zero-edit agreement):
+
+- **Core 26 docs**: `A2_Prod_main_1148` mean 0.94 MF/1k (25.0% zero-edit) →
+  `A4_R1b_TieredRef` **0.52 MF/1k** (**−44.7%**, 42.3% zero-edit).
+- **All 36 docs (incl. 10 adversarial)**: 1.33 → **0.79 MF/1k** (**−40.6%**,
+  23.6% → 38.9% zero-edit).
+- **Q2 `en->zh` lowercase player chat (6 docs)**: `A2_Prod_main_1148` regressed
+  to 16.30 MF/1k (0% zero-edit) due to `lower_en` hard filtering; `R1b`
+  restored **1.85 MF/1k** (**−88.7%**, 75.0% zero-edit).
+- **Short chat 12 docs + `community_*_ctx` (`A5d_R2_ShortChat`)**: 12.98 →
+  **2.33 MF/1k** (75.0% zero-edit).
+- **Long 8 docs (`A5c_R2_WholeDoc` 10k single-pass)**: 0.36 → **0.30 MF/1k**,
+  61.5% cache hit rate, `rover_tamen_total` 47 → 12 (4 on long docs),
+  `forte_bad_hits` 12 → 0, `meta_ta_hits` 0/9 → 7/9; Stage 0 brief variants
+  (`A5a`/`A5b`) regressed to 1.28–1.36 MF/1k and were rejected.
 
 ## Consequences and migration
 

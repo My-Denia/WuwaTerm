@@ -500,8 +500,9 @@ def test_chinese_source_terms_reach_the_model_as_contextual_references(monkeypat
     assert result == answer
     sent, user = translation_source(payload["messages"][1]["content"]), payload["messages"][1]["content"]
     assert "共鸣者" in sent and "__WUWA_TERM_" not in sent
-    assert "<wuwa_glossary>\n共鸣者 -> Resonator" in user
-    assert "<wuwa_glossary>" not in payload["messages"][0]["content"]
+    assert "<high_confidence_terms>\n共鸣者 -> Resonator" in user
+    assert "<high_confidence_terms>" not in payload["messages"][0]["content"]
+    assert "<ambiguous_candidates>" not in payload["messages"][0]["content"]
 
 
 def test_capitalized_encore_reaches_the_model_as_a_visible_reference(monkeypatch, sample_db):

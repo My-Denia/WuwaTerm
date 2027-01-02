@@ -253,8 +253,8 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
         assert default_plan.locks == kb_plan.locks == ()
         assert sum(ref.entity_id is not None for ref in kb_plan.references) >= 2
         kb_spec = kb_tr.build_request_spec(kb_plan)
-        assert "<wuwa_glossary>\n" not in kb_spec.system_prompt
-        assert "<wuwa_glossary>\n" in kb_spec.user_prompt
+        assert "<high_confidence_terms>\n" not in kb_spec.system_prompt
+        assert "<high_confidence_terms>\n" in kb_spec.user_prompt
         assert "Glacio" in kb_spec.user_prompt
         assert "Midnight Rangers" in kb_spec.user_prompt
 
@@ -273,7 +273,7 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
         assert out == "Translated output."
         assert len(captured) == 1
         wire_user = captured[0]["messages"][1]["content"]
-        assert "<wuwa_glossary>\n" in wire_user
+        assert "<high_confidence_terms>\n" in wire_user
         assert "Camellya" in wire_user
         assert "[1-hop:" not in wire_user
     finally:
@@ -402,8 +402,8 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         ),
     )
     built = build_translation_prompt(plan_forged)
-    assert "<wuwa_glossary>\n" not in built.messages[0]["content"]
-    assert "<wuwa_glossary>\n" not in built.messages[1]["content"]
+    assert "<reference>\n" not in built.messages[0]["content"]
+    assert "<reference>\n" not in built.messages[1]["content"]
     assert "黑海岸成员安可" not in built.messages[1]["content"]
 
 

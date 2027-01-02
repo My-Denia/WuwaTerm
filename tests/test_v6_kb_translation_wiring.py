@@ -97,20 +97,28 @@ def test_unified_glossary_and_batch_receipts(tmp_path, monkeypatch):
     assert system == {"role": "system", "content": STATIC_PROMPT_EN_ZH}
     assert "<reference>\n" in user["content"] and user["content"].endswith(f"<source>\n{source}\n</source>")
     assert "<context_notes>" not in user["content"] and "Forte:" not in user["content"]
-    # *_ctx alias (Moonlit), speaker typo (卡提修雅), and bad speaker (伊费尔家族) are filtered,
-    # while standalone Montelli -> 莫塔里 is preserved.
-    assert user["content"].split("<wuwa_glossary>\n")[1].splitlines()[:14] == [
-        "Amethyst -> 哀莫西什 [共鸣者]", "Strider Mechsuit -> 驰行机甲 [游戏道具]",
-        "Guidebook -> 索拉指南 [游戏专词]", "Cloudy -> 小云 [角色/说话人]",
-        "Cosmos -> 宇宙 [角色/说话人]", "Sentinel -> 岁主 [游戏专词]",
-        "Cartethyia -> 卡提希娅 [共鸣者]", "Montelli -> 莫塔里 [游戏专词]",
-        "Truthseeker's Pass -> 叩天关 [鸣潮地点]",
-        "Square -> 广场区 [鸣潮地点] / 方形画框 [相机]", "Old Records -> 旧闻纪事 [游戏文献/设定]",
-        "Old Storybook -> 旧故事集 [加载提示标题]", "Game Mode -> 合格 [界面/活动短语]",
-        "</wuwa_glossary>",
+    # Tiered R1b <reference>: high-confidence official terms vs optional/ambiguous candidates
+    # (including community_*_ctx alias Moonlit), while speaker typo (卡提修雅) and conflicting
+    # speaker (伊费尔家族) stay filtered and standalone Montelli -> 莫塔里 is preserved.
+    high_lines = user["content"].split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0].splitlines()
+    assert high_lines == [
+        "Amethyst -> 哀莫西什 [共鸣者]", "Guidebook -> 索拉指南 [游戏专词]",
+        "Sentinel -> 岁主 [游戏专词]", "Cartethyia -> 卡提希娅 [共鸣者]",
+        "Montelli -> 莫塔里 [游戏专词]", "Truthseeker's Pass -> 叩天关 [鸣潮地点]",
+        "Square -> 广场区 [鸣潮地点]", "Old Records -> 旧闻纪事 [游戏文献/设定]",
+        "Old Storybook -> 旧故事集 [加载提示标题]",
     ]
-    negative = "Main Story, Puppet, game mode, Weak Match, Low Score, Lower Title, Echoing."
+    amb_lines = user["content"].split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0].splitlines()
+    assert amb_lines[0].startswith("[Optional candidates")
+    assert amb_lines[1:] == [
+        "Strider Mechsuit -> 驰行机甲 [游戏道具]", "Cloudy -> 小云 [角色/说话人]",
+        "Cosmos -> 宇宙 [角色/说话人]", "Moonlit -> 轻云出月 [玩家常用词]",
+        "Square -> 方形画框 [相机]", "Game Mode -> 合格 [界面/活动短语]",
+    ]
+    negative = "Main Story, Puppet, Weak Match, Low Score, Lower Title, Echoing."
     assert not translator._prepare_unit(negative, to_chinese=True).references
+    lower_phrase = translator._prepare_unit("game mode", to_chinese=True).references
+    assert [(r.source, r.zh, r.ambiguous) for r in lower_phrase] == [("game mode", "合格", True)]
 
     # Bidirectional 【】 stripping, derived_sonata_short, 轻云->Qingyun drop, and 心->Hsin suppression.
     zh_unit = translator._prepare_unit(
@@ -124,9 +132,9 @@ def test_unified_glossary_and_batch_receipts(tmp_path, monkeypatch):
 
     batch = translator.prepare_batch_request(groups, source, to_chinese=True)
     first, second = batch.group_prompt_references
-    assert first.knowledge_revision is None
+    assert first.knowledge_revision == plan.knowledge_revision and first.knowledge_revision
     assert second.knowledge_revision == plan.knowledge_revision and second.knowledge_revision
-    assert first.items + second.items == batch.spec.rendered_prompt_references.items
+    assert any(i.entity_id == "sonata_fetter:15" and i.source == "Moonlit" for i in first.items)
     assert any(i.entity_id == "doc:3" and i.source == "Old Records" for i in second.items)
     # An expansion and a composition before repeated terms must not move
     # receipts between groups. A split phrase must not enter the prompt.
@@ -224,10 +232,15 @@ def test_atomic_facts_sink_clean_titles_and_repaired_mechanics_into_lexicon(tmp_
     assert ("梅塔", "Merta") not in zh_pairs
     assert all(r.source != "异能" and r.en != "Runes" for r in zh_unit.references)
 
-    en_unit = translator._prepare_unit("Lady Elaine met Elaine and Detective Gordia.", to_chinese=True)
+    en_unit = translator._prepare_unit("Lady Elaine met Elaine, Meta, and Detective Gordia.", to_chinese=True)
     en_pairs = {(r.source, r.zh) for r in en_unit.references}
-    assert {("Lady Elaine", "伊蕾因小姐"), ("Elaine", "伊蕾因"), ("Detective Gordia", "格尔黛警探")} <= en_pairs
+    assert {("Lady Elaine", "伊蕾因小姐"), ("Elaine", "伊蕾因"), ("Meta", "梅塔"), ("Detective Gordia", "格尔黛警探")} <= en_pairs
     assert ("Elaine", "伊莱") not in en_pairs
+    # Data-driven pronoun notes attach directly to Meta / 梅塔 without <context_notes>.
+    meta_en = next(r for r in en_unit.references if r.source == "Meta")
+    assert meta_en.note == "官方中文代词用「祂」"
+    meta_zh = next(r for r in zh_unit.references if r.source == "梅塔")
+    assert meta_zh.note == "official English pronoun: it"
 
 
 def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_path):
@@ -274,8 +287,11 @@ def test_scanner_projects_compositions_and_expansions_to_source():
     for expansion in ("ﬁ", "ß"):
         text = f"Cafe\u0301 Game Mode {expansion}"
         assert [ref.zh for ref in scanner.scan(text, to_chinese=True)] == ["咖啡馆", "游戏模式"]
-        # All-lowercase English occurrences are filtered out under A1+.
-        assert [ref.zh for ref in scanner.scan(text.lower(), to_chinese=True)] == []
+        # All-lowercase English occurrences route to ambiguous_candidates with lowercase display.
+        lower_refs = scanner.scan(text.lower(), to_chinese=True)
+        assert [(r.source, r.zh, r.ambiguous) for r in lower_refs] == [
+            ("cafe\u0301", "咖啡馆", True), ("game mode", "游戏模式", True),
+        ]
 
     # Unmatched lines still shift subsequent offsets. Internal line breaks
     # preserve the per-group deduplication boundary, including empty groups.
@@ -284,8 +300,10 @@ def test_scanner_projects_compositions_and_expansions_to_source():
         ["鸣潮"], [], ["鸣潮"], ["鸣潮"],
     ]
     english = ("ß\nCafe\u0301 Game Mode", "game mode\nＧame Mode", "ﬁ\n\nCafé")
-    assert [[ref.zh for ref in refs] for refs in scanner.scan_groups(english, to_chinese=True)] == [
-        ["咖啡馆", "游戏模式"], ["游戏模式"], ["咖啡馆"],
+    assert [[(ref.source, ref.zh, ref.ambiguous) for ref in refs] for refs in scanner.scan_groups(english, to_chinese=True)] == [
+        [("Café", "咖啡馆", False), ("Game Mode", "游戏模式", True)],
+        [("game mode", "游戏模式", True), ("Game Mode", "游戏模式", True)],
+        [("Café", "咖啡馆", False)],
     ]
 
 
@@ -375,11 +393,95 @@ def test_data_driven_lexicon_preserves_core_terms_and_word_boundaries(tmp_path):
     assert translator._prepare_unit("xélodie ruè and élodie ruès", to_chinese=True).references == ()
     assert [r.zh for r in translator._prepare_unit("élodie ruè arrived.", to_chinese=True).references] == ["艾洛蒂"]
 
-    # NameBoundary prevents 安娜贝尔 from matching 安娜 while standalone 安娜 matches.
+    # NameBoundary demotes 安娜 inside 安娜贝尔 to ambiguous while standalone 安娜 stays high-confidence.
     anna_cut = translator._prepare_unit("安娜贝尔遇到了今汐。", to_chinese=False)
-    assert all(r.source != "安娜" for r in anna_cut.references)
+    assert [(r.source, r.ambiguous) for r in anna_cut.references if r.source == "安娜"] == [("安娜", True)]
     anna_ok = translator._prepare_unit("安娜遇到了今汐。", to_chinese=False)
-    assert any(r.source == "安娜" for r in anna_ok.references)
+    assert [(r.source, r.ambiguous) for r in anna_ok.references if r.source == "安娜"] == [("安娜", False)]
+
+
+def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
+    terms = tmp_path / "terms.db"
+    kb = tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        terms,
+        records=[
+            TermRecord("core_term", "fixture", "1", "1", "漂泊者", "Rover"),
+            TermRecord("core_term", "fixture", "2", "2", "声骸", "Echo"),
+            TermRecord("core_term", "fixture", "3", "3", "共鸣回路", "Forte Circuit"),
+            TermRecord("core_term", "fixture", "4", "4", "句点", "Full Stop"),
+            TermRecord("resonator", "fixture", "5", "5", "安可", "Encore"),
+            TermRecord("resonator", "fixture", "6", "6", "心", "Hsin"),
+            TermRecord("speaker", "fixture", "7", "7", "克莱尔", "Claire"),
+            TermRecord("speaker", "fixture", "8", "8", "祂", "It"),
+            TermRecord("speaker", "fixture", "9", "9", "小哆", "Do"),
+            TermRecord("skill", "fixture", "10", "10", "蓝图", "Blueprint"),
+        ],
+    )
+    with closing(sqlite3.connect(terms)) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO metadata(key, value) VALUES (?, ?)",
+            (
+                "lowercase_english_pairs",
+                json.dumps({
+                    "version": 1, "max_capitalized_ratio": [1, 5], "min_occurrences": 10,
+                    "pairs": [["蓝图", "Blueprint", 10, 0]],
+                }),
+            ),
+        )
+        db.commit()
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=[
+            EntitySpec("area:1301", "area", "fixture", "1301", "原点科考站", "Tower of Adversity"),
+            EntitySpec("property:11", "property", "fixture", "11", "共鸣效率", "Energy Regen"),
+        ],
+        aliases=[
+            AliasSpec("area:1301", "深塔", "zh", "community_slang_ctx", "community_curated"),
+            AliasSpec("property:11", "ER", "en", "community_abbrev_ctx", "community_curated"),
+        ],
+    )
+    translator = SentenceTranslator(terms, knowledge_db_path=kb)
+
+    # 1. Pure real-world English: 0 exclusive anchors -> 0-anchor signal + lowercase full stop/echo.
+    _, plan_e504 = translator.plan_translation(
+        "Claire checked the blueprint for an unwanted echo—full stop. It does not do that.", to_chinese=True
+    )
+    assert plan_e504 is not None
+    usr_e504 = build_translation_prompt(plan_e504).messages[1]["content"]
+    assert "<high_confidence_terms>" not in usr_e504
+    assert "[Context signal: 0 exclusive Wuthering Waves terms detected" in usr_e504
+    assert "full stop -> 句点 [游戏专词]" in usr_e504
+    assert "Claire -> 克莱尔 [角色/说话人]" in usr_e504
+    assert "It ->" not in usr_e504 and "Do ->" not in usr_e504 and "do ->" not in usr_e504
+
+    # 2. Mixed English: Rover singular note, lowercase echo vs mid-sentence Echoes, Forte 3-sense, ER.
+    _, plan_e506 = translator.plan_translation(
+        "Diplomacy was never Rover's forte; natural echo aside, spend ER on Echoes and open the Forte tab for Forte Circuit.",
+        to_chinese=True,
+    )
+    assert plan_e506 is not None
+    usr_e506 = build_translation_prompt(plan_e506).messages[1]["content"]
+    high_e506 = usr_e506.split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
+    amb_e506 = usr_e506.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
+    assert "Rover -> 漂泊者 [主角，单数个体;" in high_e506
+    assert "Echoes -> 声骸 [游戏专词]" in high_e506
+    assert "Forte Circuit -> 共鸣回路 [游戏专词]" in high_e506
+    assert "echo -> 声骸 [游戏专词]" in amb_e506
+    assert "ER -> 共鸣效率 [玩家常用词]" in amb_e506
+    assert "Forte -> 共鸣能力 [世界观设定/共鸣异能] / 技能 [角色界面UI页签，如 Forte tab -> 技能页签] / 共鸣回路 [战斗条/技能机制，全称 Forte Circuit]" in amb_e506
+
+    # 3. zh->en: lowercase_english_pairs lowercases target, community_*_ctx 深塔 hits ambiguous,
+    # single-char ambiguous_mention (心池子) enters ambiguous while ordinary_word (开心) stays filtered.
+    _, plan_zh = translator.plan_translation("这份蓝图聊的是心池子和深塔，大家都很开心。", to_chinese=False)
+    assert plan_zh is not None
+    usr_zh = build_translation_prompt(plan_zh).messages[1]["content"]
+    assert "<high_confidence_terms>" not in usr_zh
+    assert "蓝图 -> blueprint [技能]" in usr_zh
+    assert "心 -> Hsin [共鸣者]" in usr_zh
+    assert "深塔 -> Tower of Adversity [玩家常用词]" in usr_zh
+    assert usr_zh.count("心 -> Hsin") == 1
 
 
 def test_reserved_prompt_delimiters_roundtrip_end_to_end(tmp_path, monkeypatch):
