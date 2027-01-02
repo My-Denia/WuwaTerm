@@ -27,10 +27,14 @@ display), sentence-start `HOMOGRAPH_ENGLISH_WORDS`, low-exclusivity categories
 (spelled lowercase on `zh->en`), ordinary `cjk_words.txt` / CJK homographs,
 `NameBoundary` cuts, `ambiguous_mention` single-character CJK hits, and
 `community_*_ctx` shorthand—are never hard-dropped; instead they route to
-`<ambiguous_candidates>`. Official entity attributes attach directly to their
-glossary entries (`Meta` pronoun from `favor_address`, `Rover` singular-person
-note, and 3-sense `Forte` disambiguation in `<ambiguous_candidates>`) with zero
-`<context_notes>` cards and zero global prompt bloat.
+`<ambiguous_candidates>`. When the same surface (or folded English casing)
+appears both as high-confidence and as ambiguous across spans of a document or
+batch, shared `<reference>` prefixes conservatively demote it into
+`<ambiguous_candidates>` rather than upgrading ambiguous spans into
+`<high_confidence_terms>`. Data-driven entity attributes (such as character
+pronoun notes from `favor_address`) attach directly to their glossary entries
+with zero hardcoded per-term engine overrides, zero `<context_notes>` cards,
+and zero global prompt bloat.
 
 The native scanner selects longest non-overlapping matches in each source
 unit. A single glossary line offers up to three distinct translations with

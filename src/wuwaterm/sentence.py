@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import threading
+import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
@@ -173,20 +174,46 @@ class _PreparedUnit:
     delimiter_protected: ProtectedText | None = None
 
 
+def _receipt_identity(
+    ref: GlossaryReference,
+) -> tuple[str, str, str, str | None, str | None, str]:
+    return (ref.zh, ref.en, ref.category, ref.entity_id, ref.trust_tier, ref.note)
+
+
 def _match_receipt_items(
     plan_refs: Sequence[GlossaryReference],
     sent_items: Sequence[prompt_references.PromptReferenceRecord],
     local_refs: Sequence[GlossaryReference],
 ) -> set[prompt_references.PromptReferenceRecord]:
-    exact = {(r.source, r.zh, r.en, r.entity_id): rec for r, rec in zip(plan_refs, sent_items)}
-    folded = {(r.source.casefold(), r.zh, r.en, r.entity_id): rec for r, rec in zip(plan_refs, sent_items)}
+    """Match per-unit references to sent prompt items without cross-tier confusion."""
+    exact: dict[
+        tuple[str, str, str, str, str | None, str | None, str, bool],
+        list[prompt_references.PromptReferenceRecord],
+    ] = {}
+    folded_amb: dict[
+        tuple[str, str, str, str, str | None, str | None, str],
+        list[prompt_references.PromptReferenceRecord],
+    ] = {}
+    for ref, rec in zip(plan_refs, sent_items):
+        ident = _receipt_identity(ref)
+        exact.setdefault((ref.source, *ident, ref.ambiguous), []).append(rec)
+        if ref.ambiguous:
+            folded = unicodedata.normalize("NFKC", ref.source).casefold()
+            folded_amb.setdefault((folded, *ident), []).append(rec)
     matched: set[prompt_references.PromptReferenceRecord] = set()
     for ref in local_refs:
-        rec = exact.get((ref.source, ref.zh, ref.en, ref.entity_id)) or folded.get(
-            (ref.source.casefold(), ref.zh, ref.en, ref.entity_id)
-        )
-        if rec is not None:
-            matched.add(rec)
+        ident = _receipt_identity(ref)
+        recs = exact.get((ref.source, *ident, ref.ambiguous))
+        if recs is None and not ref.ambiguous:
+            # Conservative document-level demotion may place a locally
+            # high-confidence hit into <ambiguous_candidates>; never match the
+            # reverse direction (ambiguous local -> high-confidence plan).
+            recs = exact.get((ref.source, *ident, True))
+        if recs is None and ref.source.islower():
+            folded = unicodedata.normalize("NFKC", ref.source).casefold()
+            recs = folded_amb.get((folded, *ident))
+        if recs is not None:
+            matched.update(recs)
     return matched
 
 
@@ -194,7 +221,13 @@ def pinned_cache_digest(prefix_digest: str, projected: Sequence[Sequence[Glossar
     """Combine document-level pinned prefix digest with per-unit projected references."""
     payload = [
         prefix_digest,
-        [[(r.source, r.zh, r.en, r.category, r.entity_id, r.ambiguous, r.note) for r in refs] for refs in projected],
+        [
+            [
+                (r.source, r.zh, r.en, r.category, r.entity_id, r.trust_tier, r.ambiguous, r.note)
+                for r in refs
+            ]
+            for refs in projected
+        ],
     ]
     return sha256_bytes(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
@@ -744,7 +777,10 @@ class SentenceTranslator:
         )
         analysis = scanner.analyze(document_source, to_chinese=to_chinese)
         digest = sha256_bytes(json.dumps({
-            "refs": [(r.source, r.zh, r.en, r.category, r.label, r.entity_id, r.ambiguous, r.note) for r in analysis.references],
+            "refs": [
+                (r.source, r.zh, r.en, r.category, r.label, r.entity_id, r.trust_tier, r.ambiguous, r.note)
+                for r in analysis.references
+            ],
             "kb_rev": revision,
         }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         return analysis, revision, digest

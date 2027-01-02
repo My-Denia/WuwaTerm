@@ -253,13 +253,21 @@ def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_p
         ))
     ])
     translator = SentenceTranslator(terms, knowledge_db_path=tmp_path / "absent.db")
+    _, plan_hi = translator.plan_translation("Beacon.", to_chinese=True)
+    assert plan_hi is not None
+    prompt_hi = build_translation_prompt(plan_hi)
+    assert "<high_confidence_terms>\nBeacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n</high_confidence_terms>" in prompt_hi.messages[1]["content"]
+    assert [i.zh for i in prompt_hi.rendered_references.items] == ["烽火", "锚点", "灯塔"]
+    assert prompt_hi.rendered_references.knowledge_revision is None
+
+    # Mixing capitalized Beacon with lowercase beacon conservatively demotes the
+    # merged surface to <ambiguous_candidates> instead of polluting <high_confidence_terms>.
     _, plan = translator.plan_translation("Beacon, beacon.", to_chinese=True)
     assert plan is not None
     prompt = build_translation_prompt(plan)
-    assert "<high_confidence_terms>\nBeacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n</high_confidence_terms>" in prompt.messages[1]["content"]
-    assert "beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]" in prompt.messages[1]["content"]
-    assert [i.zh for i in prompt.rendered_references.items if i.source == "Beacon"] == ["烽火", "锚点", "灯塔"]
-    assert [i.zh for i in prompt.rendered_references.items if i.source == "beacon"] == ["烽火", "锚点", "灯塔"]
+    assert "<high_confidence_terms>" not in prompt.messages[1]["content"]
+    assert "Beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]" in prompt.messages[1]["content"]
+    assert [i.zh for i in prompt.rendered_references.items] == ["烽火", "锚点", "灯塔"]
     assert prompt.rendered_references.knowledge_revision is None
 
 
@@ -459,8 +467,9 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     assert "Claire -> 克莱尔 [角色/说话人]" in usr_e504
     assert "It ->" not in usr_e504 and "Do ->" not in usr_e504 and "do ->" not in usr_e504
 
-    # 2. Mixed English: Rover singular note, lowercase echo vs mid-sentence Echoes, Forte 3-sense
-    # deduplicated across forte+Forte (single row & 3 receipts), ER.
+    # 2. Mixed English: Rover and Forte Circuit come straight from DB data (no hardcoded
+    # engine notes or synthetic Forte senses), lowercase echo stays ambiguous while Echoes
+    # stays high-confidence, and community_*_ctx ER stays ambiguous.
     _, plan_e506 = translator.plan_translation(
         "Diplomacy was never Rover's forte; natural echo aside, spend ER on Echoes and open the Forte tab for Forte Circuit.",
         to_chinese=True,
@@ -470,14 +479,12 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     usr_e506 = built_e506.messages[1]["content"]
     high_e506 = usr_e506.split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
     amb_e506 = usr_e506.split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
-    assert "Rover -> 漂泊者 [主角，单数个体;" in high_e506
+    assert "Rover -> 漂泊者 [游戏专词]" in high_e506
     assert "Echoes -> 声骸 [游戏专词]" in high_e506
     assert "Forte Circuit -> 共鸣回路 [游戏专词]" in high_e506
     assert "echo -> 声骸 [游戏专词]" in amb_e506
     assert "ER -> 共鸣效率 [玩家常用词]" in amb_e506
-    assert "Forte -> 共鸣能力 [世界观设定/共鸣异能] / 技能 [角色界面UI页签，如 Forte tab -> 技能页签] / 共鸣回路 [战斗条/技能机制，全称 Forte Circuit]" in amb_e506
-    assert "forte ->" not in amb_e506
-    assert sum(1 for item in built_e506.rendered_references.items if item.source.casefold() == "forte") == 3
+    assert "Forte ->" not in high_e506 and "Forte ->" not in amb_e506 and "forte ->" not in amb_e506
 
     # 3. zh->en: lowercase_english_pairs lowercases target, community_*_ctx 深塔 hits ambiguous,
     # single-char name_mention (欢迎椿来到) stays high-confidence while ambiguous_mention (心池子)
@@ -499,6 +506,121 @@ def test_r1b_tiered_reference_zero_anchor_rover_forte_and_short_ascii(tmp_path):
     assert "椿 -> Camellya [共鸣者]" in high_cam
     assert "心 -> Hsin [共鸣者]" in amb_cam
     assert "心 -> Hsin" not in high_cam
+
+
+def test_r1b_trust_tier_contrast_ordinary_unknown_and_conflicting_candidates(tmp_path):
+    """Verify four high-value trust-isolation invariants:
+    1. Mixed-confidence same surface (椿姐 + 欢迎椿来到港口, natural echo + Echo,
+       sentence-start Echo + mid-sentence Echo) demotes conservatively to <ambiguous_candidates>;
+    2. Ordinary words and sentence-start homographs never enter <high_confidence_terms>;
+    3. Unknown / non-dictionary entities fabricate zero high-confidence anchors;
+    4. Explicit ambiguous senses and community_*_ctx aliases stay in <ambiguous_candidates>
+       even when merged with non-ambiguous rows, and keep has_dictionary_refs=False.
+    """
+    from wuwaterm.term_matching import GlossaryReference
+    from wuwaterm.translation_plan import TranslationPlan
+
+    terms = tmp_path / "terms.db"
+    kb = tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        terms,
+        records=[
+            TermRecord("resonator", "fixture", "1", "1", "椿", "Camellya"),
+            TermRecord("core_term", "fixture", "2", "2", "声骸", "Echo"),
+            TermRecord("resonator", "fixture", "3", "3", "安可", "Encore"),
+            TermRecord("core_term", "fixture", "4", "4", "调谐器", "Tuner"),
+            TermRecord("core_term", "fixture", "5", "5", "句点", "Full Stop"),
+            TermRecord("resonator", "fixture", "6", "6", "今汐", "Jinhsi"),
+            TermRecord("speaker", "fixture", "7", "7", "今汐", "Jinhsi"),
+        ],
+    )
+    make_knowledge_db(
+        kb,
+        terms_db_revision=revision,
+        entities=[
+            EntitySpec("area:1301", "area", "fixture", "1301", "原点科考站", "Tower of Adversity"),
+        ],
+        aliases=[
+            AliasSpec("area:1301", "深塔", "zh", "community_slang_ctx", "community_curated"),
+        ],
+    )
+    translator = SentenceTranslator(terms, knowledge_db_path=kb)
+
+    # 1. Mixed-confidence same surface within one doc demotes conservatively in both orders.
+    for text in (
+        "先聊聊椿姐吧。\n\n欢迎椿来到港口。",
+        "欢迎椿来到港口。\n\n先聊聊椿姐吧。",
+    ):
+        _, plan = translator.plan_translation(text, to_chinese=False)
+        assert plan is not None
+        usr = build_translation_prompt(plan).messages[1]["content"]
+        assert "<high_confidence_terms>" not in usr
+        assert "椿 -> Camellya [共鸣者]" in usr
+
+    for text in (
+        "A natural echo faded.\n\nEquip your Echo now.",
+        "Equip your Echo now.\n\nA natural echo faded.",
+        "Echo filled the hall.\n\nEquip your Echo now.",
+    ):
+        _, plan = translator.plan_translation(text, to_chinese=True)
+        assert plan is not None
+        usr = build_translation_prompt(plan).messages[1]["content"]
+        assert "<high_confidence_terms>" not in usr
+        assert "Echo -> 声骸 [游戏专词]" in usr
+
+    # 2. Ordinary words and sentence-start homographs never enter <high_confidence_terms>.
+    for text, to_cn in (
+        ("Echo filled the hall. Encore! Tuner calibration ended—full stop.", True),
+        ("大家都很开心，院子里的椿树开花了。", False),
+    ):
+        _, plan = translator.plan_translation(text, to_chinese=to_cn)
+        assert plan is not None
+        usr = build_translation_prompt(plan).messages[1]["content"]
+        assert "<high_confidence_terms>" not in usr
+
+    # 3. Unknown / non-dictionary entities produce zero references and zero anchors.
+    assert translator._prepare_unit("Zyphor met Kaelen at Obsidian Spire.", to_chinese=True).references == ()
+    assert translator._prepare_unit("未收录角色来到了陌生港口。", to_chinese=False).references == ()
+
+    # 4. Build-time merge: explicit ambiguous sense stays sticky regardless of order,
+    #    while resonator + speaker for the same official pair (今汐) stays high-confidence.
+    jinhsi_unit = translator._prepare_unit("Jinhsi arrived.", to_chinese=True)
+    assert [(r.source, r.ambiguous) for r in jinhsi_unit.references] == [("Jinhsi", False)]
+    assert jinhsi_unit.has_dictionary_refs is True
+
+    slang_unit = translator._prepare_unit("深塔", to_chinese=False)
+    assert [(r.source, r.ambiguous) for r in slang_unit.references] == [("深塔", True)]
+    assert slang_unit.has_dictionary_refs is False
+
+    for order in (
+        (
+            (True, GlossarySense("Tempest", "风暴", "core_term", ambiguous=True)),
+            (True, GlossarySense("Tempest", "风暴", "core_term", ambiguous=False)),
+        ),
+        (
+            (True, GlossarySense("Tempest", "风暴", "core_term", ambiguous=False)),
+            (True, GlossarySense("Tempest", "风暴", "core_term", ambiguous=True)),
+        ),
+    ):
+        scanner = UnifiedLexiconScanner((), (), frozenset(), order)
+        refs = scanner.scan("Check Tempest now.", to_chinese=True)
+        assert [(r.source, r.ambiguous) for r in refs] == [("Tempest", True)]
+
+    # Defense-in-depth in build_translation_prompt: even manual mixed plans demote to ambiguous.
+    manual_plan = TranslationPlan(
+        source_text="椿",
+        prepared_text="椿",
+        locked_text="椿",
+        locks=(),
+        references=(
+            GlossaryReference("椿", "椿", "Camellya", "resonator", "共鸣者", ambiguous=False),
+            GlossaryReference("椿", "椿", "Camellya", "resonator", "共鸣者", ambiguous=True),
+        ),
+        to_chinese=False,
+    )
+    manual_usr = build_translation_prompt(manual_plan).messages[1]["content"]
+    assert "<high_confidence_terms>" not in manual_usr
+    assert "椿 -> Camellya [共鸣者]" in manual_usr
 
 
 def test_reserved_prompt_delimiters_roundtrip_end_to_end(tmp_path, monkeypatch):

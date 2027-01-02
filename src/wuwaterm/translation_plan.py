@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -870,10 +871,22 @@ def build_translation_prompt(
         if entry not in choices:
             choices.append(entry)
         items.append(glossary_record(ref))
-    amb_grouped = {
-        src: kept
+    amb_entries: set[tuple[str, str]] = {
+        (unicodedata.normalize("NFKC", src).casefold() if cn else src, entry)
         for src, chs in amb_grouped.items()
-        if (kept := [c for c in chs if c not in high_grouped.get(src, ())])
+        for entry in chs
+    }
+    high_grouped = {
+        src: kept
+        for src, chs in high_grouped.items()
+        if (
+            kept := [
+                c
+                for c in chs
+                if (unicodedata.normalize("NFKC", src).casefold() if cn else src, c)
+                not in amb_entries
+            ]
+        )
     }
 
     user_parts: list[str] = []

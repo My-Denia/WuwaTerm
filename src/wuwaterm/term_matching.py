@@ -646,11 +646,10 @@ def exact_lockable_sources(
 
 # Priority is stable across DB row orders. More specific labels win duplicate pairs.
 _LABELS = (
-    "共鸣者", "主角，单数个体", "武器", "合鸣效果", "鸣潮任务分类", "技能类型", "属性", "游戏专词",
+    "共鸣者", "武器", "合鸣效果", "鸣潮任务分类", "技能类型", "属性", "游戏专词",
     "鸣潮地点", "声骸", "技能", "加载提示标题", "相机", "游戏道具", "角色/说话人",
     "游戏文献/设定", "探索工具", "外观", "称号", "属性词条", "角色标签", "势力",
     "生物", "界面/活动短语", "玩家常用词",
-    "世界观设定/共鸣异能", "角色界面UI页签，如 Forte tab -> 技能页签", "战斗条/技能机制，全称 Forte Circuit",
 )
 _LABEL_RANK = {label: rank for rank, label in enumerate(_LABELS)}
 _CATEGORY_LABELS = {
@@ -670,12 +669,6 @@ _LOW_EXCLUSIVITY_CATEGORIES = frozenset((
     "speaker", "mentioned_npc", "lore_story", "skill", "item", "lore_item",
     "property", "weapon_passive", "camera", "official_phrase", "community_expression",
 ))
-_ROVER_SINGULAR_NOTE = "英文单数 they/their/them 指代漂泊者本人时勿译为「他们」，可重复「漂泊者」或用「对方/其」"
-_FORTE_SENSES = (
-    ("共鸣能力", "世界观设定/共鸣异能"),
-    ("技能", "角色界面UI页签，如 Forte tab -> 技能页签"),
-    ("共鸣回路", "战斗条/技能机制，全称 Forte Circuit"),
-)
 
 
 def _term_label(row: TermEntry) -> str:
@@ -720,10 +713,16 @@ class GlossaryReference:
 class ScanAnalysis:
     references: tuple[GlossaryReference, ...]
     span_refs: tuple[tuple[int, int, GlossaryReference], ...] = ()
+    to_chinese: bool = False
 
     def references_in_range(self, start: int, end: int) -> tuple[GlossaryReference, ...]:
         """Project matched references from a single document scan onto ``[start, end)``."""
-        return tuple(dict.fromkeys(ref for s, e, ref in self.span_refs if s >= start and e <= end))
+        items: list[GlossaryReference] = []
+        seen: dict[tuple[str, str], int] = {}
+        for s, e, ref in self.span_refs:
+            if s >= start and e <= end:
+                _record_ref(items, seen, ref, to_chinese=self.to_chinese)
+        return tuple(items)
 
 
 _PROPER_TOKEN_RE = re.compile(r"[A-Z][a-zA-Z]{4,}")
@@ -738,20 +737,27 @@ def _is_sentence_start(text: str, pos: int) -> bool:
 
 def _record_ref(
     items: list[GlossaryReference],
-    seen: dict[tuple[str, str], list[int]],
+    seen: dict[tuple[str, str], int],
     ref: GlossaryReference,
     *,
     to_chinese: bool,
 ) -> None:
-    key = (ref.source.casefold() if to_chinese else ref.source, ref.zh if to_chinese else ref.en)
-    slots = seen.setdefault(key, [])
-    for pos in slots:
+    key = (
+        unicodedata.normalize("NFKC", ref.source).casefold() if to_chinese else ref.source,
+        ref.zh if to_chinese else ref.en,
+    )
+    pos = seen.get(key)
+    if pos is not None:
         old = items[pos]
-        if old.ambiguous == ref.ambiguous or old.source == ref.source:
-            if (old.ambiguous and not ref.ambiguous) or (old.source.islower() and not ref.source.islower()):
-                items[pos] = ref
-            return
-    slots.append(len(items))
+        # Never upgrade an ambiguous occurrence to high-confidence across spans
+        # or casing variants: any ambiguous span conservatively keeps the merged
+        # entry in <ambiguous_candidates>.
+        merged_amb = old.ambiguous or ref.ambiguous
+        source = ref.source if (old.source.islower() and not ref.source.islower()) else old.source
+        if merged_amb != old.ambiguous or source != old.source:
+            items[pos] = replace(old, source=source, ambiguous=merged_amb)
+        return
+    seen[key] = len(items)
     items.append(ref)
 
 
@@ -852,6 +858,7 @@ class UnifiedLexiconScanner:
     ) -> None:
         excluded_en = {s.casefold() for s in exclusions}
         tables: tuple[dict[str, dict[str, GlossarySense]], ...] = ({}, {})
+        explicit_amb_keys: tuple[set[tuple[str, str]], ...] = (set(), set())
         knowledge_items = tuple(knowledge)
         self._name_boundary = name_boundary
 
@@ -920,11 +927,11 @@ class UnifiedLexiconScanner:
             if in_lcp and not english:
                 target = target.lower()
             in_excl = key in excluded_en if english else (surface in exclusions or key in exclusions)
-            amb = (
+            explicit_amb = (
                 sense.ambiguous or in_lcp or in_excl
                 or (not english and is_cjk_common_surface(key))
-                or sense.category in _LOW_EXCLUSIVITY_CATEGORIES
             )
+            amb = explicit_amb or sense.category in _LOW_EXCLUSIVITY_CATEGORIES
             table = tables[english]
             if sense.category == "camera" and key not in table:
                 return
@@ -934,11 +941,18 @@ class UnifiedLexiconScanner:
                     return
             label = sense.label or _CATEGORY_LABELS.get(sense.category, "游戏专词")
             note = sense.note
-            if english and key == "rover" and target == "漂泊者":
-                label, note = "主角，单数个体", _ROVER_SINGULAR_NOTE
             target_key = target.casefold() if target.isascii() else fold_hant(target)
+            if explicit_amb:
+                explicit_amb_keys[english].add((key, target_key))
             old = bucket.get(target_key)
-            merged_amb = amb and (old is None or old.ambiguous)
+            # Explicit or surface-level ambiguity is sticky across merges; only
+            # category-only low exclusivity (e.g. a resonator who also has a
+            # speaker row for the same pair) yields to a higher-exclusivity row.
+            merged_amb = (
+                True
+                if (key, target_key) in explicit_amb_keys[english]
+                else amb and (old is None or old.ambiguous)
+            )
             merged_note = note or (old.note if old is not None else "")
             if old is None or _LABEL_RANK[label] < _LABEL_RANK[old.label]:
                 bucket[target_key] = replace(
@@ -969,14 +983,18 @@ class UnifiedLexiconScanner:
             if key in tables[1]:
                 for plural in plural_forms(name):
                     if plural.casefold() != key:
-                        for base in tuple(tables[1][key].values()):
-                            add(True, replace(base, source=plural))
+                        for base_tkey, base in tuple(tables[1][key].items()):
+                            add(
+                                True,
+                                replace(
+                                    base,
+                                    source=plural,
+                                    ambiguous=(key, base_tkey) in explicit_amb_keys[1],
+                                ),
+                            )
         # The reader emits entities and aliases before camera senses and gap fillers.
         for english, sense in knowledge_items:
             add(english, sense, single=not english and sense.category == "resonator")
-        if "forte circuit" in tables[1] and "forte" not in tables[1]:
-            for f_zh, f_label in _FORTE_SENSES:
-                add(True, GlossarySense("Forte", f_zh, "core_term", f_label, canonical="Forte", ambiguous=True))
 
         # When a surface carries any canonical non-speaker, non-item sense, drop raw speaker senses.
         for table in tables:
@@ -1014,7 +1032,7 @@ class UnifiedLexiconScanner:
     ) -> tuple[tuple[tuple[GlossaryReference, ...], ...], ScanAnalysis]:
         """Scan once per group with data-driven denoising, zero truncation, and span projection."""
         if not groups:
-            return (), ScanAnalysis(())
+            return (), ScanAnalysis((), to_chinese=to_chinese)
         raw = _apostrophes("\n".join(groups))
         starts = [0]
         for group in groups[:-1]:
@@ -1028,10 +1046,10 @@ class UnifiedLexiconScanner:
             and not (len(raw) == len(nfkc) == len(normalized) and _is_nfkc_1to1_line(raw))
             else None
         )
-        seen_group: list[dict[tuple[str, str], list[int]]] = [{} for _ in groups]
+        seen_group: list[dict[tuple[str, str], int]] = [{} for _ in groups]
         kept_groups: list[list[GlossaryReference]] = [[] for _ in groups]
         combined: list[GlossaryReference] = []
-        seen_combined: dict[tuple[str, str], list[int]] = {}
+        seen_combined: dict[tuple[str, str], int] = {}
         span_refs: list[tuple[int, int, GlossaryReference]] = []
         for start, end, idx in hits:
             offset, stop = (start, end) if projection is None else next(projection)
@@ -1066,7 +1084,7 @@ class UnifiedLexiconScanner:
             choices = self._senses[to_chinese][idx]
             display = source if (not to_chinese or source.islower()) else choices[0].source
             for sense in choices[:3]:
-                canonical = sense.canonical or display
+                canonical = sense.canonical or sense.source
                 zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
                 ref = GlossaryReference(
                     display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier,
@@ -1079,4 +1097,5 @@ class UnifiedLexiconScanner:
         return tuple(tuple(g) for g in kept_groups), ScanAnalysis(
             references=tuple(combined),
             span_refs=tuple(span_refs),
+            to_chinese=to_chinese,
         )
