@@ -171,26 +171,39 @@ function applyRanges(text: string, ranges: TypedChanges['ranges']) {
 }
 
 const MAX_LAZY_DEPTH = 128;
-const lazyDepth = new WeakMap<Draft, number>();
+type LazyCell = { value?: string; resolve: (() => string) | null; depth: number; owner: Draft };
+const lazyCells = new WeakMap<Draft, Partial<Record<'source' | 'target', LazyCell>>>();
 
-function defineLazyText(draft: Draft, side: 'source' | 'target', resolve: () => string, preferLive: boolean) {
-  let compute: (() => string) | null = resolve;
+function attachLazyCell(draft: Draft, side: 'source' | 'target', cell: LazyCell) {
+  let slot = lazyCells.get(draft);
+  if (!slot) { slot = {}; lazyCells.set(draft, slot); }
+  slot[side] = cell;
   const seal = (value: string) => {
-    compute = null;
     Object.defineProperty(draft, side, { value, writable: true, enumerable: true, configurable: true });
     return value;
   };
   Object.defineProperty(draft, side, {
     enumerable: true, configurable: true,
-    get: () => seal((preferLive ? readLiveText(draft, side) : null) ?? compute!()),
+    get: () => {
+      if (cell.value === undefined) {
+        const live = cell.depth >= 4 ? (readLiveText(draft, side) ?? readLiveText(cell.owner, side)) : null;
+        cell.value = live ?? cell.resolve!();
+        cell.resolve = null;
+        cell.depth = 0;
+      }
+      return seal(cell.value);
+    },
     set: seal,
   });
 }
 
 function copySide(from: Draft, to: Draft, side: 'source' | 'target') {
   const desc = Object.getOwnPropertyDescriptor(from, side);
-  if (desc && 'value' in desc) to[side] = desc.value;
-  else defineLazyText(to, side, () => from[side], (lazyDepth.get(from) ?? 0) >= 4);
+  if (desc && 'value' in desc) { to[side] = desc.value; return; }
+  const cell = lazyCells.get(from)?.[side];
+  if (cell?.value !== undefined) { to[side] = cell.value; return; }
+  if (cell) attachLazyCell(to, side, cell);
+  else to[side] = from[side];
 }
 
 export function editText(
@@ -225,15 +238,14 @@ export function editText(
       return;
     }
   }
-  const beforeSideLazy = fastDirect && !('value' in (Object.getOwnPropertyDescriptor(before, side) ?? {}));
-  const nextDepth = fastDirect ? (beforeSideLazy ? (lazyDepth.get(before) ?? 1) + 1 : 1) : 0;
+  const prevCell = fastDirect ? lazyCells.get(before)?.[side] : undefined;
+  const nextDepth = fastDirect ? (prevCell && prevCell.value === undefined ? prevCell.depth + 1 : 1) : 0;
   let next: Draft;
   if (fastDirect) {
     next = {} as Draft;
     for (const s of ['source', 'target'] as const) {
       if (s === side && !unchangedText) {
-        defineLazyText(next, s, () => applyRanges(before[s], rawValue.ranges), nextDepth >= 4);
-        lazyDepth.set(next, nextDepth);
+        attachLazyCell(next, s, { resolve: () => applyRanges(before[s], rawValue.ranges), depth: nextDepth, owner: next });
       } else copySide(before, next, s);
     }
     next.direction = before.direction;
@@ -311,11 +323,7 @@ export function editText(
   project(next, session, step, projection(from).restoredProtection);
   if (fastDirect && nextDepth >= MAX_LAZY_DEPTH) {
     next[side] = session.readText(side);
-    const otherSide = side === 'source' ? 'target' : 'source';
-    if (!('value' in (Object.getOwnPropertyDescriptor(next, otherSide) ?? {}))) {
-      next[otherSide] = session.readText(otherSide);
-    }
-    lazyDepth.delete(next);
+    delete lazyCells.get(next)?.[side];
   }
   const crlf = options.eol === '\r\n' || (!direct && rawValue.includes('\r\n'));
   const patch = priorFields(state, next);

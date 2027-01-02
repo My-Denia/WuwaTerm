@@ -3037,3 +3037,31 @@ test('async copy receipt ignores stale clipboard resolution and boolean copy sel
   unsub();
   doc.dispose();
 });
+
+test('5,000 cross-side CM6 edits never nest unedited-side lazy getters or overflow stack on save/read', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  doc.editText('source', '今汐。');
+  doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '甲' }] });
+  for (let i = 0; i < 5000; i += 1) {
+    void doc.getSnapshot().draft.target;
+    doc.editText('target', { ranges: [{ from: i, to: i, insert: '译' }] }, { coalesce: false });
+  }
+  const saved = doc.save();
+  assert.notEqual(saved, null, 'save() must succeed after 5,000 cross-side edits');
+  assert.equal(doc.getSnapshot().draft.source, '甲今汐。');
+  assert.equal(doc.getSnapshot().draft.target, '译'.repeat(5000));
+
+  // Alternating unmaterialized edits on both sides must also respect per-side depth caps independently.
+  const alt = createWorkbenchController({ initialMode: 'manuscript' });
+  alt.editText('source', 'A');
+  alt.editText('target', 'B');
+  for (let i = 0; i < 300; i += 1) {
+    alt.editText('source', { ranges: [{ from: 1 + i, to: 1 + i, insert: 's' }] }, { coalesce: false });
+    alt.editText('target', { ranges: [{ from: 1 + i, to: 1 + i, insert: 't' }] }, { coalesce: false });
+  }
+  assert.equal(alt.getSnapshot().draft.source, `A${'s'.repeat(300)}`);
+  assert.equal(alt.getSnapshot().draft.target, `B${'t'.repeat(300)}`);
+
+  doc.dispose();
+  alt.dispose();
+});
