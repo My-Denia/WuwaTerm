@@ -514,3 +514,77 @@ def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(
             )[0]
             == ()
         )
+
+
+def test_two_hop_country_fallback_reports_empty_direct_anchor_entity_ids(tmp_path: Path):
+    """2-hop area -> parent_area -> country fallback must keep ADR 0025 direct-only anchor_entity_ids."""
+    terms_path = _terms_db(tmp_path / "terms.db", [TermRecord("location", "fixture", "1", "1", "今州边城", "Jinzhou")])
+    rev = compute_terms_db_revision(terms_path)
+    kb_path = tmp_path / "two_hop_country.db"
+    create_knowledge_database(
+        kb_path,
+        entities=[
+            EntitySpec("area:a", "area", ROLE_FILE, "a", "今州边城", "Jinzhou"),
+            EntitySpec("area:b", "area", ROLE_FILE, "b", "今州城", "Jinzhou City"),
+            EntitySpec("country:c", "country", ROLE_FILE, "c", "瑝珑", "Huanglong"),
+        ],
+        aliases=[],
+        contexts=[],
+        relations=[
+            RelationSpec("area:a", "child_of_area", "area:b", ROLE_FILE, "e1"),
+            RelationSpec("area:b", "in_country", "country:c", ROLE_FILE, "e2"),
+        ],
+        terms_db_revision=rev,
+        source_provenance=_provenance(),
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        hits = reader.query_with_evidence("Jinzhou", max_candidates=5)
+        by_id = {hit.entity_id: hit for hit in hits}
+        assert set(by_id) == {"area:a", "area:b", "country:c"}
+        assert by_id["area:b"].retrieval_channel == "graph_neighbor"
+        assert by_id["area:b"].match_reason.graph_boosted is True
+        assert by_id["area:b"].match_reason.anchor_entity_ids == ("area:a",)
+        assert by_id["country:c"].retrieval_channel == "graph_neighbor"
+        assert by_id["country:c"].match_reason.graph_boosted is True
+        assert by_id["country:c"].match_reason.anchor_entity_ids == ()
+
+
+def test_neighbor_generation_chunks_sql_variables_under_999_limit(tmp_path: Path):
+    """Both 1-hop neighbor and parent-area fallback queries stay under SQLITE_LIMIT_VARIABLE_NUMBER=999."""
+    import sqlite3
+
+    seed_count = 520
+    terms_path = _terms_db(tmp_path / "terms.db", [TermRecord("location", "fixture", "0", "0", "边城0", "SubArea0")])
+    rev = compute_terms_db_revision(terms_path)
+    kb_path = tmp_path / "chunked_neighbors.db"
+    entities = [EntitySpec("country:1", "country", ROLE_FILE, "1", "瑝珑", "Huanglong")]
+    relations: list[RelationSpec] = []
+    candidates: list[DomainKnowledgeCandidate] = []
+    for idx in range(seed_count):
+        sub_id = f"area:sub_{idx:04d}"
+        par_id = f"area:par_{idx:04d}"
+        entities.append(EntitySpec(sub_id, "area", ROLE_FILE, f"s{idx}", f"边城{idx:04d}", f"SubArea{idx:04d}"))
+        entities.append(EntitySpec(par_id, "area", ROLE_FILE, f"p{idx}", f"主城{idx:04d}", f"ParentArea{idx:04d}"))
+        relations.append(RelationSpec(sub_id, "child_of_area", par_id, ROLE_FILE, f"c{idx}"))
+        relations.append(RelationSpec(par_id, "in_country", "country:1", ROLE_FILE, f"ic{idx}"))
+        candidates.append(
+            _cand(sub_id, f"SubArea{idx:04d}", f"SubArea{idx:04d}", "area", zh=f"边城{idx:04d}", score=0.05 + idx * 1e-6)
+        )
+    create_knowledge_database(
+        kb_path, entities=entities, aliases=[], contexts=[], relations=relations,
+        terms_db_revision=rev, source_provenance=_provenance(),
+    )
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        reader._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        text = " ".join(f"SubArea{idx:04d}" for idx in range(seed_count))
+        nbs, nb_direct = reader._generate_neighbors_sql(
+            text, candidates, has_domain_context=True, weapon_subtypes=()
+        )
+        assert len(nbs) == 4
+        # Highest-scoring seed (sub_0519) wins globally across chunks; fallback country:1 has no direct anchor.
+        assert nbs[0].entity_id == "area:par_0519"
+        assert nb_direct.get("area:par_0519") == ("area:sub_0519",)
+        assert "country:1" in {c.entity_id for c in nbs}
+        assert "country:1" not in nb_direct

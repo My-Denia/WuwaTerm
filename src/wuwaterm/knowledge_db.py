@@ -1513,26 +1513,27 @@ class KnowledgeBaseReader:
         ]
         ceiling = min(direct_scores) * 0.92 if direct_scores else None
 
-        # Fetch all whitelisted 1-hop neighbors for seeding anchors in one indexed SQL query.
+        # Fetch whitelisted 1-hop neighbors in bounded chunks (2 * 200 + 8 <= 999 SQL vars).
         seed_ids = [a.entity_id for a in seeding]
-        ph = ",".join("?" for _ in seed_ids)
         out_ph = ",".join("?" for _ in _NEIGHBOR_OUT_RELS)
         in_ph = ",".join("?" for _ in _NEIGHBOR_IN_RELS)
-        edges_by_anchor: dict[str, list[tuple[Literal["out", "in"], str, str, str, str, str, TrustTier]]] = {}
-        for row in self._conn.execute(
-            f"SELECT DISTINCT r.src_entity_id, 'out', r.relation_type, e.entity_id, e.entity_type, e.zh, e.en, e.trust_tier "
-            f"FROM kb_relations r JOIN kb_entities e ON e.entity_id = r.dst_entity_id "
-            f"WHERE r.src_entity_id IN ({ph}) AND r.relation_type IN ({out_ph}) AND r.src_entity_id != r.dst_entity_id "
-            f"UNION ALL "
-            f"SELECT DISTINCT r.dst_entity_id, 'in', r.relation_type, e.entity_id, e.entity_type, e.zh, e.en, e.trust_tier "
-            f"FROM kb_relations r JOIN kb_entities e ON e.entity_id = r.src_entity_id "
-            f"WHERE r.dst_entity_id IN ({ph}) AND r.relation_type IN ({in_ph}) AND r.src_entity_id != r.dst_entity_id",
-            [*seed_ids, *_NEIGHBOR_OUT_RELS, *seed_ids, *_NEIGHBOR_IN_RELS],
-        ):
-            direction: Literal["out", "in"] = "out" if row[1] == "out" else "in"
-            edges_by_anchor.setdefault(str(row[0]), []).append(
-                (direction, str(row[2]), str(row[3]), str(row[4]), str(row[5]), str(row[6]), _as_trust_tier(str(row[7])))
-            )
+        edges_by_anchor: dict[str, list[tuple[Literal["out", "in"], str, str, str, str, str, TrustTier, bool]]] = {}
+        for chunk in _iter_chunks(seed_ids, _SQL_IN_CHUNK):
+            ph = ",".join("?" for _ in chunk)
+            for row in self._conn.execute(
+                f"SELECT DISTINCT r.src_entity_id, 'out', r.relation_type, e.entity_id, e.entity_type, e.zh, e.en, e.trust_tier "
+                f"FROM kb_relations r JOIN kb_entities e ON e.entity_id = r.dst_entity_id "
+                f"WHERE r.src_entity_id IN ({ph}) AND r.relation_type IN ({out_ph}) AND r.src_entity_id != r.dst_entity_id "
+                f"UNION ALL "
+                f"SELECT DISTINCT r.dst_entity_id, 'in', r.relation_type, e.entity_id, e.entity_type, e.zh, e.en, e.trust_tier "
+                f"FROM kb_relations r JOIN kb_entities e ON e.entity_id = r.src_entity_id "
+                f"WHERE r.dst_entity_id IN ({ph}) AND r.relation_type IN ({in_ph}) AND r.src_entity_id != r.dst_entity_id",
+                [*chunk, *_NEIGHBOR_OUT_RELS, *chunk, *_NEIGHBOR_IN_RELS],
+            ):
+                direction: Literal["out", "in"] = "out" if row[1] == "out" else "in"
+                edges_by_anchor.setdefault(str(row[0]), []).append(
+                    (direction, str(row[2]), str(row[3]), str(row[4]), str(row[5]), str(row[6]), _as_trust_tier(str(row[7])), True)
+                )
 
         # Unique-parent 1-step fallback for areas lacking a direct ``in_country`` edge.
         fallback_parents: dict[str, str] = {}
@@ -1546,25 +1547,27 @@ class KnowledgeBaseReader:
                 fallback_parents[anchor.entity_id] = parents[0]
         if fallback_parents:
             p_ids = sorted(set(fallback_parents.values()))
-            p_ph = ",".join("?" for _ in p_ids)
             parent_countries: dict[str, list[tuple[str, str, str, str, TrustTier]]] = {}
-            for row in self._conn.execute(
-                f"SELECT DISTINCT r.src_entity_id, e.entity_id, e.entity_type, e.zh, e.en, e.trust_tier "
-                f"FROM kb_relations r JOIN kb_entities e ON e.entity_id = r.dst_entity_id "
-                f"WHERE r.src_entity_id IN ({p_ph}) AND r.relation_type = 'in_country' AND e.entity_type = 'country'",
-                p_ids,
-            ):
-                parent_countries.setdefault(str(row[0]), []).append(
-                    (str(row[1]), str(row[2]), str(row[3]), str(row[4]), _as_trust_tier(str(row[5])))
-                )
+            for p_chunk in _iter_chunks(p_ids, _SQL_IN_CHUNK):
+                p_ph = ",".join("?" for _ in p_chunk)
+                for row in self._conn.execute(
+                    f"SELECT DISTINCT r.src_entity_id, e.entity_id, e.entity_type, e.zh, e.en, e.trust_tier "
+                    f"FROM kb_relations r JOIN kb_entities e ON e.entity_id = r.dst_entity_id "
+                    f"WHERE r.src_entity_id IN ({p_ph}) AND r.relation_type = 'in_country' AND e.entity_type = 'country'",
+                    p_chunk,
+                ):
+                    parent_countries.setdefault(str(row[0]), []).append(
+                        (str(row[1]), str(row[2]), str(row[3]), str(row[4]), _as_trust_tier(str(row[5])))
+                    )
             for aid, pid in fallback_parents.items():
                 for cid, ctype, czh, cen, ctier in parent_countries.get(pid, ()):
-                    edges_by_anchor.setdefault(aid, []).append(("out", "in_country", cid, ctype, czh, cen, ctier))
+                    edges_by_anchor.setdefault(aid, []).append(("out", "in_country", cid, ctype, czh, cen, ctier, False))
 
-        aggregated: dict[str, tuple[float, tuple[str, str, str, str, TrustTier], list[str], list[str], str]] = {}
+        # (score, nb_info, all_anchor_ids, direct_anchor_ids, anchor_labels, primary_surface)
+        aggregated: dict[str, tuple[float, tuple[str, str, str, str, TrustTier], list[str], list[str], list[str], str]] = {}
         for anchor in seeding:
-            best_by_nb: dict[str, tuple[int, tuple[str, str, str, str, TrustTier]]] = {}
-            for direction, rel_type, nb_id, nb_type, nb_zh, nb_en, nb_tier in edges_by_anchor.get(anchor.entity_id, ()):
+            best_by_nb: dict[str, tuple[int, tuple[str, str, str, str, TrustTier], bool]] = {}
+            for direction, rel_type, nb_id, nb_type, nb_zh, nb_en, nb_tier, is_direct in edges_by_anchor.get(anchor.entity_id, ()):
                 prio = _NEIGHBOR_GENERATION_RULES.get((anchor.entity_type, rel_type, direction, nb_type))
                 if prio is None or nb_id == anchor.entity_id or nb_id in existing_direct:
                     continue
@@ -1573,36 +1576,49 @@ class KnowledgeBaseReader:
                     if sub is not None and sub not in active_subtypes:
                         continue
                 prev = best_by_nb.get(nb_id)
-                if prev is None or prio < prev[0]:
-                    best_by_nb[nb_id] = (prio, (nb_id, nb_type, nb_zh, nb_en, nb_tier))
+                if prev is None:
+                    best_by_nb[nb_id] = (prio, (nb_id, nb_type, nb_zh, nb_en, nb_tier), is_direct)
+                else:
+                    best_by_nb[nb_id] = (
+                        min(prio, prev[0]),
+                        (nb_id, nb_type, nb_zh, nb_en, nb_tier) if prio < prev[0] else prev[1],
+                        prev[2] or is_direct,
+                    )
 
             selected_nb = sorted(best_by_nb.values(), key=lambda item: (item[0], item[1][0]))[:max_per_anchor]
             a_label = anchor.zh or anchor.en or anchor.source_surface
             score = float(anchor.score) * score_factor
             if ceiling is not None:
                 score = min(score, ceiling)
-            for _prio, nb_info in selected_nb:
+            for _prio, nb_info, is_direct in selected_nb:
                 nb_id = nb_info[0]
                 if nb_id not in aggregated:
-                    aggregated[nb_id] = (score, nb_info, [anchor.entity_id], [a_label] if a_label else [], anchor.source_surface)
+                    aggregated[nb_id] = (
+                        score, nb_info, [anchor.entity_id],
+                        [anchor.entity_id] if is_direct else [],
+                        [a_label] if a_label else [], anchor.source_surface,
+                    )
                 else:
-                    prev_score, prev_info, a_ids, a_labels, p_surf = aggregated[nb_id]
+                    prev_score, prev_info, a_ids, d_ids, a_labels, p_surf = aggregated[nb_id]
                     if anchor.entity_id not in a_ids:
                         a_ids.append(anchor.entity_id)
+                    if is_direct and anchor.entity_id not in d_ids:
+                        d_ids.append(anchor.entity_id)
                     if a_label and a_label not in a_labels:
                         a_labels.append(a_label)
                     if score > prev_score:
-                        aggregated[nb_id] = (score, prev_info, a_ids, a_labels, anchor.source_surface)
+                        aggregated[nb_id] = (score, prev_info, a_ids, d_ids, a_labels, anchor.source_surface)
 
         if not aggregated:
             return (), {}
 
         generated: list[DomainKnowledgeCandidate] = []
-        nb_anchors: dict[str, tuple[str, ...]] = {}
-        for best_score, (nb_id, nb_type, nb_zh, nb_en, nb_tier), a_ids, a_labels, a_surf in sorted(
+        nb_direct_anchors: dict[str, tuple[str, ...]] = {}
+        for best_score, (nb_id, nb_type, nb_zh, nb_en, nb_tier), a_ids, d_ids, a_labels, a_surf in sorted(
             aggregated.values(), key=lambda item: (-item[0], item[1][0])
         )[:max_total]:
-            nb_anchors[nb_id] = tuple(sorted(a_ids))
+            if d_ids:
+                nb_direct_anchors[nb_id] = tuple(sorted(d_ids))
             generated.append(
                 DomainKnowledgeCandidate(
                     entity_id=nb_id,
@@ -1616,7 +1632,31 @@ class KnowledgeBaseReader:
                     graph_anchor_count=max(1, len(a_ids)), requires_domain_context=False,
                 )
             )
-        return tuple(generated), nb_anchors
+        return tuple(generated), nb_direct_anchors
+
+    def _query_direct_anchor_links(
+        self, target_ids: Collection[str], anchor_ids: Collection[str]
+    ) -> dict[str, set[str]]:
+        """Return direct 1-hop ``kb_relations`` anchor IDs for each entity in ``target_ids``."""
+        targets = sorted(set(target_ids))
+        anchors = sorted(set(anchor_ids))
+        if not targets or not anchors:
+            return {}
+        linked: dict[str, set[str]] = {}
+        for t_chunk in _iter_chunks(targets, _SQL_IN_CHUNK):
+            ph_t = ",".join("?" for _ in t_chunk)
+            for a_chunk in _iter_chunks(anchors, _SQL_IN_CHUNK):
+                ph_a = ",".join("?" for _ in a_chunk)
+                for row in self._conn.execute(
+                    f"SELECT src_entity_id, dst_entity_id FROM kb_relations "
+                    f"WHERE src_entity_id IN ({ph_t}) AND dst_entity_id IN ({ph_a}) AND src_entity_id != dst_entity_id "
+                    f"UNION "
+                    f"SELECT dst_entity_id, src_entity_id FROM kb_relations "
+                    f"WHERE dst_entity_id IN ({ph_t}) AND src_entity_id IN ({ph_a}) AND src_entity_id != dst_entity_id",
+                    [*t_chunk, *a_chunk, *t_chunk, *a_chunk],
+                ):
+                    linked.setdefault(str(row[0]), set()).add(str(row[1]))
+        return linked
 
     def _load_entities(self, entity_ids: Collection[str]) -> dict[str, sqlite3.Row]:
         if not entity_ids:
@@ -1893,7 +1933,19 @@ class KnowledgeBaseReader:
                     nb_key = (nc.entity_id, nc.source_surface)
                     channel_contribs.setdefault(nb_key, {})["graph_neighbor"] = nc.score
                     pre_boost.setdefault(nb_key, 0.0)
-                connected_anchors.update(nb_anchors)
+                extra_links = (
+                    self._query_direct_anchor_links(nb_ids, graph_outcome.anchor_entity_ids)
+                    if graph_outcome.anchor_entity_ids
+                    else {}
+                )
+                for nb_id in nb_ids:
+                    merged_anchors = (
+                        set(connected_anchors.get(nb_id, ()))
+                        | set(nb_anchors.get(nb_id, ()))
+                        | extra_links.get(nb_id, set())
+                    )
+                    if merged_anchors:
+                        connected_anchors[nb_id] = tuple(sorted(merged_anchors))
                 ranked = (*filtered_enriched, *neighbors)
                 graph_outcome = GraphBoostOutcome(
                     ranked, graph_outcome.anchor_entity_ids,
