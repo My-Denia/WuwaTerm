@@ -111,7 +111,7 @@ DIRECTION_UNKNOWN: Final = "-"
 _DIRECTIONS: Final[frozenset[str]] = frozenset({DIRECTION_EN_TO_ZH, DIRECTION_ZH_TO_EN})
 
 _CONCRETE_THINKING_MODES: Final[frozenset[str]] = frozenset(
-    {"disabled", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "omit"}
+    {"disabled", "low", "medium", "high", "omit"}
 )
 _LLM_OUTCOMES: Final[frozenset[str]] = frozenset(
     {"ok", "http_error", "timeout", "connect", "request", "invalid_api_response", "cancelled"}
@@ -119,7 +119,7 @@ _LLM_OUTCOMES: Final[frozenset[str]] = frozenset(
 _BUILTIN_PROVIDER_PROFILES: Final[frozenset[str]] = frozenset(
     {
         "openai_compatible_deepseek", "deepseek", "openai_reasoning", "openai",
-        "neon_gateway", "neon", "omit_all",
+        "omit_all",
     }
 )
 _KNOWN_WIRE_EFFORTS: Final[frozenset[str]] = _CONCRETE_THINKING_MODES | {"none", "off"}

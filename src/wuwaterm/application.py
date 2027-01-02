@@ -2462,7 +2462,11 @@ async def semantic_review_async(
     term_reviewer = _review_v2_from_snapshot(snapshot)
 
     max_tokens, extra_body, timeout_seconds, response_format = (
-        _resolve_semantic_review_request_options(effective_llm_config, logger=LOGGER)
+        _resolve_semantic_review_request_options(
+            effective_llm_config,
+            provider_profile=translator.provider_profile,
+            logger=LOGGER,
+        )
     )
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": effective_llm_config}

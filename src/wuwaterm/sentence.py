@@ -1610,14 +1610,22 @@ class SentenceTranslator:
                     if effective_config is not None
                     else {}
                 )
+                temperature, eff_max_tokens, merged_extra = (
+                    self._provider_profile.apply_request_options(
+                        max_tokens=max_tokens,
+                        temperature=0,
+                        extra_body=extra_body,
+                    )
+                )
                 return llm_transport.post_chat_completion(
                     client,
                     messages,
                     purpose=purpose,
-                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    max_tokens=eff_max_tokens,
                     response_format=response_format,
                     model_env=model_env,
-                    extra_body=extra_body,
+                    extra_body=merged_extra or None,
                     timeout_seconds=effective_timeout,
                     max_transient_retries=self.llm_max_transient_retries,
                     **cfg_kwargs,

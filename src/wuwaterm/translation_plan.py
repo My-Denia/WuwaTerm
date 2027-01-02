@@ -40,7 +40,6 @@ from .prompt_references import (
 )
 from .provider_capabilities import (
     BUILTIN_PROVIDER_PROFILES as BUILTIN_PROVIDER_PROFILES,
-    DEEPSEEK_EFFORT_MAPPING as DEEPSEEK_EFFORT_MAPPING,
     DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE,
     ConcreteThinkingMode as ConcreteThinkingMode,
     EffortResolution as EffortResolution,
@@ -414,10 +413,9 @@ def resolve_request_policy_from_env(
 ) -> RequestPolicy:
     """Resolve a ``RequestPolicy`` using explicit ``llm_config`` or environment.
 
-    Both direction settings accept the explicit modes (``disabled``/``minimal``/
-    ``low``/``medium``/``high``/``xhigh``/``max``/``ultra``/``omit``); anything
-    else, the retired ``auto`` included, falls back to the default with a
-    warning.
+    Both direction settings accept ``disabled`` / ``low`` / ``medium`` /
+    ``high`` / ``omit``; anything else, including the retired ``auto`` value,
+    falls back to the default with a warning.
     """
     zh_en_mode: ConcreteThinkingMode = TRANSLATION_THINKING_ZH_EN_DEFAULT
     en_zh_mode: ConcreteThinkingMode = TRANSLATION_THINKING_EN_ZH_DEFAULT
@@ -889,7 +887,7 @@ class TranslationRequestSpec:
 
     model: str
     messages: tuple[dict[str, str], ...]
-    temperature: float
+    temperature: float | None
     extra_body: dict[str, Any]
     timeout_seconds: float | None
     direction: Direction
@@ -899,8 +897,6 @@ class TranslationRequestSpec:
     provider_profile_name: str = DEFAULT_PROVIDER_PROFILE.name
     requested_effort: ConcreteThinkingMode | None = None
     effective_effort: str | None = None
-    effort_omitted: bool = False
-    effort_passthrough: bool = False
     rendered_prompt_references: RenderedPromptReferences = RenderedPromptReferences()
 
     @property
@@ -930,8 +926,6 @@ class TranslationRequestSpec:
             effective_effort=self.effective_effort,
             provider_profile=self.provider_profile_name,
             timeout_seconds=self._effective_timeout(effective_timeout_seconds),
-            effort_omitted=self.effort_omitted,
-            effort_passthrough=self.effort_passthrough,
             attempt_kind=self.attempt_kind,
             direction=self.direction,
         )
@@ -949,8 +943,9 @@ class TranslationRequestSpec:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [dict(message) for message in self.messages],
-            "temperature": self.temperature,
         }
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
         for key, value in self.extra_body.items():
             if key in payload:
                 raise ValueError(f"extra_body may not replace {key}")
@@ -960,6 +955,8 @@ class TranslationRequestSpec:
     def transport_options(self) -> dict[str, Any]:
         """Keyword arguments for ``llm_transport.post_chat_completion``."""
         options: dict[str, Any] = {}
+        if self.temperature is None:
+            options["temperature"] = None
         if self.extra_body:
             options["extra_body"] = dict(self.extra_body)
         if self.timeout_seconds is not None:
@@ -991,11 +988,11 @@ def build_translation_request_spec(
     effort_resolution = provider_profile.resolve_effort(thinking_mode)
     extra_body = dict(effort_resolution.extra_body)
     if max_tokens is not None:
-        extra_body["max_tokens"] = max_tokens
+        extra_body[provider_profile.max_tokens_field] = max_tokens
     return TranslationRequestSpec(
         model=resolved_model,
         messages=messages,
-        temperature=0,
+        temperature=provider_profile.effective_temperature(0),
         extra_body=extra_body,
         timeout_seconds=timeout_override,
         direction=plan.direction,
@@ -1005,7 +1002,5 @@ def build_translation_request_spec(
         provider_profile_name=effort_resolution.provider_profile,
         requested_effort=effort_resolution.requested_effort,
         effective_effort=effort_resolution.effective_effort,
-        effort_omitted=effort_resolution.omitted,
-        effort_passthrough=effort_resolution.passthrough,
         rendered_prompt_references=built_prompt.rendered_references,
     )

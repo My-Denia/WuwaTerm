@@ -43,6 +43,11 @@ from .llm_transport import (
     post_chat_completion,
 )
 from .normalize import CJK_RE
+from .provider_capabilities import (
+    DEFAULT_PROVIDER_PROFILE,
+    ProviderProfile,
+    parse_concrete_thinking_mode,
+)
 from .review import (
     REASON_AMBIGUOUS_MENTION,
     VERDICT_NEEDS_REVIEW,
@@ -64,7 +69,7 @@ SEMANTIC_MAX_OUTPUT_TOKENS = 4096
 # and returned empty content (smoke round 0, 2026-11-10).
 SEMANTIC_MAX_OUTPUT_TOKENS_REASONING = 16384
 SEMANTIC_THINKING_ENV = "WUWATERM_SEMANTIC_REVIEW_THINKING"
-SEMANTIC_THINKING_MODES = ("disabled", "low", "high", "omit")
+SEMANTIC_THINKING_MODES = ("disabled", "low", "medium", "high", "omit")
 # Chosen on the debug round (2026-11-10, one reused unit, same prompt): with
 # thinking at low effort, medium/high issues on allowed localization rewrites
 # fell from 6-10 to 1-2 per direction, injected-error recall stayed 3/3, at
@@ -108,27 +113,30 @@ def semantic_timeout_seconds(raw: str | None) -> float:
     return value if 0 < value <= 600 else SEMANTIC_TIMEOUT_SECONDS
 
 
-def thinking_request_options(mode: str) -> tuple[int, dict[str, Any]]:
+def thinking_request_options(
+    mode: str,
+    *,
+    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
+) -> tuple[int, dict[str, Any]]:
     """(max_tokens, extra body fields) for a ``WUWATERM_SEMANTIC_REVIEW_THINKING`` mode.
 
-    * ``disabled``: ``thinking: {"type": "disabled"}``. Fastest (about 5 s),
-      but it reported several times more localization rewrites as issues.
-    * ``low`` (default) / ``high``: thinking on at that ``reasoning_effort``,
-      with room for the reasoning tokens. ``low`` took 12-25 s per segment.
-    * ``omit``: send neither field, for a gateway that refuses them; the
-      provider default then decides, which on DeepSeek is high-effort
-      thinking.
+    Maps the configured mode through ``provider_profile`` so OpenAI reasoning
+    and ``omit_all`` endpoints send only their supported fields on the first
+    POST. When thinking is explicitly disabled by the profile, uses the
+    non-reasoning token budget; otherwise reserves room for reasoning tokens.
     """
-    if mode == "disabled":
-        return SEMANTIC_MAX_OUTPUT_TOKENS, {"thinking": {"type": "disabled"}}
-    if mode in ("low", "high"):
-        return SEMANTIC_MAX_OUTPUT_TOKENS_REASONING, {
-            "thinking": {"type": "enabled"},
-            "reasoning_effort": mode,
-        }
-    if mode == "omit":
-        return SEMANTIC_MAX_OUTPUT_TOKENS_REASONING, {}
-    raise ValueError(f"{SEMANTIC_THINKING_ENV} must be one of {', '.join(SEMANTIC_THINKING_MODES)}")
+    parsed = parse_concrete_thinking_mode(mode)
+    if parsed is None:
+        raise ValueError(
+            f"{SEMANTIC_THINKING_ENV} must be one of {', '.join(SEMANTIC_THINKING_MODES)}"
+        )
+    extra_body = provider_profile.reasoning_extra_body(parsed)
+    max_tokens = (
+        SEMANTIC_MAX_OUTPUT_TOKENS
+        if parsed == "disabled" and extra_body
+        else SEMANTIC_MAX_OUTPUT_TOKENS_REASONING
+    )
+    return max_tokens, extra_body
 SEMANTIC_RESPONSE_FORMAT: dict[str, str] = {"type": "json_object"}
 # Facts beyond this many are left out of the prompt; the prompt says so.
 MAX_TERM_FACTS = 40
@@ -723,6 +731,7 @@ async def _run_blocking(offload: Offload | None, func: Callable[..., Any], *args
 def resolve_semantic_review_request_options(
     llm_config: LlmRuntimeConfig | None = None,
     *,
+    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     logger: logging.Logger | None = None,
 ) -> tuple[int, dict[str, Any], float, dict[str, str] | None]:
     """Resolve ``(max_tokens, extra_body, timeout_seconds, response_format)``.
@@ -745,12 +754,16 @@ def resolve_semantic_review_request_options(
         json_mode = os.getenv("WUWATERM_SEMANTIC_REVIEW_JSON_MODE", "1").strip() != "0"
 
     try:
-        max_tokens, extra_body = thinking_request_options(raw_thinking)
+        max_tokens, extra_body = thinking_request_options(
+            raw_thinking, provider_profile=provider_profile
+        )
     except ValueError:
         active_logger.warning(
             "unknown %s; using %s", SEMANTIC_THINKING_ENV, SEMANTIC_THINKING_DEFAULT
         )
-        max_tokens, extra_body = thinking_request_options(SEMANTIC_THINKING_DEFAULT)
+        max_tokens, extra_body = thinking_request_options(
+            SEMANTIC_THINKING_DEFAULT, provider_profile=provider_profile
+        )
     timeout_seconds = semantic_timeout_seconds(raw_timeout)
     response_format = SEMANTIC_RESPONSE_FORMAT if json_mode else None
     return max_tokens, extra_body, timeout_seconds, response_format
@@ -764,6 +777,7 @@ async def review_segment(
     term_reviewer: TermReviewer,
     offload: Offload | None = None,
     llm_config: LlmRuntimeConfig | None = None,
+    provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     client: httpx.AsyncClient | None = None,
 ) -> SemanticReviewResult:
     """Review one paired segment with at most one model call.
@@ -776,36 +790,33 @@ async def review_segment(
         if llm_config is None:
             raise ValueError("review_segment requires either complete or llm_config")
         max_tokens, extra_body, timeout_seconds, response_format = (
-            resolve_semantic_review_request_options(llm_config)
+            resolve_semantic_review_request_options(
+                llm_config, provider_profile=provider_profile
+            )
+        )
+        temperature, eff_max_tokens, merged_extra = (
+            provider_profile.apply_request_options(
+                max_tokens=max_tokens, temperature=0, extra_body=extra_body
+            )
         )
 
         async def _complete_from_config(messages: list[dict[str, str]]) -> str:
+            post_kwargs: dict[str, Any] = {
+                "purpose": SEMANTIC_PURPOSE,
+                "temperature": temperature,
+                "max_tokens": eff_max_tokens,
+                "response_format": response_format,
+                "model_env": SEMANTIC_MODEL_ENV,
+                "extra_body": merged_extra or None,
+                "timeout_seconds": timeout_seconds,
+                "llm_config": llm_config,
+            }
             if client is not None:
-                return await post_chat_completion(
-                    client,
-                    messages,
-                    purpose=SEMANTIC_PURPOSE,
-                    max_tokens=max_tokens,
-                    response_format=response_format,
-                    model_env=SEMANTIC_MODEL_ENV,
-                    extra_body=extra_body,
-                    timeout_seconds=timeout_seconds,
-                    llm_config=llm_config,
-                )
+                return await post_chat_completion(client, messages, **post_kwargs)
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(timeout_seconds), verify=await model_tls_context()
             ) as scoped_client:
-                return await post_chat_completion(
-                    scoped_client,
-                    messages,
-                    purpose=SEMANTIC_PURPOSE,
-                    max_tokens=max_tokens,
-                    response_format=response_format,
-                    model_env=SEMANTIC_MODEL_ENV,
-                    extra_body=extra_body,
-                    timeout_seconds=timeout_seconds,
-                    llm_config=llm_config,
-                )
+                return await post_chat_completion(scoped_client, messages, **post_kwargs)
 
         active_complete: ChatComplete = _complete_from_config
     else:

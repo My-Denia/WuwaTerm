@@ -506,15 +506,13 @@ written by `--with-telegram` — not in Core's `.env`.
 
 **For sentence translation (optional):**
 `WUWATERM_OPENAI_BASE_URL`, `WUWATERM_OPENAI_API_KEY`, `WUWATERM_OPENAI_MODEL`,
-plus the timeout and concurrency bounds beside them, optional provider profile
-settings (`WUWATERM_PROVIDER_PROFILE` / `WUWATERM_PROVIDER_CAPABILITIES_JSON`,
-defaulting to the DeepSeek OpenAI-compatible effort mapping), and
-`WUWATERM_TRANSLATION_THINKING_ZH_EN` and
+plus the timeout and concurrency bounds beside them, optional built-in provider
+profile (`WUWATERM_PROVIDER_PROFILE`: `deepseek` default, `openai`,
+`openai_reasoning`, or `omit_all`), and `WUWATERM_TRANSLATION_THINKING_ZH_EN` and
 `WUWATERM_TRANSLATION_THINKING_EN_ZH` (default `disabled` in both directions
 since the 2026-12-14 same-thinking evaluation; `omit` sends no reasoning field,
-so the provider default applies, and any explicit `disabled`, `minimal`, `low`,
-`medium`, `high`, `xhigh`, `max`, or `ultra` names a semantic effort mode
-mapped by the active provider profile). The former `auto` value and
+so the provider default applies, and `disabled`, `low`, `medium`, or `high`
+maps through the active provider profile). The former `auto` value and
 `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` are retired: a deployment that
 still sets either starts normally and logs a warning, and `auto` runs as
 `disabled`. Known regression with `disabled` into English: a character-mechanic
@@ -531,22 +529,11 @@ unless it runs with `--with-corpus` (the builder entrypoint forwards it:
 `wuwaterm-builder build-kb --atomic --with-corpus`). Translation does not read
 it; `POST /v1/knowledge/inspect` uses it for official bilingual lines.
 
-An OpenAI-compatible endpoint may reject optional parameters (`thinking`,
-`reasoning_effort`, `temperature`, or `max_tokens`). Both translation and
-semantic review send their configured fields by default; when an endpoint
-rejects an optional parameter with HTTP 400/422 (excluding quota, auth,
-unknown-model, and context-length errors), WuwaTerm adapts that parameter
-(dropping it, or swapping `max_tokens` to `max_completion_tokens` when
-requested), retries once per rejected parameter, and remembers the conclusion
-in-process per `(endpoint, model, parameter, value)` once a retry succeeds.
-A generic 400/422 that does not name a parameter drops `thinking` for that
-request only and is never remembered; once a `("thinking", value)` pair has
-succeeded on an endpoint, a later generic 400/422 does not drop it either unless
-the error names that parameter. Non-parameter
-failures (401/402/403/404, quota, context length, timeouts, truncation,
-malformed 200 responses, stream errors) are never retried by this path and
-carry an optional safe `detail` code on `llm_unavailable` errors so self-hosted
-clients can report what to check. See
+Select `WUWATERM_PROVIDER_PROFILE=openai`, `openai_reasoning`, or `omit_all`
+(or set `WUWATERM_TRANSLATION_THINKING_*=omit`) for endpoints that do not accept
+DeepSeek's `thinking` field. HTTP 4xx/5xx failures are never blind-probed on
+400/422 and carry an optional safe `detail` code on `llm_unavailable` errors so
+self-hosted clients can report what to check. See
 [provider compatibility](privacy-and-llm.md#provider-compatibility) for details.
 
 **For semantic review (experimental, off by default):**

@@ -198,55 +198,52 @@ Optional LLM environment variables:
   reasoning models.
 - `WUWATERM_LLM_MAX_CONCURRENCY`, default `4`, range `1..64`; max
   in-flight LLM calls.
-- `WUWATERM_PROVIDER_PROFILE` and `WUWATERM_PROVIDER_CAPABILITIES_JSON`,
-  optional declarative provider capability profiles controlling how semantic
-  reasoning effort levels map onto outbound wire fields (defaulting to the
-  DeepSeek OpenAI-compatible profile: `minimal`/`low` -> `low`,
-  `medium`/`high`/`xhigh` -> `high`, `max`/`ultra` -> `max`, `omit` -> no
-  reasoning fields, `disabled` -> `thinking: {"type": "disabled"}`). Built-in
-  presets also include `openai_reasoning` (`openai`), `neon_gateway`, and
-  `omit_all`.
+- `WUWATERM_PROVIDER_PROFILE`, optional built-in provider profile controlling
+  how thinking modes and output parameters map onto outbound wire fields
+  (default `deepseek` / `openai_compatible_deepseek`: `disabled` ->
+  `thinking: {"type": "disabled"}`, `low` -> `low`, `medium`/`high` -> `high`,
+  `omit` -> no reasoning fields, `max_tokens`, `temperature: 0`; `openai`:
+  standard OpenAI chat models such as `gpt-4o-mini`, no reasoning fields,
+  `max_tokens`, `temperature: 0`; `openai_reasoning`: OpenAI reasoning models,
+  `low`/`medium`/`high` -> `reasoning_effort`, `disabled`/`omit` -> no
+  reasoning fields, `max_completion_tokens`, omits `temperature`; `omit_all`:
+  never sends reasoning fields, `max_tokens`, `temperature: 0`).
 - `WUWATERM_TRANSLATION_THINKING_ZH_EN` (requests translating Chinese into
   English) and `WUWATERM_TRANSLATION_THINKING_EN_ZH` (English into Chinese),
-  defaulting to `disabled` in both directions; `disabled`, `minimal`, `low`,
-  `medium`, `high`, `xhigh`, `max`, `ultra` and `omit` are accepted in both
-  directions. `omit` sends neither field, so the provider default applies,
-  which on DeepSeek is high-effort thinking and can outlast
-  `WUWATERM_LLM_TIMEOUT_SECONDS` on a long segment. `disabled` sends the active
-  profile's disable payload (on DeepSeek, `thinking: {"type": "disabled"}`).
-  Explicit reasoning levels turn thinking on at the active profile's mapped
-  effort. Measured into English: `disabled` removed the long-segment timeouts.
-  Into Chinese `omit` was the default until the 2026-12-14 same-thinking
-  evaluation: the provider default thought on long English manuscripts and 3 of
-  7 timed out at the 45 s request timeout, while `disabled` finished them all
-  with equal or better quality, so `disabled` is now the default there too. The
-  former `auto` value and `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` are
-  no longer supported: a deployment that still sets either starts normally,
-  logs a warning naming the variable, and `auto` runs as the direction's
-  default. Known regression with `disabled` into English: a character-mechanic
-  name that contains a one-character resonator name may be rendered with the
-  resonator name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the
-  previous behaviour.
+  defaulting to `disabled` in both directions; `disabled`, `low`, `medium`,
+  `high` and `omit` are accepted in both directions. `omit` sends neither
+  field, so the provider default applies, which on DeepSeek is high-effort
+  thinking and can outlast `WUWATERM_LLM_TIMEOUT_SECONDS` on a long segment.
+  `disabled` sends the active profile's disable payload (on DeepSeek,
+  `thinking: {"type": "disabled"}`). Explicit reasoning levels turn thinking on
+  at the active profile's mapped effort. Measured into English: `disabled`
+  removed the long-segment timeouts. Into Chinese `omit` was the default until
+  the 2026-12-14 same-thinking evaluation: the provider default thought on long
+  English manuscripts and 3 of 7 timed out at the 45 s request timeout, while
+  `disabled` finished them all with equal or better quality, so `disabled` is
+  now the default there too. The former `auto` value and
+  `WUWATERM_TRANSLATION_THINKING_AUTO_MAX_EFFORT` are no longer supported: a
+  deployment that still sets either starts normally, logs a warning naming the
+  variable, and `auto` runs as the direction's default. Known regression with
+  `disabled` into English: a character-mechanic name that contains a
+  one-character resonator name may be rendered with the resonator name; set
+  `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the previous behaviour.
   Translation requests only; a blank value is that direction's default and an
   unknown value logs a warning naming the variable and uses that default. Read
   on every request.
 
 ### Provider Compatibility
 
-Both translation and semantic review send their configured optional fields
-(`thinking`, `reasoning_effort`, `temperature`, `max_tokens`) without inferring
-support from the URL or model name. When an endpoint rejects an optional
-parameter with HTTP 400/422 (excluding quota, authentication, unknown-model,
-and context-length errors), WuwaTerm drops that parameter (or replaces
-`max_tokens` with `max_completion_tokens` when requested), retries once per
-rejected parameter within the active budget, and remembers the adaptation
-in-process per `(base_url, model, parameter, value)` once a retry succeeds.
-For `thinking`, a generic 400/422 (one that does not name a parameter) drops
-`thinking` for that request only and is never remembered; once a `("thinking",
-value)` pair has succeeded on that endpoint, a later generic 400/422 does not
-drop it either unless the error explicitly names `thinking`. Logs name only the
-closed parameter token and action; they never copy the provider's error message,
-source text, secrets, or URL.
+Both translation and semantic review send only their configured provider
+profile fields without runtime HTTP 400/422 probing or fallback retries. Choose
+`WUWATERM_PROVIDER_PROFILE=openai` (standard chat models),
+`openai_reasoning` (OpenAI reasoning models), or `omit_all`, or set
+`WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` /
+`WUWATERM_TRANSLATION_THINKING_EN_ZH=omit` for endpoints that do not accept
+DeepSeek's `thinking` envelope. HTTP 4xx/5xx failures map directly onto closed
+safe `LlmFailureDetail` codes (`auth_failed`, `insufficient_balance`,
+`model_not_found`, `invalid_parameters`, `upstream_error`) and never copy raw
+provider error text, source text, secrets, or URLs into logs or API responses.
 
 Other failures — HTTP 401/403 or invalid-key 400 (`auth_failed`), HTTP 402
 (`insufficient_balance`), HTTP 404 or unknown-model 400 (`model_not_found`),

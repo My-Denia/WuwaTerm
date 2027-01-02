@@ -1,9 +1,9 @@
-"""Zero-cost MockTransport tests for provider capabilities and cancellation.
+"""Zero-cost MockTransport tests for built-in provider profiles and cancellation.
 
 Every test runs strictly offline against ``httpx.MockTransport`` with socket
 connections blocked, verifying:
-1. DeepSeek official effort mapping and custom OpenAI-compatible / Neon gateway
-   profiles, including exact outbound JSON wire bodies;
+1. Built-in DeepSeek, OpenAI reasoning, and omit_all profiles and exact
+   outbound JSON wire bodies;
 2. Ambiguous term context keeping candidates non-locking;
 3. Redacted request metadata, explicit cancellation, post-slot budgets, and
    concurrency slot release.
@@ -12,12 +12,11 @@ connections blocked, verifying:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import socket
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -27,26 +26,22 @@ from wuwaterm import llm_transport, request_trace
 from wuwaterm.application import TranslationContext, build_translator
 from wuwaterm.models import TermRecord
 from wuwaterm.provider_capabilities import (
-    DEEPSEEK_EFFORT_MAPPING,
     DEFAULT_PROVIDER_PROFILE,
-    NEON_GATEWAY_PROVIDER_PROFILE,
+    OMIT_ALL_PROVIDER_PROFILE,
+    OPENAI_PROVIDER_PROFILE,
     OPENAI_REASONING_PROVIDER_PROFILE,
-    PROVIDER_CAPABILITIES_JSON_ENV,
     PROVIDER_PROFILE_ENV,
     ConcreteThinkingMode,
-    provider_profile_from_config,
+    ProviderProfile,
+    redact_effective_effort,
     redact_provider_profile_name,
     resolve_provider_profile_from_env,
 )
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_matching import GlossaryReference
 from wuwaterm.translation_plan import (
     TRANSLATION_THINKING_EN_ZH_ENV,
     TRANSLATION_THINKING_ZH_EN_ENV,
     OperationExecutionBudget,
-    RequestPolicy,
-    TranslationPlan,
-    build_translation_request_spec,
 )
 
 TEST_API_KEY = "sk-zero-cost-mock-secret-key-9999"
@@ -69,13 +64,10 @@ def block_network_and_configure_mock_env(monkeypatch: pytest.MonkeyPatch) -> Non
     ):
         monkeypatch.setattr(target, attr, refuse)
 
-    clear_llm_env_vars = (
-        TRANSLATION_THINKING_ZH_EN_ENV,
-        TRANSLATION_THINKING_EN_ZH_ENV,
-        PROVIDER_PROFILE_ENV,
-        PROVIDER_CAPABILITIES_JSON_ENV,
+    clear_llm_env(
+        monkeypatch,
+        extra=(TRANSLATION_THINKING_ZH_EN_ENV, TRANSLATION_THINKING_EN_ZH_ENV, PROVIDER_PROFILE_ENV),
     )
-    clear_llm_env(monkeypatch, extra=clear_llm_env_vars)
     enable_llm_env(monkeypatch, base_url=TEST_BASE_URL, api_key=TEST_API_KEY, model=TEST_MODEL, semantic_enabled=False)
 
 
@@ -92,26 +84,6 @@ def _make_encore_db(tmp_path: Path) -> Path:
     )
 
 
-def _plain_plan(
-    text: str,
-    *,
-    to_chinese: bool = False,
-    locks: tuple[tuple[str, str, str], ...] = (),
-    references: tuple[GlossaryReference, ...] = (),
-    locked_text: str | None = None,
-    context: TranslationContext | None = None,
-) -> TranslationPlan:
-    return TranslationPlan(
-        source_text=text,
-        prepared_text=text,
-        locked_text=text if locked_text is None else locked_text,
-        locks=locks,
-        references=references,
-        to_chinese=to_chinese,
-        context=context,
-    )
-
-
 def _parse_llm_call_log(message: str) -> SimpleNamespace:
     fields: dict[str, str] = {}
     for token in message.removeprefix("llm call ").split():
@@ -124,7 +96,7 @@ def _parse_llm_call_log(message: str) -> SimpleNamespace:
 
     timeout_raw = _opt("timeout_s")
     status_raw = fields.get("status")
-    record = SimpleNamespace(
+    return SimpleNamespace(
         purpose=fields["purpose"],
         outcome=fields["outcome"],
         status_code=None if status_raw in (None, "None") else int(status_raw),
@@ -137,7 +109,6 @@ def _parse_llm_call_log(message: str) -> SimpleNamespace:
         cancel_reason=_opt("cancel_reason"),
         attempt_kind=_opt("attempt_kind"),
     )
-    return record
 
 
 class _LlmLogCollector(logging.Handler):
@@ -177,42 +148,32 @@ def _run_with_translator(
 
 
 # ---------------------------------------------------------------------------
-# 1. Provider capability profiles & effort mapping
+# 1. Built-in provider capability profiles & wire mapping
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("requested", "expected_effective", "expected_omitted", "expected_passthrough", "expected_extra"),
+    ("requested", "expected_effective", "expected_extra"),
     [
-        ("disabled", "disabled", False, True, {"thinking": {"type": "disabled"}}),
-        ("minimal", "low", False, False, {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}),
-        ("low", "low", False, True, {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}),
-        ("medium", "high", False, False, {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
-        ("high", "high", False, True, {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
-        ("xhigh", "high", False, False, {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
-        ("max", "max", False, True, {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
-        ("ultra", "max", False, False, {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
-        ("omit", None, True, False, {}),
+        ("disabled", "disabled", {"thinking": {"type": "disabled"}}),
+        ("low", "low", {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}),
+        ("medium", "high", {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
+        ("high", "high", {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
+        ("omit", None, {}),
     ],
 )
-def test_deepseek_official_effort_mapping_and_wire_payload(
+def test_deepseek_effort_mapping_and_wire_payload(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     requested: ConcreteThinkingMode,
     expected_effective: str | None,
-    expected_omitted: bool,
-    expected_passthrough: bool,
     expected_extra: dict[str, Any],
 ) -> None:
     resolution = DEFAULT_PROVIDER_PROFILE.resolve_effort(requested)
     assert resolution.requested_effort == requested
     assert resolution.effective_effort == expected_effective
-    assert resolution.omitted is expected_omitted
-    assert resolution.passthrough is expected_passthrough
     assert resolution.provider_profile == "openai_compatible_deepseek"
     assert resolution.extra_body == expected_extra
-    for src, dst in (("minimal", "low"), ("medium", "high"), ("xhigh", "high"), ("max", "max"), ("ultra", "max")):
-        assert DEEPSEEK_EFFORT_MAPPING[src] == dst
 
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, requested)
     llm = ScriptedLlm("Hello.")
@@ -231,70 +192,45 @@ def test_deepseek_official_effort_mapping_and_wire_payload(
     )
 
 
-def test_custom_openai_compatible_and_neon_gateway_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    openai_res = OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort("medium")
-    assert openai_res.extra_body == {"reasoning_effort": "medium"}
-    assert openai_res.effective_effort == "medium" and openai_res.passthrough is True
-    assert OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort("disabled").omitted is True
-
-    assert NEON_GATEWAY_PROVIDER_PROFILE.resolve_effort("disabled").extra_body == {"reasoning_effort": "none"}
-    assert NEON_GATEWAY_PROVIDER_PROFILE.resolve_effort("medium").extra_body == {"reasoning_effort": "medium"}
-    assert NEON_GATEWAY_PROVIDER_PROFILE.resolve_effort("max").extra_body == {"reasoning_effort": "max"}
-
-    custom_cfg = {
-        "name": "neon_custom_gateway",
-        "thinking_protocol": "custom_effort_mapping",
-        "supports_structured_output": True,
-        "supports_disable_thinking": True,
-        "effort_field": "thought_level",
-        "effort_mapping": {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "max", "ultra": "max"},
-        "enabled_extra_body": {"reasoning_mode": "adaptive"},
-        "disabled_extra_body": {"thought_level": "off"},
-        "max_reasoning_effort": "high",
-    }
-    monkeypatch.setenv(PROVIDER_CAPABILITIES_JSON_ENV, json.dumps(custom_cfg))
-    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "max")
-
-    resolved_profile = resolve_provider_profile_from_env()
-    assert resolved_profile.name == "neon_custom_gateway"
-    res = resolved_profile.resolve_effort("max")
-    assert (res.requested_effort, res.effective_effort, res.passthrough) == ("max", "high", False)
-    assert res.extra_body == {"reasoning_mode": "adaptive", "thought_level": "high"}
-    assert resolved_profile.to_identity_dict() != DEFAULT_PROVIDER_PROFILE.to_identity_dict()
-
-    llm = ScriptedLlm("Translated.")
-    translator = build_translator(_make_encore_db(tmp_path))
-    translator._llm_transport = llm.transport
-    _, records, _ = _run_with_translator(translator, lambda t: t.translate_async("一段普通句子。", to_chinese=False))
-
-    assert llm.calls == 1
-    assert llm.body(0)["thought_level"] == "high" and llm.body(0)["reasoning_mode"] == "adaptive"
-    assert "thinking" not in llm.body(0) and "reasoning_effort" not in llm.body(0)
-    assert records[0].provider_profile is not None and records[0].provider_profile.startswith("custom:")
-    assert "neon_custom_gateway" not in records[0].provider_profile
-    assert (records[0].requested_effort, records[0].effective_effort) == ("max", "high")
-
-    inherited = provider_profile_from_config({"base_profile": "neon_gateway", "name": "neon_tier_b", "effort_mapping": {"ultra": "xhigh"}})
-    assert inherited.resolve_effort("ultra").effective_effort == "xhigh"
+def test_openai_reasoning_and_omit_all_profiles() -> None:
+    for mode in ("low", "medium", "high"):
+        res = OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort(mode)
+        assert res.extra_body == {"reasoning_effort": mode}
+        assert res.effective_effort == mode
+    assert OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort("disabled").extra_body == {}
+    assert OPENAI_REASONING_PROVIDER_PROFILE.resolve_effort("omit").extra_body == {}
+    assert OPENAI_REASONING_PROVIDER_PROFILE.max_tokens_field == "max_completion_tokens"
+    assert OPENAI_REASONING_PROVIDER_PROFILE.supports_temperature is False
+    assert OPENAI_PROVIDER_PROFILE.max_tokens_field == "max_tokens"
+    assert OPENAI_PROVIDER_PROFILE.supports_temperature is True
+    for mode in ("disabled", "low", "medium", "high", "omit"):
+        assert OPENAI_PROVIDER_PROFILE.resolve_effort(mode).extra_body == {}
+        assert OMIT_ALL_PROVIDER_PROFILE.resolve_effort(mode).extra_body == {}
 
 
 def test_invalid_provider_profile_env_falls_back_safely_without_leaking_value(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     secret_garbage = "SUPER_SECRET_TOKEN_12345"
-    monkeypatch.setenv(PROVIDER_CAPABILITIES_JSON_ENV, secret_garbage)
+    monkeypatch.setenv(PROVIDER_PROFILE_ENV, secret_garbage)
     with caplog.at_level(logging.WARNING, logger="wuwaterm.provider_capabilities"):
         profile = resolve_provider_profile_from_env()
     assert profile == DEFAULT_PROVIDER_PROFILE and secret_garbage not in caplog.text
 
 
-# ---------------------------------------------------------------------------
-# 2. Timeout, cancellation propagation, slot release, and redacted metadata
-# ---------------------------------------------------------------------------
+def test_provider_profile_rejects_invalid_values() -> None:
+    with pytest.raises(ValueError, match="non-empty"):
+        ProviderProfile(name="   ")
+    with pytest.raises(ValueError, match="UTF-8"):
+        ProviderProfile(name="bad-\ud800-name")
+    with pytest.raises(ValueError, match="thinking_protocol"):
+        ProviderProfile(name="bad", thinking_protocol=cast(Any, "unknown"))
+    with pytest.raises(ValueError, match="thinking mode"):
+        DEFAULT_PROVIDER_PROFILE.resolve_effort(cast(Any, "ultra"))
 
 
 # ---------------------------------------------------------------------------
-# 3. Regression tests for review findings
+# 2. Cancellation races, redaction, and runtime wiring
 # ---------------------------------------------------------------------------
 
 
@@ -337,59 +273,16 @@ def test_cooperative_cancel_race_with_response_and_timeout_always_records_cancel
     assert (records[0].outcome, records[0].cancelled, records[0].cancel_reason) == ("cancelled", True, cancel_reason)
 
 
-@pytest.mark.parametrize(
-    ("bad_cfg", "match"),
-    [
-        ({"supports_structured_output": "false"}, "supports_structured_output must be a boolean"),
-        ({"supports_disable_thinking": "false"}, "supports_disable_thinking must be a boolean"),
-        ({"effort_mapping": {"high": None}}, "effort_mapping"),
-        ({"effort_mapping": {"high": 123}}, "effort_mapping"),
-        ({"name": "bad_float_gw", "enabled_extra_body": {"scale": float("nan")}}, "finite"),
-        ({"name": "bad_float_gw", "enabled_extra_body": {"scale": float("inf")}}, "finite"),
-        ({"name": "bad_float_gw", "enabled_extra_body": {"scale": float("-inf")}}, "finite"),
-        ({"name": "bad-\ud800-name"}, "UTF-8"),
-        ({"name": "bad_body", "enabled_extra_body": {"tag": "bad-\udfff"}}, "UTF-8"),
-    ],
-)
-def test_provider_config_rejects_invalid_values(bad_cfg: dict[str, Any], match: str) -> None:
-    with pytest.raises(ValueError, match=match):
-        provider_profile_from_config(bad_cfg)
-
-
-def test_provider_config_lossless_structure_thaw_and_invalid_env_json(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 3 + Follow-up 3: lossless {} vs [[k, v]] round-trip and NaN/Inf/surrogate env fallback."""
-    profile = provider_profile_from_config(
-        {
-            "name": "nested_json_gateway",
-            "thinking_protocol": "custom_effort_mapping",
-            "enabled_extra_body": {"options": {}, "pairs": [["k1", 1], ["k2", 2]], "empty_list": []},
-            "disabled_extra_body": {"options": {}},
-        }
-    )
-    res_high = profile.resolve_effort("high")
-    assert res_high.extra_body == {"options": {}, "pairs": [["k1", 1], ["k2", 2]], "empty_list": [], "reasoning_effort": "high"}
-    assert isinstance(res_high.extra_body["options"], dict) and isinstance(res_high.extra_body["pairs"], list) and isinstance(res_high.extra_body["empty_list"], list)
-    assert profile.resolve_effort("disabled").extra_body == {"options": {}}
-
-    for bad_env in (
-        '{"name": "nan_gw", "enabled_extra_body": {"scale": NaN}}',
-        '{"name": "inf_gw", "enabled_extra_body": {"scale": Infinity}}',
-        '{"name": "surrogate_\\ud800_gw"}',
-    ):
-        monkeypatch.setenv(PROVIDER_CAPABILITIES_JSON_ENV, bad_env)
-        assert resolve_provider_profile_from_env() == DEFAULT_PROVIDER_PROFILE
-
-
 def test_custom_profile_name_and_free_text_cancel_reason_are_redacted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Finding 5: custom profile names and free-text cancel reasons never leak to logs."""
-    secret_profile_name, secret_cancel_reason, secret_effort_wire = (
+    secret_profile_name, secret_cancel_reason = (
         "sk-secret-gateway-name-777",
         "abort-token-secret-888",
-        "sk-secret-wire-effort-999",
     )
-    custom_profile = provider_profile_from_config({"name": secret_profile_name, "effort_mapping": {"high": secret_effort_wire}})
+    custom_profile = ProviderProfile(
+        name=secret_profile_name, thinking_protocol="openai_reasoning_effort"
+    )
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "high")
     budget = OperationExecutionBudget.for_segments(1)
     llm = ScriptedLlm(responder=lambda _req, _body, _idx: (budget.cancel(secret_cancel_reason), "late")[1])
@@ -405,18 +298,18 @@ def test_custom_profile_name_and_free_text_cancel_reason_are_redacted(
 
     assert caught_err.reason == "cancelled" and len(records) == 1
     assert records[0].provider_profile and records[0].provider_profile.startswith("custom:")
-    assert records[0].effective_effort and records[0].effective_effort.startswith("custom:")
     assert records[0].cancel_reason == "custom"
 
+    assert trace is not None
     combined = caplog.text + str(trace.provider_profile) + str(trace.effective_effort)
-    for forbidden in (secret_profile_name, secret_cancel_reason, secret_effort_wire):
+    for forbidden in (secret_profile_name, secret_cancel_reason):
         assert forbidden not in combined
 
 
 def test_cooperative_cancel_during_truncated_response_records_cancelled_in_log(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Follow-up 2: finish_reason=length racing with cancel records cancelled everywhere."""
+    """finish_reason=length racing with cancel records cancelled everywhere."""
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "disabled")
     budget = OperationExecutionBudget.for_segments(1)
     llm = ScriptedLlm(
@@ -437,9 +330,10 @@ def test_cooperative_cancel_during_truncated_response_records_cancelled_in_log(
 def test_custom_prefix_profile_name_cannot_bypass_hashing_and_matches_across_layers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Follow-up 4: custom:<8-hex>-shaped raw names still hash once identically everywhere."""
+    """custom:<8-hex>-shaped raw names still hash identically everywhere."""
     spoofed_name, spoofed_effort = "custom:deadbeef", "custom:01234567"
-    profile = provider_profile_from_config({"name": spoofed_name, "effort_mapping": {"high": spoofed_effort}})
+    assert redact_effective_effort(spoofed_effort) != spoofed_effort
+    profile = ProviderProfile(name=spoofed_name, thinking_protocol="openai_reasoning_effort")
     monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "high")
     llm = ScriptedLlm("Hi.")
     translator = SentenceTranslator(_make_encore_db(tmp_path), llm_transport=llm.transport, provider_profile=profile)
@@ -447,19 +341,15 @@ def test_custom_prefix_profile_name_cannot_bypass_hashing_and_matches_across_lay
     with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
         _, records, trace = _run_with_translator(translator, lambda t: t.translate_async("你好世界。", to_chinese=False), with_trace=True)
 
-    effort_meta = profile.resolve_effort("high").to_metadata_dict()
-
-    assert records[0].provider_profile != spoofed_name and records[0].effective_effort != spoofed_effort
-    assert spoofed_name not in caplog.text and spoofed_effort not in caplog.text
+    assert records[0].provider_profile != spoofed_name
+    assert spoofed_name not in caplog.text
     assert trace is not None
-    assert effort_meta["provider_profile"] == records[0].provider_profile == trace.provider_profile
-    assert effort_meta["effective_effort"] == records[0].effective_effort == trace.effective_effort
+    assert redact_provider_profile_name(spoofed_name) == records[0].provider_profile == trace.provider_profile
 
 
 def test_translator_env_provider_profile_and_redaction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Runtime build_translator env resolution resolves the profile and redacts its name."""
     db_path = _make_encore_db(tmp_path)
 
     t_default = build_translator(db_path)
@@ -468,14 +358,13 @@ def test_translator_env_provider_profile_and_redaction(
     finally:
         asyncio.run(t_default.aclose())
 
-    monkeypatch.setenv(PROVIDER_PROFILE_ENV, "neon_gateway")
-    t_neon = build_translator(db_path)
+    monkeypatch.setenv(PROVIDER_PROFILE_ENV, "openai_reasoning")
+    t_openai = build_translator(db_path)
     try:
-        assert t_neon._provider_profile == NEON_GATEWAY_PROVIDER_PROFILE
-        # The cache key covers this dict, so a different profile separates keys.
-        assert t_neon._provider_profile.to_identity_dict() != DEFAULT_PROVIDER_PROFILE.to_identity_dict()
+        assert t_openai._provider_profile == OPENAI_REASONING_PROVIDER_PROFILE
+        assert t_openai._provider_profile.to_identity_dict() != DEFAULT_PROVIDER_PROFILE.to_identity_dict()
     finally:
-        asyncio.run(t_neon.aclose())
+        asyncio.run(t_openai.aclose())
 
     t_override = build_translator(db_path, provider_profile=DEFAULT_PROVIDER_PROFILE)
     try:
@@ -483,77 +372,43 @@ def test_translator_env_provider_profile_and_redaction(
     finally:
         asyncio.run(t_override.aclose())
 
-    secret_name = "sk-eval-secret-profile"
-    monkeypatch.setenv(
-        PROVIDER_CAPABILITIES_JSON_ENV,
-        json.dumps({"name": secret_name, "effort_mapping": {"low": "low", "high": "high"}, "disabled_extra_body": {"reasoning_effort": "none"}}),
-    )
-    t_custom = build_translator(db_path)
-    try:
-        assert t_custom._provider_profile.name == secret_name
-        meta = t_custom._provider_profile.resolve_effort("high").to_metadata_dict()
-        assert meta["provider_profile"] == redact_provider_profile_name(secret_name)
-        assert secret_name not in json.dumps(meta)
-    finally:
-        asyncio.run(t_custom.aclose())
-
 
 def test_direct_sentence_translator_stays_on_default_profile_while_runtime_entries_honor_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Direct SentenceTranslator stays on DEFAULT_PROVIDER_PROFILE while runtime entrypoints resolve env."""
     from wuwaterm_api.app import create_app
     from wuwaterm_api.settings import ApiSettings
 
     db_path = _make_encore_db(tmp_path)
-    monkeypatch.setenv(PROVIDER_PROFILE_ENV, "neon_gateway")
+    monkeypatch.setenv(PROVIDER_PROFILE_ENV, "openai_reasoning")
+    monkeypatch.setenv(TRANSLATION_THINKING_ZH_EN_ENV, "medium")
 
     direct_llm = ScriptedLlm("Hello.")
     direct_translator = SentenceTranslator(db_path, llm_transport=direct_llm.transport)
     assert direct_translator._provider_profile == DEFAULT_PROVIDER_PROFILE
     out_direct, _, _ = _run_with_translator(direct_translator, lambda t: t.translate_async("你好世界。", to_chinese=False))
     assert out_direct == "Hello." and direct_llm.calls == 1
-    assert direct_llm.body(0).get("thinking") == {"type": "disabled"} and "reasoning_effort" not in direct_llm.body(0)
+    assert direct_llm.body(0).get("thinking") == {"type": "enabled"}
+    assert direct_llm.body(0).get("reasoning_effort") == "high"
 
     app_llm = ScriptedLlm("Hello.")
     app_translator = build_translator(db_path)
     app_translator._llm_transport = app_llm.transport
-    assert app_translator._provider_profile == NEON_GATEWAY_PROVIDER_PROFILE
+    assert app_translator._provider_profile == OPENAI_REASONING_PROVIDER_PROFILE
     out_app, _, _ = _run_with_translator(app_translator, lambda t: t.translate_async("你好世界。", to_chinese=False))
     assert out_app == "Hello." and app_llm.calls == 1
-    assert app_llm.body(0).get("reasoning_effort") == "none" and "thinking" not in app_llm.body(0)
+    assert app_llm.body(0).get("reasoning_effort") == "medium"
+    assert "thinking" not in app_llm.body(0) and "temperature" not in app_llm.body(0)
 
     api_app = create_app(ApiSettings(db_path=db_path, device_db_path=tmp_path / "devices.db"))
     try:
-        assert api_app.state.translator._provider_profile == NEON_GATEWAY_PROVIDER_PROFILE
+        assert api_app.state.translator._provider_profile == OPENAI_REASONING_PROVIDER_PROFILE
     finally:
         asyncio.run(api_app.state.translator.aclose())
 
 
-@pytest.mark.parametrize(
-    ("base_profile", "expected_effective", "expected_omitted", "expected_extra"),
-    [
-        ("deepseek", "disabled", False, {"thinking": {"type": "disabled"}}),
-        ("neon_gateway", "none", False, {"reasoning_effort": "none"}),
-        ("openai_reasoning", None, True, {}),
-    ],
-)
-def test_max_reasoning_effort_disabled_preserves_requested_effort(
-    base_profile: str, expected_effective: str | None, expected_omitted: bool, expected_extra: dict[str, Any]
-) -> None:
-    """Clamping an active effort down to disabled preserves requested_effort metadata."""
-    capped = provider_profile_from_config({"base_profile": base_profile, "name": f"{base_profile}_capped_disabled", "max_reasoning_effort": "disabled"})
-    res = capped.resolve_effort("high")
-    assert (res.requested_effort, res.effective_effort, res.omitted, res.passthrough, res.extra_body) == (
-        "high", expected_effective, expected_omitted, False, expected_extra
-    )
-    if base_profile == "deepseek":
-        spec = build_translation_request_spec(_plain_plan("你好世界。"), policy=RequestPolicy(configured_thinking_zh_en="high"), provider_profile=capped, model=TEST_MODEL)
-        assert (spec.requested_effort, spec.effective_effort, spec.extra_body) == ("high", "disabled", expected_extra)
-
-
 # ---------------------------------------------------------------------------
-# Restored regressions
+# 3. Context, cancellation propagation, slot release, and timeout windows
 # ---------------------------------------------------------------------------
 
 
@@ -636,7 +491,7 @@ def test_inflight_cancel_propagates_releases_slot_and_never_retries(
 def test_post_slot_budget_and_client_timeout_align_the_recorded_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, queued_drain: bool
 ) -> None:
-    """Finding 1A: the recorded timeout must match the actual post-slot budget."""
+    """The recorded timeout must match the actual post-slot budget."""
     db_path = _make_encore_db(tmp_path)
     llm = ScriptedLlm("观众要求返场。")
     now = [100.0]
@@ -668,7 +523,7 @@ def test_post_slot_budget_and_client_timeout_align_the_recorded_timeout(
 def test_paragraph_repair_keeps_the_named_mode_inside_the_remaining_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Follow-up 1: paragraph repair applies its own post-slot remaining timeout window."""
+    """Paragraph repair applies its own post-slot remaining timeout window."""
     monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "high")
     now = [100.0]
     budget = OperationExecutionBudget.for_segments(1, timeout_seconds=45.0, clock=lambda: now[0])
