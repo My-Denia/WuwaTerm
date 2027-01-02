@@ -319,14 +319,5 @@ def test_entity_graph_and_domain_knowledge_layer_boundaries():
     from scripts import check_architecture_boundaries as cab
 
     assert "domain_knowledge" in cab.PURE_MATCHING
-    assert "entity_graph" in cab.DOMAIN_CORE
-    assert "entity_graph" not in cab.PURE_MATCHING
-    assert "entity_graph" in cab.PURE_MATCHING_FORBIDDEN_STORAGE
-
-    modules = cab._pkg_modules()
-    eg_imports = {
-        imported
-        for imported, _type_only, _lineno in cab._iter_import_events(modules["entity_graph"])
-        if imported in modules
-    }
-    assert not (eg_imports & {"knowledge_db", "sentence", "application", "translation_plan"})
+    assert "entity_graph" not in cab.ALL_CLASSIFIED
+    assert "entity_graph" not in cab._pkg_modules()

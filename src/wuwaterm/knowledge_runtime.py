@@ -1,9 +1,7 @@
 """Read-only runtime lifecycle, revision checks, and query helpers for ``knowledge.db``.
 
-This module sits in ``DOMAIN_CORE`` (storage-coupled, forbidden to ``PURE_MATCHING``)
-so ``sentence``, ``application``, and indirectly ``wuwaterm_api`` share one
-thread-safe, fail-closed implementation for companion knowledge-base validation
-and read-only queries without leaking local filesystem paths into logs or errors.
+Thread-safe, fail-closed wrapper around ``KnowledgeBaseReader`` shared by
+``sentence``, ``application``, and ``wuwaterm_api`` without leaking local paths.
 """
 
 from __future__ import annotations
@@ -22,9 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .domain_knowledge import (
-    KnowledgeDecisionReason as KnowledgeDecisionReason,
-)
+from .domain_knowledge import KnowledgeDecisionReason as KnowledgeDecisionReason
 from .knowledge_db import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
@@ -45,63 +41,36 @@ from .knowledge_db import (
 from .lookup import DictionarySnapshot, TermService, free_text_exclusions
 from .term_matching import UnifiedLexiconScanner
 
-
 LOGGER = logging.getLogger(__name__)
 
 KnowledgeStatusReason = Literal[
-    "ok",
-    "unconfigured",
-    "missing",
-    "revision_mismatch",
-    "unreadable",
-    "terms_unavailable",
+    "ok", "unconfigured", "missing", "revision_mismatch", "unreadable", "terms_unavailable"
 ]
 KnowledgeQueryMode = Literal["lexical"]
 
 _HASH_CHUNK_BYTES = 64 * 1024
 _QUERY_MAX_TOP_K = 10
 _OPEN_RETRY_LIMIT = 4
-# A failed query is evidence that this exact artifact could not be read at that
-# moment, not proof that it never can be. SQLite reports a lock held by another
-# process, a full disk and a corrupt page through the same exception family, so
-# latching the artifact permanently turned one busy moment into a process that
-# stayed in dictionary-only mode until it restarted. It is retried after a
-# cooldown instead: the first retry comes soon, consecutive failures double the
-# interval up to the cap, and a genuinely broken file is then re-validated at
-# the cap. Throttling is the point, so the artifact is never re-opened (and,
-# while its stat stays the same, never re-hashed) more often than the cooldown
-# allows — a retry loop without it would walk the whole file per request.
 _FAILURE_COOLDOWN_SECONDS = 5.0
 _FAILURE_COOLDOWN_MAX_SECONDS = 60.0
 
 
 class KnowledgeUnavailableError(RuntimeError):
-    """Raised when the companion ``knowledge.db`` is unconfigured or unusable.
-
-    Messages never contain local filesystem paths or raw SQLite error text.
-    """
+    """Raised when companion ``knowledge.db`` is unconfigured or unusable (path-free)."""
 
 
 @dataclass(frozen=True)
 class KnowledgeBaseStatus:
-    """Validated runtime availability of the companion ``knowledge.db``."""
-
     available: bool
     knowledge_revision: str | None = None
     terms_db_revision: str | None = None
     reason: KnowledgeStatusReason = "unconfigured"
-    # Builder-identity drift found when the cached reader was opened, from the
-    # one comparison in ``kb_builder_identity_mismatches``. Non-empty only
-    # while available: a drifted artifact stays readable (see the stale
-    # warning in ``_resolve_reader_locked``), so a caller that must rebuild
-    # on an explicit update reads the drift here instead of re-opening the
-    # artifact or reaching into the reader.
     builder_mismatches: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass
 class KnowledgeReadScope:
-    """Track the knowledge reads of one request without holding a reader."""
+    """Track knowledge reads of one request without holding a reader."""
 
     cache_revision: str | None = None
     cacheable: bool = True
@@ -115,15 +84,11 @@ class KnowledgeReadScope:
             _read_scope.reset(token)
 
 
-_read_scope: ContextVar[KnowledgeReadScope | None] = ContextVar(
-    "knowledge_read_scope", default=None
-)
+_read_scope: ContextVar[KnowledgeReadScope | None] = ContextVar("knowledge_read_scope", default=None)
 
 
 @dataclass(frozen=True)
 class DomainKnowledgeQueryResult:
-    """Read-only response for ``POST /v1/knowledge/query`` and application callers."""
-
     knowledge_revision: str
     mode_used: KnowledgeQueryMode
     source_provenance: KnowledgeSourceProvenance
@@ -133,43 +98,20 @@ class DomainKnowledgeQueryResult:
 
 
 def _cap_context_text(value: str, max_scalars: int) -> tuple[str, bool]:
-    """Scalar-cap one context text the way the wire projection always has.
-
-    Overlong text is cut at ``max_scalars`` Unicode scalars and right-stripped;
-    the flag reports whether the cut happened so the caller can OR it into the
-    snippet's own ``truncated`` flag. Shorter text passes through unchanged.
-    """
-    if len(value) > max_scalars:
-        return value[:max_scalars].rstrip(), True
-    return value, False
+    return (value[:max_scalars].rstrip(), True) if len(value) > max_scalars else (value, False)
 
 
 def project_knowledge_query_result(
     result: DomainKnowledgeQueryResult, *, request_id: str
 ) -> dict[str, Any]:
-    """Project one knowledge query result onto plain dicts and scalars.
-
-    The single projection shared by every consumer of a
-    ``DomainKnowledgeQueryResult``: source provenance, per-hit match reason
-    (channels, matched spans, graph anchors copied verbatim), contexts capped
-    to ``DEFAULT_MAX_CONTEXTS_PER_HIT`` with zh/en scalar caps and the
-    ``truncated`` flag OR-ed with each cap's own cut, and relations capped to
-    ``DEFAULT_MAX_RELATIONS_PER_HIT``. No HTTP, pydantic or byte-budget logic
-    lives here — callers that serialize onto a wire (the API's 48 KiB staged
-    trim) layer their own ceiling on top of this shape. Hit order, scores and
-    every legacy field pass through untouched, and hits are never dropped.
-    """
+    """Project one knowledge query result onto plain dicts and scalars."""
     prov = result.source_provenance
     hits: list[dict[str, Any]] = []
     for item in result.hits:
         contexts: list[dict[str, Any]] = []
         for ctx in item.contexts[:DEFAULT_MAX_CONTEXTS_PER_HIT]:
-            zh_text, zh_trunc = _cap_context_text(
-                ctx.zh_text, DEFAULT_MAX_CONTEXT_ZH_SCALARS
-            )
-            en_text, en_trunc = _cap_context_text(
-                ctx.en_text, DEFAULT_MAX_CONTEXT_EN_SCALARS
-            )
+            zh_text, zh_t = _cap_context_text(ctx.zh_text, DEFAULT_MAX_CONTEXT_ZH_SCALARS)
+            en_text, en_t = _cap_context_text(ctx.en_text, DEFAULT_MAX_CONTEXT_EN_SCALARS)
             contexts.append(
                 {
                     "context_kind": ctx.context_kind,
@@ -177,21 +119,9 @@ def project_knowledge_query_result(
                     "text_key": ctx.text_key,
                     "zh_text": zh_text,
                     "en_text": en_text,
-                    "truncated": ctx.truncated or zh_trunc or en_trunc,
+                    "truncated": ctx.truncated or zh_t or en_t,
                 }
             )
-        relations: list[dict[str, Any]] = [
-            {
-                "relation_type": rel.relation_type,
-                "direction": rel.direction,
-                "related_entity_id": rel.related_entity_id,
-                "related_zh": rel.related_zh,
-                "related_en": rel.related_en,
-                "source_file": rel.source_file,
-                "evidence_key": rel.evidence_key,
-            }
-            for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]
-        ]
         reason = item.match_reason
         hits.append(
             {
@@ -210,15 +140,23 @@ def project_knowledge_query_result(
                     "primary_channel": reason.primary_channel,
                     "channels": list(reason.channels),
                     "evidence_kind": reason.evidence_kind,
-                    "matched_spans": [
-                        {"start": start, "end": end}
-                        for start, end in reason.matched_spans
-                    ],
+                    "matched_spans": [{"start": s, "end": e} for s, e in reason.matched_spans],
                     "graph_boosted": reason.graph_boosted,
                     "anchor_entity_ids": list(reason.anchor_entity_ids),
                 },
                 "contexts": contexts,
-                "relations": relations,
+                "relations": [
+                    {
+                        "relation_type": rel.relation_type,
+                        "direction": rel.direction,
+                        "related_entity_id": rel.related_entity_id,
+                        "related_zh": rel.related_zh,
+                        "related_en": rel.related_en,
+                        "source_file": rel.source_file,
+                        "evidence_key": rel.evidence_key,
+                    }
+                    for rel in item.relations[:DEFAULT_MAX_RELATIONS_PER_HIT]
+                ],
                 "lock_eligible": False,
             }
         )
@@ -248,69 +186,38 @@ def _stat_key_from_result(st: os.stat_result) -> StatKey:
 
 
 def _object_identity(key: StatKey) -> tuple[int, int, int, int]:
-    """The fields a path stat and an opened handle both report identically.
-
-    ``st_ctime_ns`` is deliberately absent. On Windows it is a creation/change
-    time that a path stat and an fstat of the same file can report differently
-    - a stable difference, not a concurrent replacement - so including it made
-    every open look like the file changed underneath the reader. The identity
-    of the object is volume, file index, size and last write time; each source
-    is still compared with its own full key (path before/after, handle
-    before/after), which keeps both the change and the replacement checks.
-    """
-    dev, ino, size, mtime_ns, _ctime_ns = key
-    return (dev, ino, size, mtime_ns)
+    return key[:4]
 
 
 def _failure_cooldown_seconds(streak: int) -> float:
-    """Cooldown after ``streak`` consecutive failures: doubling, then capped."""
-    return min(
-        _FAILURE_COOLDOWN_SECONDS * float(2 ** max(streak - 1, 0)),
-        _FAILURE_COOLDOWN_MAX_SECONDS,
-    )
+    return min(_FAILURE_COOLDOWN_SECONDS * float(2 ** max(streak - 1, 0)), _FAILURE_COOLDOWN_MAX_SECONDS)
 
 
-def _file_sha256_and_stat(
-    path: Path,
-) -> tuple[str, StatKey] | None:
-    """Compute SHA-256 and stat identity from one opened file descriptor.
-
-    Returns ``None`` if the underlying file stat changed while hashing so the
-    caller can retry without producing a torn revision/reader pair.
-    """
+def _file_sha256_and_stat(path: Path) -> tuple[str, StatKey] | None:
+    """Compute SHA-256 and stat identity from one opened descriptor, or ``None`` if mutated."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         st_before = os.fstat(handle.fileno())
         if not stat.S_ISREG(st_before.st_mode):
             raise FileNotFoundError("not a regular file")
         before_key = _stat_key_from_result(st_before)
-        while True:
-            chunk = handle.read(_HASH_CHUNK_BYTES)
-            if not chunk:
-                break
+        while chunk := handle.read(_HASH_CHUNK_BYTES):
             digest.update(chunk)
-        st_after = os.fstat(handle.fileno())
-        if _stat_key_from_result(st_after) != before_key:
+        if _stat_key_from_result(os.fstat(handle.fileno())) != before_key:
             return None
     return digest.hexdigest(), before_key
 
 
+def _close_reader_quietly(reader: KnowledgeBaseReader | None) -> None:
+    if reader is not None:
+        try:
+            reader.close()
+        except Exception:
+            pass
+
+
 class KnowledgeRuntime:
-    """Thread-safe, revision-checked read-only runtime wrapper for ``knowledge.db``.
-
-    Automatically re-validates whenever either ``terms.db`` changes its
-    cryptographic revision or the companion ``knowledge.db`` file stat changes.
-    Any missing file, corrupt SQLite database, or ``terms_db_revision`` mismatch
-    logs one sanitized warning (never echoing paths) and degrades safely. A
-    failed query holds the artifact back for a bounded cooldown and then retries
-    it, so a momentary lock or I/O error cannot leave the process in
-    dictionary-only mode until it is restarted.
-
-    The lock guards the cached reader pointer, its revision, and the cooldown
-    state only. Queries run outside it against the reader's own per-thread read
-    handle, so concurrent ``/v1/knowledge/query`` and ``/v1/translations`` calls
-    no longer queue behind each other on a single vCPU.
-    """
+    """Thread-safe, revision-checked read-only runtime wrapper for ``knowledge.db``."""
 
     def __init__(
         self,
@@ -319,12 +226,8 @@ class KnowledgeRuntime:
         logger: logging.Logger | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
-        self._path: Path | None = (
-            Path(knowledge_db_path) if knowledge_db_path is not None else None
-        )
+        self._path: Path | None = Path(knowledge_db_path) if knowledge_db_path is not None else None
         self._logger = LOGGER if logger is None else logger
-        # Monotonic by default; tests pass their own so the cooldown can be
-        # crossed without sleeping.
         self._clock: Callable[[], float] = time.monotonic if clock is None else clock
         self._lock = threading.RLock()
         self._reader: KnowledgeBaseReader | None = None
@@ -333,26 +236,19 @@ class KnowledgeRuntime:
         self._knowledge_revision: str | None = None
         self._reader_builder_mismatches: tuple[tuple[str, str, str], ...] = ()
         self._stale_warned_key: tuple[object, ...] | None = None
-        # The artifact this runtime last failed to QUERY, and the monotonic
-        # instant before which resolving it again would only repeat the same
-        # failure. Kept across a successful re-open so a fifth consecutive
-        # failure still backs the cooldown off instead of restarting it.
         self._failed_key: tuple[str, StatKey] | None = None
         self._failed_until: float = 0.0
         self._failed_streak: int = 0
         self._warned_key: tuple[object, ...] | None = None
         self._thread_session = threading.local()
         self._lexicon_lock = threading.Lock()
-        self._lexicons: dict[
-            bool, tuple[DictionarySnapshot, KnowledgeBaseReader | None, UnifiedLexiconScanner]
-        ] = {}
+        self._lexicons: dict[bool, tuple[DictionarySnapshot, KnowledgeBaseReader | None, UnifiedLexiconScanner]] = {}
 
     @property
     def path(self) -> Path | None:
         return self._path
 
     def close(self) -> None:
-        """Close any cached read-only ``KnowledgeBaseReader``."""
         with self._lock:
             self._close_locked()
         with self._lexicon_lock:
@@ -360,25 +256,15 @@ class KnowledgeRuntime:
 
     def _close_locked(self) -> None:
         reader = self._reader
-        self._reader = None
-        self._reader_revision = None
-        self._reader_stat = None
-        self._knowledge_revision = None
+        self._reader = self._reader_revision = self._reader_stat = self._knowledge_revision = None
         self._reader_builder_mismatches = ()
-        if reader is not None:
-            try:
-                reader.close()
-            except Exception:
-                pass
+        _close_reader_quietly(reader)
 
     def __del__(self) -> None:
         reader = getattr(self, "_reader", None)
         if reader is not None:
             self._reader = None
-            try:
-                reader.close()
-            except Exception:
-                pass
+            _close_reader_quietly(reader)
 
     def _warn_once_locked(self, key: tuple[object, ...], message: str) -> None:
         if self._warned_key != key:
@@ -391,45 +277,22 @@ class KnowledgeRuntime:
         self._failed_streak = 0
 
     def _mark_query_failed_locked(self, failed_reader: KnowledgeBaseReader) -> bool:
-        """Record a failed query and hold the artifact back for its cooldown.
-
-        Returns whether this failure entered the degraded state; the caller
-        logs that transition once instead of once per retried request. A
-        failure reported against a reader that a concurrent reload has already
-        replaced says nothing about the artifact now in place, so it neither
-        closes nor throttles it.
-        """
         if self._reader is not failed_reader:
             return False
-        revision = self._reader_revision
-        stat_key = self._reader_stat
+        revision, stat_key = self._reader_revision, self._reader_stat
         self._close_locked()
         if revision is None or stat_key is None:
             return False
         key = (revision, stat_key)
         self._failed_streak = self._failed_streak + 1 if self._failed_key == key else 1
         self._failed_key = key
-        self._failed_until = self._clock() + _failure_cooldown_seconds(
-            self._failed_streak
-        )
+        self._failed_until = self._clock() + _failure_cooldown_seconds(self._failed_streak)
         return self._failed_streak == 1
 
     def _note_query_ok_locked(self, ok_reader: KnowledgeBaseReader) -> None:
-        """A query succeeded on ``ok_reader``: stop holding its artifact back.
-
-        A success reported by a reader the runtime has already replaced says
-        nothing about the artifact now in place, so it must not clear that
-        artifact's failure cooldown.
-        """
-        if self._reader is not ok_reader:
-            return
-        if not self._failed_streak:
-            return
-        self._clear_failed_locked()
-        self._logger.info(
-            "companion knowledge database became readable again; "
-            "knowledge retrieval re-enabled"
-        )
+        if self._reader is ok_reader and self._failed_streak:
+            self._clear_failed_locked()
+            self._logger.info("companion knowledge database became readable again; knowledge retrieval re-enabled")
 
     def _resolve_reader_locked(
         self, service: TermService
@@ -454,19 +317,10 @@ class KnowledgeRuntime:
                 ("missing", expected_revision),
                 "companion knowledge database is missing; degrading to dictionary-only mode",
             )
-            return None, KnowledgeBaseStatus(
-                available=False,
-                terms_db_revision=expected_revision,
-                reason="missing",
-            )
-        if self._failed_key == (expected_revision, stat_key) and (
-            self._clock() < self._failed_until
-        ):
-            return None, KnowledgeBaseStatus(
-                available=False,
-                terms_db_revision=expected_revision,
-                reason="unreadable",
-            )
+            return None, KnowledgeBaseStatus(available=False, terms_db_revision=expected_revision, reason="missing")
+
+        if self._failed_key == (expected_revision, stat_key) and self._clock() < self._failed_until:
+            return None, KnowledgeBaseStatus(available=False, terms_db_revision=expected_revision, reason="unreadable")
         if (
             self._reader is not None
             and self._reader_revision == expected_revision
@@ -480,6 +334,7 @@ class KnowledgeRuntime:
                 reason="ok",
                 builder_mismatches=self._reader_builder_mismatches,
             )
+
         self._close_locked()
         for attempt in range(_OPEN_RETRY_LIMIT):
             if attempt > 0:
@@ -487,9 +342,7 @@ class KnowledgeRuntime:
                     expected_revision = service.snapshot().dictionary_identity.revision
                 except Exception:
                     self._close_locked()
-                    return None, KnowledgeBaseStatus(
-                        available=False, reason="terms_unavailable"
-                    )
+                    return None, KnowledgeBaseStatus(available=False, reason="terms_unavailable")
             reader: KnowledgeBaseReader | None = None
             before_key = stat_key
             try:
@@ -497,90 +350,52 @@ class KnowledgeRuntime:
                 if not stat.S_ISREG(st_before.st_mode):
                     raise FileNotFoundError("not a regular file")
                 before_key = _stat_key_from_result(st_before)
-
-                reader = KnowledgeBaseReader(
-                    kb_path, expected_terms_db_revision=expected_revision
-                )
-
+                reader = KnowledgeBaseReader(kb_path, expected_terms_db_revision=expected_revision)
                 hash_result = _file_sha256_and_stat(kb_path)
-                if hash_result is None:
-                    reader.close()
-                    reader = None
+                if hash_result is None or _object_identity(hash_result[1]) != _object_identity(before_key):
+                    _close_reader_quietly(reader)
                     continue
-                kb_revision, hash_stat_key = hash_result
-                if _object_identity(hash_stat_key) != _object_identity(before_key):
-                    reader.close()
-                    reader = None
-                    continue
-
+                kb_revision = hash_result[0]
                 st_after = os.stat(kb_path)
                 if not stat.S_ISREG(st_after.st_mode):
-                    reader.close()
-                    reader = None
+                    _close_reader_quietly(reader)
                     raise FileNotFoundError("not a regular file")
-                after_key = _stat_key_from_result(st_after)
-                if after_key != before_key:
-                    reader.close()
-                    reader = None
+                if _stat_key_from_result(st_after) != before_key:
+                    _close_reader_quietly(reader)
                     continue
             except FileNotFoundError:
-                if reader is not None:
-                    try:
-                        reader.close()
-                    except Exception:
-                        pass
+                _close_reader_quietly(reader)
                 self._clear_failed_locked()
                 self._warn_once_locked(
                     ("missing", expected_revision),
                     "companion knowledge database is missing; degrading to dictionary-only mode",
                 )
-                return None, KnowledgeBaseStatus(
-                    available=False,
-                    terms_db_revision=expected_revision,
-                    reason="missing",
-                )
+                return None, KnowledgeBaseStatus(available=False, terms_db_revision=expected_revision, reason="missing")
             except KnowledgeBaseRevisionMismatchError:
-                # Re-check whether the file changed concurrently before classifying
-                # a steady-state revision mismatch; never hash on mismatch.
                 try:
                     st_now = os.stat(kb_path)
-                    if (
-                        stat.S_ISREG(st_now.st_mode)
-                        and _stat_key_from_result(st_now) != before_key
-                    ):
+                    if stat.S_ISREG(st_now.st_mode) and _stat_key_from_result(st_now) != before_key:
                         continue
                 except OSError:
                     pass
                 self._clear_failed_locked()
                 self._warn_once_locked(
                     ("revision_mismatch", expected_revision, before_key),
-                    "companion knowledge database terms_db_revision mismatch; "
-                    "degrading to dictionary-only mode",
+                    "companion knowledge database terms_db_revision mismatch; degrading to dictionary-only mode",
                 )
                 return None, KnowledgeBaseStatus(
-                    available=False,
-                    terms_db_revision=expected_revision,
-                    reason="revision_mismatch",
+                    available=False, terms_db_revision=expected_revision, reason="revision_mismatch"
                 )
             except (KnowledgeBaseError, sqlite3.Error, OSError):
-                if reader is not None:
-                    try:
-                        reader.close()
-                    except Exception:
-                        pass
+                _close_reader_quietly(reader)
                 self._clear_failed_locked()
                 self._warn_once_locked(
                     ("unreadable", expected_revision, stat_key),
-                    "companion knowledge database could not be opened read-only; "
-                    "degrading to dictionary-only mode",
+                    "companion knowledge database could not be opened read-only; degrading to dictionary-only mode",
                 )
-                return None, KnowledgeBaseStatus(
-                    available=False,
-                    terms_db_revision=expected_revision,
-                    reason="unreadable",
-                )
-            reader_meta = reader.metadata
-            builder_mismatches = kb_builder_identity_mismatches(reader_meta)
+                return None, KnowledgeBaseStatus(available=False, terms_db_revision=expected_revision, reason="unreadable")
+
+            builder_mismatches = kb_builder_identity_mismatches(reader.metadata)
             self._reader = reader
             self._reader_revision = expected_revision
             self._reader_stat = before_key
@@ -593,17 +408,10 @@ class KnowledgeRuntime:
                     self._logger.warning(
                         "companion knowledge database builder metadata is stale or drifted "
                         "(%s); continuing with existing artifact until rebuilt",
-                        "; ".join(
-                            f"{field}={actual!r}, expected {expected!r}"
-                            for field, actual, expected in builder_mismatches
-                        ),
+                        "; ".join(f"{f}={a!r}, expected {e!r}" for f, a, e in builder_mismatches),
                     )
             else:
                 self._stale_warned_key = None
-            # The artifact opens again, so a retry is allowed from now on. The
-            # failure key and its streak stay put: if this same artifact fails
-            # its queries again, the cooldown must continue backing off rather
-            # than restart at the first interval.
             self._failed_until = 0.0
             self._warned_key = None
             return reader, KnowledgeBaseStatus(
@@ -617,24 +425,16 @@ class KnowledgeRuntime:
         self._clear_failed_locked()
         self._warn_once_locked(
             ("unreadable_concurrent_swap", expected_revision),
-            "companion knowledge database changed repeatedly while opening; "
-            "degrading to dictionary-only mode",
+            "companion knowledge database changed repeatedly while opening; degrading to dictionary-only mode",
         )
-        return None, KnowledgeBaseStatus(
-            available=False,
-            terms_db_revision=expected_revision,
-            reason="unreadable",
-        )
+        return None, KnowledgeBaseStatus(available=False, terms_db_revision=expected_revision, reason="unreadable")
 
     def status(self, service: TermService) -> KnowledgeBaseStatus:
-        """Return live revision-verified availability status of ``knowledge.db``."""
         with self._lock:
-            _reader, kb_status = self._resolve_reader_locked(service)
-            return kb_status
+            return self._resolve_reader_locked(service)[1]
 
     @contextmanager
     def read_session(self, service: TermService) -> Iterator[None]:
-        """Hold one validated reader session across a multi-unit batch on this thread."""
         if self._path is None or getattr(self._thread_session, "active", None) is not None:
             yield
             return
@@ -649,31 +449,15 @@ class KnowledgeRuntime:
             yield
 
     @contextmanager
-    def _query_session(
-        self, service: TermService
-    ) -> Iterator[tuple[KnowledgeBaseReader, str]]:
-        """Resolve the reader and hold its read handles for one query.
-
-        Yields the reader and the exact ``knowledge_revision`` it was validated
-        against. The session is entered while the runtime lock still owns the
-        reader pointer, so a reload landing right after defers its close to this
-        query's end instead of closing a handle underneath it. The lock covers
-        that handover only, never the query itself.
-        """
+    def _query_session(self, service: TermService) -> Iterator[tuple[KnowledgeBaseReader, str]]:
         pinned = getattr(self._thread_session, "active", None)
         if pinned is not None and pinned[0] is service:
             yield pinned[1]
             return
         with self._lock:
             reader, kb_status = self._resolve_reader_locked(service)
-            if (
-                reader is None
-                or not kb_status.available
-                or kb_status.knowledge_revision is None
-            ):
-                raise KnowledgeUnavailableError(
-                    "domain knowledge base is unavailable"
-                )
+            if reader is None or not kb_status.available or kb_status.knowledge_revision is None:
+                raise KnowledgeUnavailableError("domain knowledge base is unavailable")
             revision = kb_status.knowledge_revision
             session = reader.session()
             session.__enter__()
@@ -682,11 +466,7 @@ class KnowledgeRuntime:
         finally:
             session.__exit__(None, None, None)
 
-    def _lexicon(
-        self, snapshot: DictionarySnapshot, reader: KnowledgeBaseReader | None
-    ) -> UnifiedLexiconScanner:
-        # Keep the dictionary-only index separate so off/auto do not evict each other.
-        # Never hold the reader lifecycle lock during a build or scan.
+    def _lexicon(self, snapshot: DictionarySnapshot, reader: KnowledgeBaseReader | None) -> UnifiedLexiconScanner:
         with self._lexicon_lock:
             cached = self._lexicons.get(reader is not None)
             if cached and cached[0] is snapshot and cached[1] is reader:
@@ -700,9 +480,8 @@ class KnowledgeRuntime:
             return scanner
 
     def translation_scanner(
-        self, service: TermService, *, use_knowledge: bool,
+        self, service: TermService, *, use_knowledge: bool
     ) -> tuple[UnifiedLexiconScanner, str | None]:
-        """Pin both immutable inputs for the whole request, including batch retries."""
         if not use_knowledge or self._path is None:
             return self._lexicon(service.snapshot(), None), None
         scope = _read_scope.get()
@@ -739,12 +518,6 @@ class KnowledgeRuntime:
         mode: KnowledgeQueryMode = "lexical",
         categories: Sequence[str] | None = None,
     ) -> DomainKnowledgeQueryResult:
-        """Run a read-only domain knowledge query with strict fail-closed semantics.
-
-        Raises ``ValueError`` for invalid parameters,
-        and ``KnowledgeUnavailableError`` when ``knowledge.db`` is unconfigured,
-        missing, unreadable, or mismatched against ``terms.db``.
-        """
         cleaned = (query or "").strip()
         if not cleaned or len(cleaned) > 500:
             raise ValueError("query must be between 1 and 500 characters")
@@ -755,11 +528,11 @@ class KnowledgeRuntime:
 
         category_filter: frozenset[str] | None = None
         if categories is not None:
-            normalized_categories = [item.strip() for item in categories if item.strip()]
-            if len(normalized_categories) != len(categories):
+            normalized = [item.strip() for item in categories if item.strip()]
+            if len(normalized) != len(categories):
                 raise ValueError("categories must not contain blank entries")
-            if normalized_categories:
-                category_filter = frozenset(normalized_categories)
+            if normalized:
+                category_filter = frozenset(normalized)
 
         with self._query_session(service) as (reader, knowledge_revision):
             try:
@@ -780,9 +553,7 @@ class KnowledgeRuntime:
                         "companion knowledge database query failed; degrading to "
                         "dictionary-only mode until a retry succeeds"
                     )
-                raise KnowledgeUnavailableError(
-                    "domain knowledge base is unavailable"
-                ) from None
+                raise KnowledgeUnavailableError("domain knowledge base is unavailable") from None
         with self._lock:
             self._note_query_ok_locked(reader)
 

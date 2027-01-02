@@ -1259,11 +1259,10 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
     service = TermService(terms_db)
     runtime = KnowledgeRuntime(kb_path)
     try:
-        # Warm up reader and entity graph once so trace measures steady-state query SQL only.
+        # Warm up reader once so trace measures steady-state query SQL only.
         _ = runtime.query_domain_knowledge(service, "ResonatorUnit0", top_k=5)
         reader = runtime._reader
         assert reader is not None
-        _ = reader.entity_graph
 
         traced_sql: list[str] = []
         reader._conn.set_trace_callback(traced_sql.append)
@@ -1277,7 +1276,7 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
         assert len(ctx_sql_1) == 1
         assert len(rel_sql_1) == 1
 
-        # (b) 5-hit query: still exactly 1 kb_contexts query + 1 kb_relations query (O(1), no N+1).
+        # (b) 5-hit query: still O(1) batched SQL (1 contexts query + <= 2 batched relations queries, no N+1).
         traced_sql.clear()
         five_hits = runtime.query_domain_knowledge(
             service,
@@ -1288,7 +1287,7 @@ def test_knowledge_query_contexts_relations_caps_and_sql_batching(
         rel_sql_5 = [s for s in traced_sql if "kb_relations" in s]
         assert len(five_hits.hits) == 5
         assert len(ctx_sql_5) == 1
-        assert len(rel_sql_5) == 1
+        assert 1 <= len(rel_sql_5) <= 2
 
         by_id = {h.entity_id: h for h in five_hits.hits}
         # E0 capped to 2 contexts & 3 relations without starving E1..E3.

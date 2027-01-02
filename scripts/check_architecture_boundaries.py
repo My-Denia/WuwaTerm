@@ -4,7 +4,7 @@
 Intended layers (must stay aligned with docs/architecture.md):
 
   domain core:     attribution_candidates, dialogue_corpus, domain_knowledge,
-                   entity_graph, fuzzy_index, knowledge_db, knowledge_inspect,
+                   fuzzy_index, knowledge_db, knowledge_inspect,
                    knowledge_probes, knowledge_runtime, lookup, normalize, models, review,
                    cjk_span, document_anchor, doc_ledger,
                    protected_text, english_plural, segmentation,
@@ -45,7 +45,6 @@ DOMAIN_CORE = frozenset(
         "attribution_candidates",
         "dialogue_corpus",
         "domain_knowledge",
-        "entity_graph",
         "fuzzy_index",
         "knowledge_db",
         "knowledge_inspect",
@@ -109,7 +108,7 @@ PURE_MATCHING = frozenset(
 )
 PURE_MATCHING_FORBIDDEN_STORAGE = frozenset(
     {
-        "db", "dialogue_corpus", "entity_graph", "knowledge_db",
+        "db", "dialogue_corpus", "knowledge_db",
         "knowledge_runtime", "lookup", "review",
     }
 )

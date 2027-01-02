@@ -77,9 +77,10 @@ constraint.
 ## Consequences
 
 - No schema upgrade, no builder change, no revision change. The candidate
-  path reuses the same read-only SQLite connection and hot-journal recovery as
-  exact lookup, and `terms_db_revision` / `localized_terms_revision` are
-  untouched.
+  path opens `terms.db` strictly read-only (`?mode=ro`) like exact lookup and
+  never performs read-write hot-journal recovery; recovering a crashed writer's
+  rollback journal stays the writer's or operator's responsibility, and
+  `terms_db_revision` / `localized_terms_revision` are untouched.
 - Old clients keep the strict exact contract; a client opts into the wider
   answer by sending `match=candidates` and validating `match_kind`.
 - Prefix and contains answers are lexical, not semantic: a query matches a
@@ -92,8 +93,7 @@ constraint.
 ## Evidence
 
 - `src/wuwaterm/lookup.py` - `lookup_localized_candidates`,
-  `_localized_tier_statements`, `_prefix_upper_bound`,
-  `_collect_localized_candidates`.
+  `_iter_localized_queries`, `_prefix_upper_bound`, `_query_localized`.
 - `src/wuwaterm/models.py` - `LocalizedTermCandidate`, `LocalizedMatchKind`.
 - `src/wuwaterm/application.py` - `CAPABILITY_LOCALIZED_TERMS_CANDIDATES`,
   `lookup_localized_term_candidates`.
