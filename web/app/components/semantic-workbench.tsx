@@ -1,6 +1,6 @@
 'use client';
 
-import { hasSourceContent, hasTargetContent, isTranslated, pairingKnown, readSlice, sourceChars } from '../../lib/draft-ownership';
+import { hasSourceContent, hasTargetContent, isTranslated, pairingKnown, readSlice, sourceChars, targetChars } from '../../lib/draft-ownership';
 
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
@@ -86,6 +86,7 @@ type Props = {
   termbaseEntries: readonly TermbaseEntry[];
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
   onActiveSemanticChange?: (placedId: string | null) => void;
+  active?: boolean;
   folds: { ai: FoldState; parts: FoldState };
   onFoldChange: (slot: 'ai' | 'parts', next: FoldState) => void;
 };
@@ -148,7 +149,7 @@ function Snippet({ text, span, missing }: { text: string; span: Span | null; mis
 }
 
 export function SemanticWorkbench(props: Props) {
-  const { doc, snapshot, lang, pool, locate, termbaseEntries, onPromoteToTermbase, onActiveSemanticChange, onTranslateSegment, folds, onFoldChange } = props;
+  const { doc, snapshot, lang, pool, locate, termbaseEntries, onPromoteToTermbase, onActiveSemanticChange, onTranslateSegment, active: panelActive = true, folds, onFoldChange } = props;
   const setAiFold = useCallback((next: FoldState) => onFoldChange('ai', next), [onFoldChange]);
   const setPartsFold = useCallback((next: FoldState) => onFoldChange('parts', next), [onFoldChange]);
   const { draft, semantic, capabilities, basis, resetSignal, run, now, pairTranslating, lastSemanticAction, structure, tmReceipt, segmentPromptReferences } = snapshot;
@@ -360,10 +361,11 @@ export function SemanticWorkbench(props: Props) {
   }
   useLayoutEffect(() => { keyHandler.current = onKey; });
   useEffect(() => {
+    if (!panelActive) return;
     const listener = (event: KeyboardEvent) => keyHandler.current(event);
     document.addEventListener('keydown', listener);
     return () => document.removeEventListener('keydown', listener);
-  }, []);
+  }, [panelActive]);
 
   const startRunForSegment = useCallback((expectedView: PairView) => {
     const live = doc.getSnapshot();
@@ -620,7 +622,7 @@ export function SemanticWorkbench(props: Props) {
   // ---- per-place edits in the term view: one place at a time, each its own undo step ----
   const rendering = (candidate: TermCandidate) => (direction === 'en' ? candidate.en : candidate.zh);
   const targetSpanMatches = (span: Span) => span.start >= 0 && span.start <= span.end
-    && readSlice(draft, 'target', span.start, span.end) === span.text;
+    && span.end <= targetChars(draft) && readSlice(draft, 'target', span.start, span.end) === span.text;
   function runTermOccurrenceAction(
     expectedView: PairView | undefined,
     action: Parameters<WorkbenchController['applyTermOccurrenceAction']>[0],

@@ -37,7 +37,7 @@ type Props = {
   tmBusy: boolean;
   tmStorageUnavailable: boolean;
   savedUi?: FilterUiState | null;
-  onUiChange?: (next: FilterUiState) => void;
+  onUiChange?: (updater: (prev: FilterUiState | null) => FilterUiState) => void;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   onSelectSegment: (index: number) => void;
   onConfirmSegment: (
@@ -92,9 +92,12 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
   const current = raw.resetSignal === resetSignal ? raw : initialUiState(resetSignal);
   const { filter, query, expanded, listOpen: showList, feedback } = current;
   const updateUi = (patch: Partial<Omit<FilterUiState, 'resetSignal'>>) => {
-    const next = { ...current, ...patch };
-    if (onUiChange) onUiChange(next);
-    else setLocalUi(next);
+    const apply = (prev: FilterUiState | null): FilterUiState => ({
+      ...(prev && prev.resetSignal === resetSignal ? prev : initialUiState(resetSignal)),
+      ...patch,
+    });
+    if (onUiChange) onUiChange(apply);
+    else setLocalUi(apply);
   };
 
   const counts = useMemo(() => countSegmentStatuses(rows), [rows]);

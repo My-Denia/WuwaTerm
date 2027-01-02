@@ -11,7 +11,7 @@ import {
   type OfficialTermIndex,
 } from '../../../lib/consistency-lqa';
 import { directionOf } from '../../../lib/direction.js';
-import { hasSourceContent, hasTargetContent, sourceChars, targetChars } from '../../../lib/draft-ownership';
+import { hasSourceContent, hasTargetContent, isDraftLive, sourceChars, targetChars } from '../../../lib/draft-ownership';
 import { isLong, sessionReviewFeatures } from '../../../lib/long-review';
 import { compareReports, type reconcileChoices } from '../../../lib/manuscript.js';
 import { fill, msg } from '../../../lib/messages';
@@ -39,7 +39,7 @@ import {
   type SegmentStatusRow,
 } from '../../../lib/workbench-segment-filter';
 import { hasNonTypingReviewChange, type ConsistencyScanState } from '../../../lib/workbench-selector';
-import { isRunActive } from '../../../lib/workbench-store';
+import { EMPTY_DRAFT, isRunActive } from '../../../lib/workbench-store';
 import {
   ConcordancePanel,
   type ConcordancePersisted,
@@ -163,17 +163,19 @@ const concordanceProps = (tools: SharedToolsProps, embedded?: boolean) => ({
   requestManager: tools.concordanceRequestManager, onInsertTarget: tools.onInsertConcordanceTarget,
 });
 
-const TermsPanel = memo(function TermsPanel({ tools, onPreview }: {
+const TermsPanel = memo(function TermsPanel({ tools, onPreview, active = true }: {
   tools: SharedToolsProps;
   onPreview?: (entry: TermbaseEntry) => void;
+  active?: boolean;
 }) {
-  const needsSource = tools.termbaseEntries.length > 0;
+  const needsSource = active && tools.termbaseEntries.length > 0;
   const sourceDraft = useSettledSlice(tools.doc, s => s.draft, {
     active: needsSource,
     immediate: (p, n) => p.resetSignal !== n.resetSignal || p.documentEpoch !== n.documentEpoch,
     shouldDebounce: (p, n) => n.draft !== p.draft,
   });
   const officialSnap = useSettledSlice(tools.doc, s => s, {
+    active,
     immediate: (p, n) => p.reports !== n.reports || p.semantic.long.records !== n.semantic.long.records
       || p.documentPromptReference !== n.documentPromptReference || p.segmentPromptReferences !== n.segmentPromptReferences,
     shouldDebounce: (p, n) => n.draft !== p.draft && (!!n.documentPromptReference || Object.keys(n.segmentPromptReferences).length > 0),
@@ -181,9 +183,11 @@ const TermsPanel = memo(function TermsPanel({ tools, onPreview }: {
   const knownOfficialTerms = useMemo(() => collectSessionOfficialTerms({
     reports: officialSnap.reports,
     longRecords: officialSnap.semantic.long.records,
-    promptReferences: liveReferences(officialSnap.draft, officialSnap.documentPromptReference, officialSnap.segmentPromptReferences),
+    promptReferences: active
+      ? liveReferences(officialSnap.draft, officialSnap.documentPromptReference, officialSnap.segmentPromptReferences)
+      : [],
     lookupMatches: tools.lookupMatches,
-  }), [officialSnap, tools.lookupMatches]);
+  }), [active, officialSnap, tools.lookupMatches]);
   return <MyTerms
     onPreview={onPreview}
     source={needsSource ? sourceDraft.source : ''}
@@ -203,9 +207,10 @@ const TermsPanel = memo(function TermsPanel({ tools, onPreview }: {
   />;
 });
 
-const MemoryPanel = memo(function MemoryPanel({ tools, showPreview }: {
+const MemoryPanel = memo(function MemoryPanel({ tools, showPreview, active = true }: {
   tools: SharedToolsProps;
   showPreview?: boolean;
+  active?: boolean;
 }) {
   const { doc, tmCursorStore, onApplyMemorySuggestion } = tools;
   const extraSubscribe = useCallback(
@@ -216,13 +221,17 @@ const MemoryPanel = memo(function MemoryPanel({ tools, showPreview }: {
     [tmCursorStore],
   );
   const input = useSettledSlice(doc, s => ({ draft: s.draft, cursor: tmCursorStore.get() }), {
+    active,
     isEqual: shallowEqual,
     immediate: (p, n) => p.resetSignal !== n.resetSignal,
     shouldDebounce: (p, n) => n.draft !== p.draft,
     extraSubscribe,
   });
 
-  const activeTmSegment = useMemo(() => resolveActiveSegment(input.draft, input.cursor), [input]);
+  const activeTmSegment = useMemo(
+    () => (active ? resolveActiveSegment(input.draft, input.cursor) : resolveActiveSegment(EMPTY_DRAFT, null)),
+    [active, input],
+  );
   const tmAlignmentStatus = useMemo(() => describeTmSegmentAlignment(activeTmSegment), [activeTmSegment]);
   const handleApplySuggestion = useCallback(
     (text: string) => tmCursorStore.get() === input.cursor && onApplyMemorySuggestion(activeTmSegment.index, text, input.draft),
@@ -340,10 +349,11 @@ type ReviewUiState = {
 };
 
 const InspectorReviewPanel = memo(function InspectorReviewPanel({
-  lang, doc, pool, flushRef, preview, onOpenPreview, onClosePreview, validInput, reviewsClosed,
+  lang, doc, pool, active, flushRef, preview, onOpenPreview, onClosePreview, validInput, reviewsClosed,
   consistencyState, scanRetry, retryScan, onJumpTo, onOpenRevision, onPromoteToTermbase, onActiveSemanticChange,
   tmBatchBusy, onTranslateSegment, onConfirmSegment, onBatchConfirmSegments, tools, reviewUi, setReviewUi,
 }: Omit<InspectorProps, 'inspectorTab' | 'open' | 'onReveal' | 'onSelectTab' | 'reviewBadgeCount'> & {
+  active: boolean;
   flushRef: MutableRefObject<() => void>;
   preview: { request: ConsistencyPropagationRequest; key: number } | null;
   onOpenPreview: (request: ConsistencyPropagationRequest) => void;
@@ -352,11 +362,13 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
   setReviewUi: Dispatch<SetStateAction<ReviewUiState>>;
 }) {
   const m = msg(lang);
-  const snapshot = useSettledSlice(doc, s => s, {
+  const rawSnapshot = useSettledSlice(doc, s => s, {
+    active,
     flushRef,
     immediate: hasNonTypingReviewChange,
     shouldDebounce: (p, n) => n.draft !== p.draft,
   });
+  const snapshot = active || isDraftLive(rawSnapshot.draft) ? rawSnapshot : doc.getSnapshot();
   const { draft, choices, imported, reports, phase, translating, documentEpoch, sourceRevision, targetRevision } = snapshot;
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
     () => captureSegmentRowSnapshotStamp({ documentEpoch, sourceRevision, targetRevision, draft }),
@@ -504,8 +516,8 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
   const handleFoldChange = useCallback((slot: 'ai' | 'parts', next: FoldState) => {
     setReviewUi(prev => ({ ...prev, folds: { ...prev.folds, [slot]: next } }));
   }, [setReviewUi]);
-  const handleFilterUiChange = useCallback((next: FilterUiState) => {
-    setReviewUi(prev => ({ ...prev, filter: next }));
+  const handleFilterUiChange = useCallback((updater: (prev: FilterUiState | null) => FilterUiState) => {
+    setReviewUi(prev => ({ ...prev, filter: updater(prev.filter) }));
   }, [setReviewUi]);
 
   return <div
@@ -513,6 +525,7 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
     role="tabpanel"
     aria-labelledby="inspector-tab-review"
     className="inspector-panel"
+    hidden={!active}
   >
     {preview && <ConsistencyPreviewBridge key={preview.key} doc={doc} lang={lang}
       request={preview.request} official={knownOfficialTerms} scan={scanReady ? consistencyScan : null}
@@ -552,15 +565,15 @@ const InspectorReviewPanel = memo(function InspectorReviewPanel({
       )}
       onTranslateSegment={onTranslateSegment} termbaseEntries={tools.termbaseEntries}
       onPromoteToTermbase={onPromoteToTermbase} onActiveSemanticChange={onActiveSemanticChange}
-      folds={reviewUi.folds} onFoldChange={handleFoldChange}
+      active={active} folds={reviewUi.folds} onFoldChange={handleFoldChange}
     />
   </div>;
 });
 
 const selectTermsPanelSlice = (s: WorkbenchSnapshot) => ({ entityProfiles: s.entityProfiles, resetSignal: s.resetSignal });
 
-const InspectorTermsPanel = memo(function InspectorTermsPanel({ lang, doc, tools, onOpenPreview }: {
-  lang: UiLanguage; doc: WorkbenchController; tools: SharedToolsProps;
+const InspectorTermsPanel = memo(function InspectorTermsPanel({ lang, doc, tools, active, onOpenPreview }: {
+  lang: UiLanguage; doc: WorkbenchController; tools: SharedToolsProps; active: boolean;
   onOpenPreview: (request: ConsistencyPropagationRequest) => void;
 }) {
   const { entityProfiles, resetSignal } = useWorkbenchSelector(doc, selectTermsPanelSlice, shallowEqual);
@@ -568,11 +581,11 @@ const InspectorTermsPanel = memo(function InspectorTermsPanel({ lang, doc, tools
     kind: 'termbase_drift', entryId: entry.id, source: entry.source, rawTarget: entry.target,
     expectedTarget: entry.kind === 'do_not_translate' ? entry.source : entry.target, entryKind: entry.kind,
   }), [onOpenPreview]);
-  return <div id="inspector-panel-terms" role="tabpanel" aria-labelledby="inspector-tab-terms" className="inspector-panel inspector-stack">
+  return <div id="inspector-panel-terms" role="tabpanel" aria-labelledby="inspector-tab-terms" className="inspector-panel inspector-stack" hidden={!active}>
     {tools.onReturnToSelection && <button className="text-button" type="button" onClick={tools.onReturnToSelection}>{msg(lang).consistency.back}</button>}
     <QuickTermLookup {...lookupProps(tools, false, true)} />
     <KnowledgeLookup {...knowledgeProps(tools, false, true)} />
-    <TermsPanel tools={tools} onPreview={handlePreview} />
+    <TermsPanel tools={tools} active={active} onPreview={handlePreview} />
     <EntityProfilesCard
       lang={lang} profiles={entityProfiles} resetSignal={resetSignal}
       onUpsert={(input, editingIndex) => doc.upsertEntityProfile(input, editingIndex)}
@@ -635,15 +648,15 @@ function WorkspaceInspectorOpen({
         </button>
       ))}
     </div>
-    {inspectorTab === 'review' && <InspectorReviewPanel
-      {...rest} flushRef={flushReviewRef} preview={preview} onOpenPreview={openPreview} onClosePreview={closePreview}
-      reviewUi={reviewUi} setReviewUi={setReviewUi}
-    />}
-    {inspectorTab === 'terms' && <InspectorTermsPanel lang={lang} doc={doc} tools={tools} onOpenPreview={openPreview} />}
-    {inspectorTab === 'memory' && <div id="inspector-panel-memory" role="tabpanel" aria-labelledby="inspector-tab-memory" className="inspector-panel inspector-stack">
+    <InspectorReviewPanel
+      {...rest} active={inspectorTab === 'review'} flushRef={flushReviewRef} preview={preview}
+      onOpenPreview={openPreview} onClosePreview={closePreview} reviewUi={reviewUi} setReviewUi={setReviewUi}
+    />
+    <InspectorTermsPanel lang={lang} doc={doc} tools={tools} active={inspectorTab === 'terms'} onOpenPreview={openPreview} />
+    <div id="inspector-panel-memory" role="tabpanel" aria-labelledby="inspector-tab-memory" className="inspector-panel inspector-stack" hidden={inspectorTab !== 'memory'}>
       <ConcordancePanel {...concordanceProps(tools, true)} />
-      <MemoryPanel tools={tools} />
-    </div>}
+      <MemoryPanel tools={tools} active={inspectorTab === 'memory'} />
+    </div>
   </aside>;
 }
 

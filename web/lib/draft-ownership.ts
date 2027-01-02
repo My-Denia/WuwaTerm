@@ -6,15 +6,21 @@ type Texts = Pick<Draft, 'source' | 'target' | 'alignments'>;
 type Range = { start: number; end: number };
 type Side = 'source' | 'target';
 
+const liveTextProps: PropertyDescriptorMap = {
+  source: { enumerable: true, configurable: true, get(this: LiveDraft) { return readText(this, 'source'); } },
+  target: { enumerable: true, configurable: true, get(this: LiveDraft) { return readText(this, 'target'); } },
+};
+
 class LiveDraft implements Draft {
+  declare source: string;
+  declare target: string;
   direction: Draft['direction'];
   alignments: Draft['alignments'];
   constructor(direction: Draft['direction'], alignments: Draft['alignments']) {
     this.direction = direction;
     this.alignments = alignments;
+    Object.defineProperties(this, liveTextProps);
   }
-  get source(): string { return readText(this, 'source'); }
-  get target(): string { return readText(this, 'target'); }
 }
 
 const summaries = new WeakMap<Texts, ReturnType<typeof summarize>>();
@@ -94,7 +100,8 @@ export function materializeDraft(draft: Draft, patch?: Partial<Draft>): Draft {
 
 /** Read a side's full string on demand, caching it on the draft summary. */
 export function readText(draft: Texts, side: Side): string {
-  if (Object.prototype.hasOwnProperty.call(draft, side)) return draft[side];
+  const own = Object.getOwnPropertyDescriptor(draft, side);
+  if (own && typeof own.value === 'string') return own.value;
   const doc = summary(draft);
   if (!doc) return '';
   const cached = doc.texts?.[side];
@@ -106,40 +113,41 @@ export function readText(draft: Texts, side: Side): string {
   return ((doc.texts ??= {})[side] = doc.session.readText(side));
 }
 
+export function isDraftLive(draft: Texts): boolean {
+  const doc = summary(draft);
+  if (!doc) return true;
+  const live = current.get(doc.session);
+  return !!live && live.source === doc.sourceRev && live.target === doc.targetRev;
+}
+
 /** Read a scalar slice directly from the live session without materializing full text. */
 export function readSlice(draft: Texts, side: Side, start: number, end: number): string {
   const doc = summary(draft);
   const live = doc && current.get(doc.session);
   if (doc && live && live[side] === (side === 'source' ? doc.sourceRev : doc.targetRev)) {
-    return doc.session.readSlice(side, start, end);
+    const len = side === 'source' ? doc.stats.source_chars : doc.stats.target_chars;
+    const from = Math.max(0, Math.min(len, start));
+    const to = Math.max(from, Math.min(len, end));
+    return from === to ? '' : doc.session.readSlice(side, from, to);
   }
   const text = readText(draft, side);
   const at = offsets(text);
-  return text.slice(at.unit(start), at.unit(end));
+  const from = Math.max(0, Math.min(at.length, start));
+  const to = Math.max(from, Math.min(at.length, end));
+  return from === to ? '' : text.slice(at.unit(from), at.unit(to));
 }
 export const readCore = readSlice;
 
 export type DraftStamp = {
   session: ManuscriptSessionHandle; info: object; step: number; digest: string;
-  epoch: number; sourceRevision: number; targetRevision: number;
 };
 
-type RevisionState = { draft: Draft; documentEpoch: number; sourceRevision: number; targetRevision: number };
-
-export function stampDraft(state: RevisionState, draft: Draft = state.draft): DraftStamp {
+export function stampDraft(draft: Draft): DraftStamp {
   const view = projection(draft);
-  const same = draft === state.draft;
-  return {
-    session: view.session, info: view.info, step: view.step, digest: view.digest,
-    epoch: same ? state.documentEpoch : -1,
-    sourceRevision: same ? state.sourceRevision : -1,
-    targetRevision: same ? state.targetRevision : -1,
-  };
+  return { session: view.session, info: view.info, step: view.step, digest: view.digest };
 }
 
-export function matchesDraftStamp(stamp: DraftStamp, state: RevisionState, draft: Draft = state.draft): boolean {
-  if (draft === state.draft && stamp.epoch === state.documentEpoch
-    && stamp.sourceRevision === state.sourceRevision && stamp.targetRevision === state.targetRevision) return true;
+export function matchesDraftStamp(stamp: DraftStamp, draft: Draft): boolean {
   const view = summary(draft);
   return !!view && view.session === stamp.session
     && (view.info === stamp.info || (view.replayed && view.step === stamp.step && view.digest === stamp.digest));

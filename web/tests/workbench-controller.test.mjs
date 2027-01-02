@@ -1,5 +1,5 @@
 import { memorySlots } from '../lib/tm-segment.ts';
-import { projection, planOf, sourceChars, summary, targetChars } from '../lib/draft-ownership.ts';
+import { projection, planOf, readSlice, sourceChars, summary, targetChars } from '../lib/draft-ownership.ts';
 
 function pairText(controller, s, t, action) {
   const { source, target } = controller.getSnapshot().draft;
@@ -2860,12 +2860,12 @@ test('narrow root/editor/translate selectors stay silent and draft text stays un
   assert.equal(translateRunCalls, 0, 'TranslateRun selector must not fire during continuous CM6 typing');
   assert.equal(nonTypingCalls, 0, 'hasNonTypingReviewChange must remain false during continuous CM6 typing');
 
-  // Verify the edited draft stays a lightweight session-backed LiveDraft without own text properties.
+  // Verify the edited draft stays an unmaterialized LiveDraft with own enumerable getters.
   const latestDraft = doc.getSnapshot().draft;
-  assert.equal(Object.hasOwn(latestDraft, 'source'), false, 'CM6 direct edit must keep draft.source unmaterialized');
+  assert.equal(typeof Object.getOwnPropertyDescriptor(latestDraft, 'source')?.get, 'function', 'CM6 direct edit must keep draft.source unmaterialized');
   // Undo and redo directly from an unmaterialized LiveDraft must replay the exact pre/post-edit text.
   doc.editText('source', { ranges: [{ from: 23, to: 23, insert: '尾' }] }, { coalesce: false });
-  assert.equal(Object.hasOwn(doc.getSnapshot().draft, 'source'), false);
+  assert.equal(typeof Object.getOwnPropertyDescriptor(doc.getSnapshot().draft, 'source')?.get, 'function');
   doc.undo();
   const expectedAfterTwelve = `${initialSource.slice(0, 10)}甲${'字'.repeat(12)}${initialSource.slice(10)}`;
   assert.equal(doc.getSnapshot().draft.source, expectedAfterTwelve);
@@ -3258,5 +3258,95 @@ test('syncSettledSlice prevents freed-session leaks across document replacement'
   assert.equal(aligned.snap, epochNext);
   assert.equal(aligned.value, epochNext);
 
+  // Active panel also aligns synchronously when same-epoch typing supersedes settled.snap.draft.
+  doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '✨' }] });
+  const typedLive = doc.getSnapshot();
+  assert.equal(typedLive.documentEpoch, aligned.snap.documentEpoch);
+  const resynced = syncSettledSlice(aligned, typedLive, true, s => s, Object.is);
+  assert.equal(resynced.snap, typedLive);
+  assert.doesNotThrow(() => resynced.value.draft.source);
+
   doc.dispose();
+});
+
+test('Clean-2 regressions: checkpoint eviction preserves linked ownership, enumerable LiveDraft clones, long select+CM6 typing, omit invalidates staged resume, and readSlice clamps bounds', async () => {
+  // 1. Evicted checkpoint saves manuscript before materializing and releases old session without leaking.
+  const cpDoc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  cpDoc.editText('source', '今汐。\n\n长离。');
+  cpDoc.editText('target', 'Jinhsi.\n\nChangli.');
+  assert.equal(cpDoc.confirmOrder(cpDoc.getSnapshot().draft), true);
+  assert.equal(projection(cpDoc.getSnapshot().draft).info.linked, true);
+  cpDoc.replaceWithText('第二份稿件。');
+  const cpEntry = cpDoc.getSnapshot().documentCheckpoint?.entry;
+  assert.ok(cpEntry);
+  for (let i = 0; i < MAX_UNDO + 5; i += 1) {
+    cpDoc.editText('source', `第二份稿件 ${i}`, { coalesce: false });
+  }
+  assert.equal(summary(cpEntry.draft), undefined, 'evicted checkpoint draft must be plain materialized data with no leaked session');
+  assert.equal(cpDoc.restoreDocumentCheckpoint(), true);
+  assert.equal(projection(cpDoc.getSnapshot().draft).info.linked, true, 'restored checkpoint must keep linked ownership');
+
+  // 2. LiveDraft own enumerable getters preserve source/target across spread, Object.assign, JSON.stringify and structuredClone.
+  cpDoc.editText('source', { ranges: [{ from: 0, to: 0, insert: '✨' }] });
+  const live = cpDoc.getSnapshot().draft;
+  assert.equal(typeof Object.getOwnPropertyDescriptor(live, 'source')?.get, 'function');
+  assert.equal({ ...live }.source, '✨今汐。\n\n长离。');
+  assert.equal(Object.assign({}, live).target, 'Jinhsi.\n\nChangli.');
+  assert.equal(JSON.parse(JSON.stringify(live)).source, '✨今汐。\n\n长离。');
+  assert.equal(structuredClone(live).target, 'Jinhsi.\n\nChangli.');
+  cpDoc.dispose();
+
+  // 3. >2,000-char Chinese manuscript with selectLongSegment(0) followed by direct CM6 keystroke does not throw.
+  const longDoc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  longDoc.editText('source', `${'今汐守护今州城。'.repeat(280)}`);
+  longDoc.selectLongSegment(0);
+  assert.doesNotThrow(() => longDoc.editText('source', { ranges: [{ from: 0, to: 0, insert: '新' }] }));
+  assert.equal(longDoc.getSnapshot().draft.source.startsWith('新今汐'), true);
+  longDoc.dispose();
+
+  // 4. recordAlignment(..., 'omit') invalidates paused staged translate run despite unchanged text revisions.
+  let releaseFirst;
+  let calls = 0;
+  const omitDoc = createWorkbenchController({
+    initialMode: 'manuscript',
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
+    onPoolRefresh: () => {},
+    streamPost: async (_path, body, signal) => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise((resolve, reject) => {
+          releaseFirst = resolve;
+          signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        });
+      }
+      return documentRoute(t => `EN(${t})`).streamPost(_path, body, signal);
+    },
+  });
+  const p1 = `甲一${'字'.repeat(1100)}。`;
+  const p2 = `乙二${'字'.repeat(1100)}。`;
+  omitDoc.editText('source', `${p1}\n\n${p2}`);
+  omitDoc.editText('target', 'One.\n\nTwo.');
+  assert.equal(omitDoc.confirmOrder(omitDoc.getSnapshot().draft), true);
+  void omitDoc.retranslate();
+  await waitUntil(() => omitDoc.getSnapshot().run.phase === 'running');
+  omitDoc.pauseRun();
+  releaseFirst?.();
+  await waitUntil(() => omitDoc.getSnapshot().run.phase === 'paused' && !isRunActive(omitDoc.getSnapshot().run));
+  assert.equal(omitDoc.canResumeTranslateRun(), true);
+  assert.equal(omitDoc.recordAlignment({ start: 0, end: p1.length, text: p1 }, null, 'omit'), true);
+  assert.equal(omitDoc.canResumeTranslateRun(), false, 'omitting a unit must invalidate paused staged retranslate');
+  omitDoc.undo();
+  assert.equal(omitDoc.canResumeTranslateRun(), true, 'undoing back to the staged baseline restores resumability via stateDigest');
+  omitDoc.dispose();
+
+  // 5. readSlice clamps out-of-bounds and inverted spans cleanly on both live session and plain drafts.
+  const sliceDoc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
+  sliceDoc.editText('source', '😀今汐');
+  const liveSlice = sliceDoc.getSnapshot().draft;
+  assert.equal(readSlice(liveSlice, 'source', 0, 99), '😀今汐');
+  assert.equal(readSlice(liveSlice, 'source', 10, 20), '');
+  assert.equal(readSlice(liveSlice, 'source', 2, 1), '');
+  assert.equal(readSlice(liveSlice, 'source', -5, 2), '😀今');
+  assert.equal(readSlice({ source: '😀今汐', target: '', direction: null, alignments: null }, 'source', 10, 20), '');
+  sliceDoc.dispose();
 });

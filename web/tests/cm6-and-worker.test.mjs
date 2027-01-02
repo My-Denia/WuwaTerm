@@ -989,12 +989,13 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
   doc.editText('target', '😀Jinhsi\n\n🌙Echo');
   assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
 
-  // Direct CM6 edit keeps draft as a lightweight session-backed LiveDraft without own string fields.
+  // Direct CM6 edit keeps draft as a lightweight session-backed LiveDraft with own enumerable getter.
   doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '✨' }] });
   const snap = doc.getSnapshot();
   const { session, info } = projection(snap.draft);
   assert.equal(info.linked, true);
-  assert.equal(Object.hasOwn(snap.draft, 'source'), false);
+  assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function');
+  assert.equal(Object.getOwnPropertyDescriptor(snap.draft, 'source')?.enumerable, true);
 
   let readTextCalls = 0;
   let mapCoordsCalls = 0;
@@ -1040,7 +1041,7 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
   assert.ok(pair);
   assert.deepEqual([...session.mapCoords('target', 'scalar_to_utf16', pair[1])], [10, 16]);
   assert.equal(readTextCalls, 0, 'highlights, reveal, caret and scroll sync must never call session.readText');
-  assert.equal(Object.hasOwn(snap.draft, 'source'), false, 'draft.source must stay unmaterialized on LiveDraft');
+  assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function', 'draft.source must stay unmaterialized on LiveDraft');
 
   // Guard architectural invariants across CM6, scroll sync, closed Inspector, hidden SRT QA, and retired LazyCell.
   const cm6Src = readFileSync(fileURLToPath(new URL('../app/components/cm6-editor.tsx', import.meta.url)), 'utf8');

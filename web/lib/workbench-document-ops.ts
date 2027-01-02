@@ -18,7 +18,7 @@ import { refsFrom } from './document-plan.ts';
 import { openSession, query, groupWrites, type Splice, type ManuscriptSessionHandle, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
   hasSourceContent, hasSourceText, hasTargetContent, hasTargetText,
-  matchesDraftStamp, materializeDraft, project, projection, readText, sessionDraft, summary, releaseSession, shareProjection,
+  matchesDraftStamp, materializeDraft, project, projection, readSlice, readText, sessionDraft, summary, releaseSession, shareProjection,
   legacyProtection, noteReplaced, withDraftMeta, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
@@ -108,17 +108,22 @@ function rangesOf(edits: readonly Splice[]) {
 export function replacements(before: Draft, next: Draft, ranges?: DraftEditSplices) {
   const edits: Splice[] = [];
   for (const side of ['source', 'target'] as const) {
-    const text = next[side];
-    if (text === before[side] && !ranges?.[side]?.length) continue;
-    const index = offsets(text);
-    const changed = ranges?.[side] ?? [diffSplice(before[side], text)];
-    let shift = 0;
-    for (const change of changed) {
-      if (!change) continue;
-      const { start, oldEnd, newEnd } = change;
-      edits.push({ side, start, end: oldEnd, text: text.slice(index.unit(start + shift), index.unit(newEnd + shift)), inferred: !ranges?.[side] });
-      shift += newEnd - oldEnd;
+    const given = ranges?.[side];
+    if (ranges && !given?.length) continue;
+    if (given?.length) {
+      let shift = 0;
+      for (const { start, oldEnd, newEnd } of given) {
+        edits.push({ side, start, end: oldEnd, text: readSlice(next, side, start + shift, newEnd + shift), inferred: false });
+        shift += newEnd - oldEnd;
+      }
+      continue;
     }
+    const text = next[side];
+    if (text === before[side]) continue;
+    const change = diffSplice(before[side], text);
+    if (!change) continue;
+    const index = offsets(text);
+    edits.push({ side, start: change.start, end: change.oldEnd, text: text.slice(index.unit(change.start), index.unit(change.newEnd)), inferred: true });
   }
   return edits.reverse();
 }
@@ -146,6 +151,7 @@ export function writeDraft(host: WorkbenchHost, next: Draft, ranges?: DraftEditS
   const before = host.getState().draft;
   const edits = replacements(before, next, ranges);
   if (edits.length) {
+    if (!before.direction && edits.some(e => e.side === 'source')) directionOf(before);
     const utf16 = mapEditsToUtf16(host.session, edits);
     groupWrites(host.session);
     const step = host.session.editBatch(edits);
@@ -284,6 +290,7 @@ export function editText(
   const removedForDir = side === 'source' && raw?.length === 1 && !nextDirection
     ? (e.start === e.end ? '' : session.readSlice(side, e.start, e.end))
     : null;
+  if (side === 'source' && !from.direction) directionOf(from);
   const beforeHasSource = hasSourceText(before);
   const beforeHasTarget = hasTargetText(before);
   const fromProj = projection(from);
@@ -745,7 +752,7 @@ export function undoStep(host: WorkbenchHost): void {
   const state = host.getState();
   const plan = host.rt.translateRun;
   if (plan?.staged && state.run.kind === 'translate' && isRunActive(state.run)
-    && matchesDraftStamp(plan.staged.baseStamp, state)) {
+    && matchesDraftStamp(plan.staged.baseStamp, state.draft)) {
     host.resetRun();
     return;
   }

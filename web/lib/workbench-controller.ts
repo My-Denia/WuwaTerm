@@ -661,11 +661,12 @@ export class WorkbenchController {
     if (history.length === MAX_UNDO) {
       const old = history.shift()!;
       if (old.kind === 'replace' && old.session) {
+        const prev = old.draft;
         if (this.state.documentCheckpoint?.entry === old) {
-          old.draft = materializeDraft(old.draft);
-          old.manuscript = saveManuscript(old.draft);
+          old.manuscript = saveManuscript(prev);
+          old.draft = materializeDraft(prev);
         }
-        releaseSession(old.draft, old.session);
+        releaseSession(prev, old.session);
         old.session = undefined;
       }
     }

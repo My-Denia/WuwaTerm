@@ -2,7 +2,7 @@
 import type { ConsistencyScanResult, OfficialTermIndex } from './consistency-lqa.ts';
 import { directionOf } from './direction.js';
 import {
-  hasSourceContent, hasSourceText, hasTargetContent, hasTargetText, isTranslated, projection, sourceChars, summary,
+  hasSourceContent, hasSourceText, hasTargetContent, hasTargetText, isDraftLive, isTranslated, projection, sourceChars, summary,
 } from './draft-ownership.ts';
 import { isLong, openTermPlaces, segmentInputs, sessionReviewFeatures, termSegments } from './long-review.ts';
 import { manualSplitDetail, type ManualAttentionDetail } from './manual-split.ts';
@@ -140,7 +140,7 @@ export function syncSettledSlice<T>(
   isEqual: (a: T, b: T) => boolean,
 ): { snap: WorkbenchSnapshot; value: T; active: boolean } {
   if (!active) return settled.active ? { ...settled, active: false } : settled;
-  if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch) return settled;
+  if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch && isDraftLive(settled.snap.draft)) return settled;
   const nextVal = read(liveSnap);
   return { snap: liveSnap, value: isEqual(settled.value, nextVal) ? settled.value : nextVal, active: true };
 }

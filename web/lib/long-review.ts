@@ -676,7 +676,9 @@ export function applyReviewEdit(
   const priorDoc = old.length ? projection(before) : null;
   const shared = priorDoc?.session === doc.session;
   const { items } = segmentInputs(after);
-  const edits = splices ? reviewEdits('', '', splices.source ?? []) : reviewEdits(before.source, after.source);
+  const edits = splices
+    ? reviewEdits('', '', splices.source ?? [])
+    : (shared && priorDoc && priorDoc.sourceRev === doc.sourceRev ? [] : reviewEdits(before.source, after.source));
   const delta = doc.review;
   const local = delta && !delta.window_structural_change && delta.window_count === old.length
     && delta.window_count === items.length && sameDirection && shared;
