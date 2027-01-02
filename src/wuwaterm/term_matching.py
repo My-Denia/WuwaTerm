@@ -1084,7 +1084,7 @@ class UnifiedLexiconScanner:
             choices = self._senses[to_chinese][idx]
             display = source if (not to_chinese or source.islower()) else choices[0].source
             for sense in choices[:3]:
-                canonical = sense.canonical or display
+                canonical = sense.canonical or sense.source
                 zh, en = (sense.target, canonical) if to_chinese else (canonical, sense.target)
                 ref = GlossaryReference(
                     display, zh, en, sense.category, sense.label, sense.entity_id, sense.trust_tier,

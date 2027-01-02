@@ -1175,10 +1175,11 @@ def test_pinned_prefix_isolates_shared_cache_and_projects_per_unit_receipts(
 def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     tmp_path, monkeypatch
 ) -> None:
-    """Two >10,000-char docs sharing unit 0 core='今天安娜' must not share a cache entry
-    when Doc A has standalone 安娜 while Doc B cuts 安娜 inside 安娜贝尔 (even when
-    standalone 安娜 appears later in Doc B), and Doc B must never upgrade 安娜 into
-    <high_confidence_terms>."""
+    """Two >10,000-char docs sharing unit 0 core='今天卡洛' must not share a cache entry
+    when Doc A has standalone 卡洛 while Doc B cuts 卡洛 inside 卡洛娅 (even when
+    standalone 卡洛 appears later in Doc B), and Doc B must never upgrade 卡洛 into
+    <high_confidence_terms>. Also verify ordinary CJK surface 安娜 stays ambiguous in
+    both standalone 安娜 and 安娜贝尔."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
     from wuwaterm.translation_cache import TranslationCache
@@ -1188,17 +1189,20 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
     make_terms_db(
         db_path,
         records=[
-            TermRecord("resonator", "fixture", "1", "1", "安娜", "Anna"),
+            TermRecord("resonator", "fixture", "1", "1", "卡洛", "Carlow"),
             TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
+            TermRecord("resonator", "fixture", "3", "3", "安娜", "Anna"),
         ],
     )
     service = build_term_service(db_path)
     cache = TranslationCache()
     filler = "\n\n".join(f"第{i}段：" + ("海风轻拂港口石阶。" * 100) for i in range(1, 13))
-    # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share core="今天安娜" in
-    # scope (0, 4): Doc A has standalone 安娜 at [2:4]; Doc B cuts 安娜 inside 安娜贝尔.
+    # Both documents exceed WHOLE_DOC_BATCH_CHAR_LIMIT and share core="今天卡洛" in
+    # scope (0, 4): Doc A has standalone 卡洛 at [2:4]; Doc B cuts 卡洛 inside 卡洛娅.
+    doc_carlow = f"今天卡洛。\n\n{filler}\n\n今汐也在现场。"
+    doc_carlow_cut = f"今天卡洛娅。\n\n{filler}\n\n卡洛。今汐也在现场。"
     doc_anna = f"今天安娜。\n\n{filler}\n\n今汐也在现场。"
-    doc_annabelle = f"今天安娜贝尔。\n\n{filler}\n\n安娜和今汐也在现场。"
+    doc_annabelle = f"今天安娜贝尔。\n\n{filler}\n\n安娜。今汐也在现场。"
     seen_users: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -1232,25 +1236,37 @@ def test_pinned_prefix_cache_separates_anna_vs_annabelle_unit_projection(
         return segs[0]
 
     try:
-        seg_a = asyncio.run(run_first(doc_anna))
-        seg_b = asyncio.run(run_first(doc_annabelle))
-        seg_a_cached = asyncio.run(run_first(doc_anna))
+        seg_a = asyncio.run(run_first(doc_carlow))
+        seg_b = asyncio.run(run_first(doc_carlow_cut))
+        seg_a_cached = asyncio.run(run_first(doc_carlow))
+        seg_anna = asyncio.run(run_first(doc_anna))
+        seg_annabelle = asyncio.run(run_first(doc_annabelle))
     finally:
         service.close()
 
-    assert len(seen_users) == 2
+    # 卡洛 vs 卡洛娅: distinct cache entries; 卡洛 cached hit reuses call 0; 安娜 vs 安娜贝尔 share ambiguous tier.
+    assert len(seen_users) == 3
     high_a = seen_users[0].split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
-    assert "安娜 -> Anna [共鸣者]" in high_a
+    assert "卡洛 -> Carlow [共鸣者]" in high_a
     high_b = seen_users[1].split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
     amb_b = seen_users[1].split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
-    assert "安娜 -> Anna" not in high_b
-    assert "安娜 -> Anna [共鸣者]" in amb_b
-    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert "卡洛 -> Carlow" not in high_b
+    assert "卡洛 -> Carlow [共鸣者]" in amb_b
+    assert [i["source"] for i in (seg_a.result.prompt_references or {}).get("items", ())] == ["卡洛"]
     assert seg_a.result.outcome.dictionary_miss is False
-    assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert [i["source"] for i in (seg_b.result.prompt_references or {}).get("items", ())] == ["卡洛"]
     assert seg_b.result.outcome.dictionary_miss is True
-    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["安娜"]
+    assert [i["source"] for i in (seg_a_cached.result.prompt_references or {}).get("items", ())] == ["卡洛"]
     assert seg_a_cached.result.outcome.dictionary_miss is False
+
+    # Ordinary CJK word 安娜 (in cjk_words.txt) never enters <high_confidence_terms>,
+    # whether standalone or inside 安娜贝尔, and keeps dictionary_miss=True.
+    high_anna = seen_users[2].split("<high_confidence_terms>\n")[1].split("\n</high_confidence_terms>")[0]
+    amb_anna = seen_users[2].split("<ambiguous_candidates>\n")[1].split("\n</ambiguous_candidates>")[0]
+    assert "安娜 -> Anna" not in high_anna
+    assert "安娜 -> Anna [共鸣者]" in amb_anna
+    assert seg_anna.result.outcome.dictionary_miss is True
+    assert seg_annabelle.result.outcome.dictionary_miss is True
 
 
 def test_pinned_prefix_cache_separates_camellya_vs_ordinary_compound_unit_projection(
@@ -1330,17 +1346,17 @@ def test_pinned_prefix_cache_separates_camellya_vs_ordinary_compound_unit_projec
 @pytest.mark.parametrize(
     ("zh", "en", "lead_tail", "after_cut"),
     [
-        ("安娜", "Anna", "我见到安娜", "贝尔。安娜。"),
+        ("卡洛", "Carlow", "我见到卡洛", "娅。卡洛。"),
         ("心", "Hsin", "欢迎心", "情很好。欢迎心。"),
     ],
-    ids=["anna_annabelle_cut", "hsin_ordinary_compound_cut"],
+    ids=["carlow_name_boundary_cut", "hsin_ordinary_compound_cut"],
 )
 def test_batch_cache_replay_preserves_projected_dictionary_miss(
     tmp_path, monkeypatch, zh, en, lead_tail, after_cut
 ) -> None:
     """Batch cache replay must pass the document-projected has_dictionary_refs so a short
-    unit cut inside 安娜贝尔 or ordinary compound 心情 keeps dictionary_miss=True instead
-    of rescanning detached text."""
+    unit cut inside 卡洛娅 (NameBoundary) or ordinary compound 心情 keeps
+    dictionary_miss=True instead of rescanning detached text."""
     from tests._product_test_helpers import make_terms_db
     from wuwaterm.models import TermRecord
     from wuwaterm.translation_cache import TranslationCache
@@ -1704,3 +1720,52 @@ def test_match_receipt_items_enforces_tier_note_trust_and_case_isolation() -> No
     assert _match_receipt_items([kb_official], [glossary_record(kb_official)], [kb_official]) == {
         glossary_record(kb_official)
     }
+
+
+def test_scanner_kb_mixed_case_en_zh_preserves_canonical_en_and_receipts() -> None:
+    """KB senses without explicit canonical (canonical='') must populate ref.en from
+    sense.source rather than lowercase display so mixed-case en->zh groups keep
+    canonical en and never drop receipts in _match_receipt_items in either order."""
+    from wuwaterm.sentence import _match_receipt_items
+    from wuwaterm.term_matching import GlossarySense, UnifiedLexiconScanner
+    from wuwaterm.translation_plan import glossary_record
+
+    scanner = UnifiedLexiconScanner(
+        (),
+        (),
+        frozenset(),
+        (
+            (
+                True,
+                GlossarySense(
+                    "Meta", "梅塔", "mentioned_npc", "角色/说话人",
+                    entity_id="fact_npc:梅塔:Meta", trust_tier="official_derived",
+                    note="官方中文代词用「祂」",
+                ),
+            ),
+            (
+                True,
+                GlossarySense(
+                    "Café", "咖啡馆", "location", "鸣潮地点",
+                    entity_id="loc:cafe", trust_tier="official_authoritative",
+                ),
+            ),
+        ),
+    )
+
+    for groups, expected_en in (
+        (("talk about meta.", "Meet Meta here."), "Meta"),
+        (("Meet Meta here.", "talk about meta."), "Meta"),
+        (("visit cafe\u0301 now.", "Meet at Café."), "Café"),
+        (("Meet at Café.", "visit cafe\u0301 now."), "Café"),
+    ):
+        grouped, analysis = scanner.analyze_groups(groups, to_chinese=True)
+        sent_items = [glossary_record(ref) for ref in analysis.references]
+        assert len(analysis.references) == 1
+        assert analysis.references[0].en == expected_en
+        assert analysis.references[0].ambiguous is True
+        for local_refs in grouped:
+            assert len(local_refs) == 1
+            assert local_refs[0].en == expected_en
+            matched = _match_receipt_items(analysis.references, sent_items, local_refs)
+            assert matched == {sent_items[0]}

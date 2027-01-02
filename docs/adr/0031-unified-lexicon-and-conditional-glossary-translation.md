@@ -117,8 +117,8 @@ The initial blinded comparison used 46 texts on each model (`6fb6455e` → E1-pr
 Production Core implements the Exp 5 winning R1b + 10k whole-doc design:
 zero-hard-drop two-tier confidence references (`<high_confidence_terms>` +
 `<ambiguous_candidates>` + 0-anchor signal), `community_*_ctx` shorthand
-recovery, per-entry official attributes (`Meta` pronoun, `Rover` singular note,
-`Forte` 3-sense disambiguation), single-pass 10k whole-document streaming,
+recovery, per-entry data-driven official attributes (`Meta` pronoun from
+`favor_address`), single-pass 10k whole-document streaming,
 single-scan span projection for per-unit receipts, reversible `ProtectedText`
 delimiter protection, and projection-scoped pinned-prefix keys in
 `TranslationCache`.
