@@ -1,5 +1,5 @@
 import { memorySlots } from '../lib/tm-segment.ts';
-import { projection, planOf, sourceChars, targetChars } from '../lib/draft-ownership.ts';
+import { projection, planOf, sourceChars, summary, targetChars } from '../lib/draft-ownership.ts';
 
 function pairText(controller, s, t, action) {
   const { source, target } = controller.getSnapshot().draft;
@@ -16,12 +16,21 @@ import { fileURLToPath } from 'node:url';
 
 import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
 import {
+  canRevealSemanticShortcut,
+  computeReviewAttention,
   hasNonTypingReviewChange,
+  hasPairingOverviewChange,
+  pairingOverviewSummary,
+  selectDocumentPromptReference,
   selectEditorPaneSnapshot,
   selectInspectorState,
   selectTranslateRun,
   selectWorkspaceCore,
   shallowEqual,
+  shouldDebouncePairingOverview,
+  shouldDebounceReviewAttention,
+  shouldImmediateReviewAttention,
+  syncSettledSlice,
 } from '../lib/workbench-selector.ts';
 import { NetworkError } from '../lib/workbench-transport.ts';
 import { recordView, segmentInputs } from '../lib/long-review.ts';
@@ -3064,4 +3073,226 @@ test('5,000 cross-side CM6 edits never nest unedited-side lazy getters or overfl
 
   doc.dispose();
   alt.dispose();
+});
+
+test('selectDocumentPromptReference checks revisions with zero draft.source/target reads', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  doc.editText('source', '今汐守望今州。');
+  doc.editText('target', 'Jinhsi watches Jinzhou.');
+  const live = doc.getSnapshot();
+  let draftReads = 0;
+  const guardedDraft = {
+    direction: live.draft.direction,
+    alignments: live.draft.alignments,
+    get source() { draftReads += 1; return '今汐守望今州。'; },
+    get target() { draftReads += 1; return 'Jinhsi watches Jinzhou.'; },
+  };
+  const docRef = {
+    scope: 'document',
+    segmentIndex: null,
+    entryKind: 'single',
+    translationKind: 'llm',
+    sourceText: '今汐守望今州。',
+    targetText: 'Jinhsi watches Jinzhou.',
+    sourceRevision: live.sourceRevision,
+    targetRevision: live.targetRevision,
+    references: { calls: [], items: [], knowledge_revisions: [], truncated: false },
+    requestId: 'req-1',
+  };
+  const current = selectDocumentPromptReference({ ...live, draft: guardedDraft, documentPromptReference: docRef });
+  assert.deepEqual(current, { docRef, stale: false });
+  assert.equal(draftReads, 0, 'matching revisions must not materialize draft.source or draft.target');
+
+  const stale = selectDocumentPromptReference({
+    ...live,
+    draft: guardedDraft,
+    targetRevision: live.targetRevision + 1,
+    documentPromptReference: docRef,
+  });
+  assert.deepEqual(stale, { docRef, stale: true });
+  assert.equal(draftReads, 0, 'mismatched revisions must not materialize draft.source or draft.target');
+  doc.dispose();
+});
+
+test('collapsed Pairing overview skips session.overview during typing and refreshes on structural or stale transitions', async () => {
+  const route = documentRoute(text => `EN(${text.slice(0, 8)})`);
+  const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost: route.streamPost, onPoolRefresh: () => {} });
+  doc.editText('source', '第一段。\n\n第二段。\n\n第三段。');
+  await doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+
+  const { session } = projection(doc.getSnapshot().draft);
+  let overviewCalls = 0;
+  const origOverview = session.overview.bind(session);
+  session.overview = () => { overviewCalls += 1; return origOverview(); };
+
+  let prev = doc.getSnapshot();
+  assert.deepEqual(pairingOverviewSummary(prev.draft), { proposed: 0, unresolved: 0, omitted: 0 });
+  assert.equal(overviewCalls, 0, 'fully linked clean draft resolves overview from stats without calling session.overview');
+
+  // Continuous typing inside a linked target paragraph must not trigger immediate or debounced overview refresh.
+  for (let i = 0; i < 8; i += 1) {
+    doc.editText('target', { ranges: [{ from: 3 + i, to: 3 + i, insert: 'a' }] });
+    const next = doc.getSnapshot();
+    assert.equal(hasPairingOverviewChange(prev, next), false, `linked target keystroke ${i} must not trigger immediate overview`);
+    assert.equal(shouldDebouncePairingOverview(prev, next), false, `linked target keystroke ${i} must not schedule debounced overview`);
+    prev = next;
+  }
+  assert.equal(overviewCalls, 0);
+
+  // Confirming and then editing source makes the unit stale once; subsequent keystrokes in that stale unit stay silent.
+  const confirmed = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  confirmed.editText('source', '第一段。\n\n第二段。\n\n第三段。');
+  confirmed.editText('target', 'First.\n\nSecond.\n\nThird.');
+  assert.equal(confirmed.confirmOrder(confirmed.getSnapshot().draft), true);
+  const confirmedSession = projection(confirmed.getSnapshot().draft).session;
+  let confirmedOverviewCalls = 0;
+  const origConfirmedOverview = confirmedSession.overview.bind(confirmedSession);
+  confirmedSession.overview = () => { confirmedOverviewCalls += 1; return origConfirmedOverview(); };
+  prev = confirmed.getSnapshot();
+  confirmed.editText('source', { ranges: [{ from: 1, to: 1, insert: '甲' }] });
+  let next = confirmed.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), true, 'transitioning a confirmed unit to stale must refresh overview');
+  assert.equal(pairingOverviewSummary(next.draft).unresolved, 1);
+  const callsAfterStale = confirmedOverviewCalls;
+  prev = next;
+
+  confirmed.editText('source', { ranges: [{ from: 2, to: 2, insert: '乙' }] });
+  next = confirmed.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), false, 'further typing inside an already-stale linked unit must not re-scan overview');
+  assert.equal(shouldDebouncePairingOverview(prev, next), false);
+  assert.equal(confirmedOverviewCalls, callsAfterStale);
+  confirmed.dispose();
+
+  // Unlinked document: typing 'T' after trailing blank line ("One.\n\n") starts paragraph 2 and must schedule refresh (proposed 0 -> 2).
+  const unlinked = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  unlinked.editText('source', '甲。\n\n乙。');
+  unlinked.editText('target', 'One.\n\n');
+  prev = unlinked.getSnapshot();
+  assert.equal(pairingOverviewSummary(prev.draft).proposed, 0);
+  unlinked.editText('target', { ranges: [{ from: 6, to: 6, insert: 'T' }] });
+  next = unlinked.getSnapshot();
+  assert.equal(shouldDebouncePairingOverview(prev, next), true, 'typing first char of new unlinked target paragraph must schedule overview refresh');
+  assert.equal(pairingOverviewSummary(next.draft).proposed, 2);
+
+  // Source typing inside an existing unlinked paragraph must not schedule target-driven overview debounce.
+  prev = next;
+  unlinked.editText('source', { ranges: [{ from: 1, to: 1, insert: '字' }] });
+  next = unlinked.getSnapshot();
+  assert.equal(hasPairingOverviewChange(prev, next), false);
+  assert.equal(shouldDebouncePairingOverview(prev, next), false);
+
+  doc.dispose();
+  unlinked.dispose();
+});
+
+test('computeReviewAttention and its triggers cover closed-panel badge, askedToCheck clear, quickReply, and 2000-char isLong boundary', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  const p = '今汐在今州城巡查共鸣异常。'.repeat(65);
+  doc.editText('source', `${p}\n\n${p}\n\n${p}`);
+  doc.editText('target', 'One.\n\nTwo.\n\nThree.\n\nFour.');
+  const snap = doc.getSnapshot();
+  const baseOpts = {
+    consistencyState: null,
+    scanRetry: 0,
+    termbaseEntries: [],
+    lookupMatches: [],
+    askedToCheck: null,
+  };
+
+  // Before the user opens review, badge shows 1 while editor mismatch notice stays hidden.
+  assert.deepEqual(computeReviewAttention(doc, snap, baseOpts), {
+    count: 1,
+    manualSplits: 0,
+    manualDetail: null,
+  });
+
+  // Once the user asks to check this draft info, mismatch notice shows paragraph counts when closed.
+  const askedInfo = projection(snap.draft).info;
+  const asked = computeReviewAttention(doc, snap, { ...baseOpts, askedToCheck: askedInfo });
+  assert.deepEqual(asked, {
+    count: 1,
+    manualSplits: 1,
+    manualDetail: { kind: 'counts', sp: 3, tp: 4 },
+  });
+
+  // Typing after askedToCheck invalidates `askedInfo` immediately so the mismatch banner collapses without waiting.
+  doc.editText('target', { ranges: [{ from: 0, to: 0, insert: '!' }] });
+  const afterType = doc.getSnapshot();
+  assert.equal(shouldImmediateReviewAttention(snap, afterType, askedInfo), true);
+  assert.deepEqual(computeReviewAttention(doc, afterType, { ...baseOpts, askedToCheck: askedInfo }), {
+    count: 1,
+    manualSplits: 0,
+    manualDetail: null,
+  });
+
+  // Crossing the 2,000-char isLong boundary or changing quickReply triggers immediate badge recomputation.
+  const border = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  border.editText('source', '甲'.repeat(2000));
+  const at2000 = border.getSnapshot();
+  border.editText('source', { ranges: [{ from: 2000, to: 2000, insert: '乙' }] });
+  const at2001 = border.getSnapshot();
+  assert.equal(shouldImmediateReviewAttention(at2000, at2001, null), true, 'crossing isLong boundary must recompute immediately');
+  assert.equal(
+    shouldImmediateReviewAttention({ ...at2000, quickReply: { kind: 'llm', direction: 'en', dictionaryMiss: false, requestId: null } }, at2000, null),
+    true,
+    'quickReply transitions must recompute immediately',
+  );
+  assert.equal(shouldDebounceReviewAttention(at2000, at2001, null), false, 'blank-target typing without active checks stays silent in debounce');
+
+  doc.dispose();
+  border.dispose();
+});
+
+test('syncSettledSlice and canRevealSemanticShortcut prevent freed-session leaks and j/k bleed across document replacement', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
+  doc.editText('source', '今汐在今州。');
+  doc.editText('target', 'Jinhsi in Jinzhou.');
+
+  // Load a second document (epoch 1), edit it so it holds a live native session, and close the review panel.
+  load(doc, { source: '椿在黑海岸。', target: 'Camellya at the Black Shores.', direction: 'en', alignments: null });
+  doc.editText('target', 'Camellya at the Black Shores!');
+  const epoch1 = doc.getSnapshot();
+  assert.ok(summary(epoch1.draft), 'active draft holds a live native session');
+  let settled = syncSettledSlice({ snap: epoch1, value: epoch1, active: true }, epoch1, false, s => s, Object.is);
+  assert.equal(settled.active, false);
+  assert.equal(settled.snap, epoch1);
+
+  // Undo back past the replacement and edit to drop epoch1 from redo future, freeing epoch1.draft's native session.
+  doc.undo();
+  doc.undo();
+  doc.editText('source', '长离在乘霄山。');
+  const liveAfterRelease = doc.getSnapshot();
+  assert.notEqual(liveAfterRelease.documentEpoch, epoch1.documentEpoch);
+  assert.throws(() => projection(epoch1.draft).overview, /freed/u, 'evicted document draft must hold a freed native session');
+  assert.ok(summary(liveAfterRelease.draft), 'current document draft must hold a live native session');
+
+  // While closed, syncSettledSlice does not call `read` and never touches freed epoch1.draft.
+  let readCalls = 0;
+  const stillClosed = syncSettledSlice(settled, liveAfterRelease, false, s => { readCalls += 1; return s; }, Object.is);
+  assert.equal(stillClosed, settled);
+  assert.equal(readCalls, 0);
+
+  // Even if the frozen snapshot held placed issues from epoch 1, j/k while closed cannot open the list for the new epoch.
+  const staleWithPlaced = { ...epoch1, semantic: { ...epoch1.semantic, placed: [{ id: 'old-p1' }] } };
+  assert.equal(canRevealSemanticShortcut(staleWithPlaced, doc), false);
+
+  // Reopening the panel synchronously aligns to the live epoch on the first active render with zero reads on epoch1.draft.
+  settled = syncSettledSlice(settled, liveAfterRelease, true, s => { readCalls += 1; return s; }, Object.is);
+  assert.equal(readCalls, 1);
+  assert.equal(settled.active, true);
+  assert.equal(settled.snap, liveAfterRelease);
+  assert.equal(settled.value, liveAfterRelease);
+  assert.doesNotThrow(() => projection(settled.value.draft).overview, 'reopened panel immediately reads the live session');
+  assert.throws(() => projection(epoch1.draft).overview, /freed/u, 'freed draft session must remain untouched without reopening');
+
+  // Active panel across another replacement also aligns synchronously to the new epoch.
+  load(doc, { source: '守岸人在泰缇斯。', target: 'Shorekeeper in Tethys.', direction: 'en', alignments: null });
+  const epochNext = doc.getSnapshot();
+  assert.notEqual(epochNext.documentEpoch, settled.snap.documentEpoch);
+  const aligned = syncSettledSlice(settled, epochNext, true, s => s, Object.is);
+  assert.equal(aligned.snap, epochNext);
+  assert.equal(aligned.value, epochNext);
+
+  doc.dispose();
 });

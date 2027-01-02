@@ -11,13 +11,12 @@ import { hasTargetContent as draftHasTargetContent, projection, summary } from '
 import { createAutoScan, prepareEditorKernel, retainSharedTextKernelClient, warmupTextKernel } from '../../lib/structure-worker-client';
 import { liveReferences, selectionReferences } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
-import { findingVerdictCounts } from '../../lib/review-navigation.js';
 import { scalarToUtf16 } from '../../lib/review-report.js';
 import { msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/text-offsets.js';
-import { isLong, openTermPlaces, sessionReviewFeatures, termSegments } from '../../lib/long-review';
-import { judgedReport, structureSummary, structureViews } from '../../lib/structure-layer';
+import { isLong, sessionReviewFeatures, termSegments } from '../../lib/long-review';
+import { judgedReport, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
   CAPABILITY_PROMPT_REFERENCES,
@@ -34,7 +33,6 @@ import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
 import { isSelfHosted } from '../../lib/ui-runtime';
 import { resolveTmAutoReuseBasisFromRuntime, tmDisplayMatchBasis } from '../../lib/tm-live-provenance';
 import { semanticMsg } from '../../lib/semantic-messages';
-import type { ManualAttentionDetail } from './semantic-workbench';
 import {
   createWorkbenchController,
   currentSubtitleQaView,
@@ -44,7 +42,15 @@ import {
 } from '../../lib/workbench-controller';
 import { defaultSrtQaPreset } from '../../lib/structured-formats';
 import { shallowEqual, useSettledSlice, useWorkbenchSelector } from '../../lib/use-workbench-selector';
-import { hasNonTypingReviewChange, selectWorkspaceCore } from '../../lib/workbench-selector';
+import {
+  computeReviewAttention,
+  hasNonTypingReviewChange,
+  sameReviewAttention,
+  selectWorkspaceCore,
+  shouldDebounceReviewAttention,
+  shouldImmediateReviewAttention,
+  type ReviewAttention,
+} from '../../lib/workbench-selector';
 import { captureSegmentRowSnapshotStamp, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
 import { scalarOffset, type Draft, type PairView, type TranslationPart, type PendingStructuredImport, type PendingWorkfile, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import {
@@ -147,11 +153,9 @@ function useWorkspaceHighlights(
   return { ...(quick ? EMPTY_HIGHLIGHTS : highlights), highlightsDraftRef };
 }
 
-/**
- * Computes the integer review badge count without re-rendering `OpenWorkspace` on keystrokes.
- * React bails out when the integer count is unchanged, and large-manuscript keystrokes debounce.
- */
-function useReviewBadgeCount(
+const EMPTY_ATTENTION: ReviewAttention = { count: 0, manualSplits: 0, manualDetail: null };
+
+function useReviewAttention(
   doc: WorkbenchController,
   options: {
     quick: boolean;
@@ -159,36 +163,20 @@ function useReviewBadgeCount(
     scanRetry: number;
     termbaseEntries: readonly TermbaseEntry[];
     lookupMatches: OfficialTermIndex['terms'];
-    panelAttention: { manualSplits: number; openPlaces: number };
+    askedToCheck: object | null;
   },
-): number {
-  const { quick, consistencyState, scanRetry, termbaseEntries, lookupMatches, panelAttention } = options;
-  const count = useSettledSlice(doc, snap => {
-    if (quick) return 0;
-    const { draft, reports, choices, imported, phase, structure, semantic, basis, capabilities } = snap;
-    const latest = reports.at(-1) ?? null;
-    const longDoc = isLong(draft);
-    const subtitleQaView = currentSubtitleQaView(snap);
-    const layer1Summary = Object.keys(structure.results).length ? structureSummary(structureViews(draft, structure)) : { findings: 0, omitted: 0 };
-    const scanLive = consistencyState !== null && consistencyState.status === 'ready'
-      && isSegmentRowSnapshotCurrent(snap, consistencyState) && consistencyState.scanRetry === scanRetry
-      && consistencyState.termbaseEntries === termbaseEntries && consistencyState.lookupMatches === lookupMatches;
-    const actionableShort = !longDoc && latest ? findingVerdictCounts(judgedReport(latest.report).report.findings).actionable : 0;
-    const pendingChoices = choices.length ? reviewSelection({ draft, choices, reports, imported, phase }).reconciled.filter(item => item.status === 'pending').length : 0;
-    const termAttention = longDoc && semantic.long.records.length ? openTermPlaces(termSegments(semantic.long, { draft, basis, features: sessionReviewFeatures(capabilities) })) : 0;
-    return (subtitleQaView.status === 'ready' ? subtitleQaView.data.findings.length : 0)
-      + layer1Summary.findings + layer1Summary.omitted + (scanLive ? consistencyState.result.issues.length : 0)
-      + actionableShort + pendingChoices + panelAttention.manualSplits + panelAttention.openPlaces + termAttention;
-  }, {
+): ReviewAttention {
+  const { quick, consistencyState, scanRetry, termbaseEntries, lookupMatches, askedToCheck } = options;
+  const attention = useSettledSlice(doc, snap => (quick ? EMPTY_ATTENTION : computeReviewAttention(doc, snap, {
+    consistencyState, scanRetry, termbaseEntries, lookupMatches, askedToCheck,
+  })), {
     active: !quick,
-    deps: [quick, consistencyState, scanRetry, termbaseEntries, lookupMatches, panelAttention.manualSplits, panelAttention.openPlaces],
-    immediate: hasNonTypingReviewChange,
-    shouldDebounce: (p, n) => n.draft !== p.draft && (
-      n.choices.length > 0 || Object.keys(n.structure.results).length > 0
-      || n.semantic.long.records.length > 0 || n.subtitleQa.phase === 'ready' || consistencyState !== null
-    ),
+    isEqual: sameReviewAttention,
+    deps: [quick, consistencyState, scanRetry, termbaseEntries, lookupMatches, askedToCheck],
+    immediate: (p, n) => shouldImmediateReviewAttention(p, n, askedToCheck),
+    shouldDebounce: (p, n) => shouldDebounceReviewAttention(p, n, consistencyState),
   });
-  return quick ? 0 : count;
+  return quick ? EMPTY_ATTENTION : attention;
 }
 
 function ContextPopoverBridge({
@@ -300,17 +288,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const [editorLayout, setEditorLayout] = useState<'split' | 'stacked'>('split');
   const [inspectorTab, setInspectorTab] = useState<'review' | 'terms' | 'memory'>('review');
   const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
-  // What only the review panel computes: parts to split by hand and long-document places still to handle.
-  const [panelAttention, setPanelAttention] = useState<{ manualSplits: number; openPlaces: number; manualDetail: ManualAttentionDetail }>({ manualSplits: 0, openPlaces: 0, manualDetail: null });
-  const reportAttention = useCallback((manualSplits: number, openPlaces: number, manualDetail: ManualAttentionDetail = null) => {
-    setPanelAttention(prev => prev.manualSplits === manualSplits && prev.openPlaces === openPlaces && prev.manualDetail === manualDetail
-      ? prev : { manualSplits, openPlaces, manualDetail });
-  }, []);
   const [askedToCheck, setAskedToCheck] = useState<object | null>(null);
-  const showMismatch = useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) => {
-    if (quick || panelAttention.manualSplits === 0) return false;
-    return doc.holdsFinishedTranslation() || (askedToCheck !== null && summary(s.draft)?.info === askedToCheck);
-  }, [doc, quick, panelAttention.manualSplits, askedToCheck]));
   if (inspectorOpen.epoch !== documentEpoch) {
     const snap = doc.getSnapshot();
     setInspectorOpen({
@@ -397,9 +375,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const handleEditorScroll = useCallback((origin: 'source' | 'target', ratio: number) => {
     if (!syncScroll || syncSuspended.current) return;
     const [owner, follower] = origin === 'source' ? [sourceEditor, targetEditor] : [targetEditor, sourceEditor];
-    const draft = doc.getSnapshot().draft;
-    const view = summary(draft);
-    const reading = view?.info.linked ? owner.current?.reading({ ...draft, session: view.session, info: view.info }, origin) : undefined;
+    const view = summary(doc.getSnapshot().draft);
+    const reading = view?.info.linked ? owner.current?.reading({ session: view.session, info: view.info }, origin) : undefined;
     follower.current?.setScrollRatio(ratio, reading);
   }, [doc, syncScroll]);
 
@@ -449,7 +426,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const [consistencyState, setConsistencyState] = useState<ConsistencyScanState>(null);
   const [scanRetry, setScanRetry] = useState(0);
   const retryScan = useCallback(() => { setScanRetry(n => n + 1); }, []);
-  const lastPreset = useRef(subtitleQaPreset);
   const lastRetry = useRef(scanRetry);
   const [scheduleSubtitle] = useState(createAutoScan);
   const [scheduleConsistency] = useState(createAutoScan);
@@ -462,17 +438,27 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     }
   }, [quick, structuredFormat, longDocument]);
 
+  const reviewPanelOpen = !quick && reviewOpen && inspectorTab === 'review';
+  const srtOpen = !quick && structuredFormat?.kind === 'srt';
+
+  // Run SRT QA once on import/document replacement so the closed review badge reflects initial timing/CPS issues,
+  // and subscribe to live draft typing only while the review panel is open.
   useEffect(() => {
-    if (quick || structuredFormat?.kind !== 'srt') return;
-    const changedPreset = lastPreset.current !== subtitleQaPreset;
-    lastPreset.current = subtitleQaPreset;
-    let cancel = scheduleSubtitle(signal => doc.runSubtitleQa({ signal }), changedPreset ? 0 : undefined);
+    if (!srtOpen) return;
+    const snap = doc.getSnapshot();
+    const initialScanNeeded = snap.subtitleQa.structuredFormat !== structuredFormat
+      || snap.subtitleQa.documentEpoch !== documentEpoch;
+    if (!reviewPanelOpen && !initialScanNeeded) return;
+    let cancel = currentSubtitleQaView(snap).status === 'ready'
+      ? () => {}
+      : scheduleSubtitle(signal => doc.runSubtitleQa({ signal }), 0);
+    if (!reviewPanelOpen) return () => { cancel(); };
     const unsubscribe = doc.subscribeSelector(s => s.draft, () => {
       cancel();
       cancel = scheduleSubtitle(signal => doc.runSubtitleQa({ signal }));
     });
     return () => { unsubscribe(); cancel(); };
-  }, [scheduleSubtitle, quick, doc, structuredFormat, documentEpoch, subtitleQaPreset]);
+  }, [scheduleSubtitle, srtOpen, reviewPanelOpen, doc, structuredFormat, documentEpoch, subtitleQaPreset]);
 
   useEffect(() => {
     if (!shouldScheduleConsistency) return;
@@ -822,14 +808,15 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     downloadFile(out.filename, out.content, out.mimeType);
   }, [doc]);
 
-  const reviewBadgeCount = useReviewBadgeCount(doc, {
+  const reviewAttention = useReviewAttention(doc, {
     quick,
     consistencyState,
     scanRetry,
     termbaseEntries: termbase.termbaseEntries,
     lookupMatches,
-    panelAttention,
+    askedToCheck,
   });
+  const reviewBadgeCount = reviewAttention.count;
 
   const { setTermbaseOpen } = termbase;
   const { setTmOpen } = tm;
@@ -1144,8 +1131,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={onSubmit}
           reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
-          manualSplits={showMismatch ? panelAttention.manualSplits : 0}
-          manualDetail={showMismatch ? panelAttention.manualDetail : null}
+          manualSplits={reviewAttention.manualSplits}
+          manualDetail={reviewAttention.manualDetail}
           onToggleReview={onToggleReview}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
           onTranslate={translateAll}
@@ -1164,7 +1151,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         />
         {!quick && <WorkspaceInspector
           lang={lang} doc={doc} pool={pool} inspectorTab={activeTab}
-          open={reviewOpen} onReveal={onRevealInspector} onAttentionChange={reportAttention}
+          open={reviewOpen} onReveal={onRevealInspector}
           onSelectTab={selectInspectorTab} reviewBadgeCount={reviewBadgeCount}
           validInput={validInput} reviewsClosed={reviewsClosed}
           consistencyState={consistencyState} scanRetry={scanRetry} retryScan={retryScan}

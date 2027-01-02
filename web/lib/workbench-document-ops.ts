@@ -15,7 +15,7 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { markSessionMutated, openSession, query, replayText, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
+import { markSessionMutated, openSession, query, replayText, groupWrites, type Splice, type ManuscriptSessionHandle, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
   hasSourceContent, hasSourceText, hasTargetContent, hasTargetText,
   project, projection, readLiveText, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
@@ -123,12 +123,34 @@ export function replacements(before: Draft, next: Draft, ranges?: DraftEditSplic
   return edits.reverse();
 }
 
+function mapEditsToUtf16(session: ManuscriptSessionHandle, edits: readonly Splice[]) {
+  const out = new Array<{ side: 'source' | 'target'; from_u16: number; to_u16: number; text: string }>(edits.length);
+  for (const side of ['source', 'target'] as const) {
+    const idx: number[] = [];
+    const coords: number[] = [];
+    for (let i = 0; i < edits.length; i += 1) {
+      const e = edits[i]!;
+      if (e.side === side) { idx.push(i); coords.push(e.start, e.end); }
+    }
+    if (!idx.length) continue;
+    const mapped = session.mapCoords(side, 'scalar_to_utf16', coords);
+    for (let j = 0; j < idx.length; j += 1) {
+      const i = idx[j]!;
+      out[i] = { side, from_u16: mapped[j * 2]!, to_u16: mapped[j * 2 + 1]!, text: edits[i]!.text };
+    }
+  }
+  return out;
+}
+
 export function writeDraft(host: WorkbenchHost, next: Draft, ranges?: DraftEditSplices) {
   const before = host.getState().draft;
   const edits = replacements(before, next, ranges);
   if (edits.length) {
+    const utf16 = mapEditsToUtf16(host.session, edits);
     groupWrites(host.session);
-    project(next, host.session, host.session.editBatch(edits), projection(before).restoredProtection);
+    const step = host.session.editBatch(edits);
+    if (!step.utf16_splices?.length) step.utf16_splices = utf16;
+    project(next, host.session, step, projection(before).restoredProtection);
   } else shareProjection(before, next);
   const splices = {
     source: rangesOf(edits.filter(e => e.side === 'source')),
@@ -313,11 +335,15 @@ export function editText(
     && (typing.end === e.start || typing.end === e.end);
   if (!adjacent) host.endTyping();
   const group = adjacent && typing?.group || (single && (e.inferred || e.start !== e.end) ? {} : undefined);
+  const utf16 = !direct && !ime
+    ? (raw ? raw.map(r => ({ side: r.side, from_u16: r.start, to_u16: r.end, text: r.text })) : mapEditsToUtf16(session, edits))
+    : undefined;
   groupWrites(session, group);
   const step = raw ? raw.length === 1 && !e.transfer
     ? session.editUtf16(side, raw[0].start, raw[0].end, e.text, { coalesce: !!adjacent && !group, pasted: e.pasted })
     : session.editBatch(raw, false, 'utf16')
     : session.editBatch(edits);
+  if (utf16?.length && !step.utf16_splices?.length) step.utf16_splices = utf16;
   if (side === 'source' && beforeHasSource && !unchangedText && state.workspaceMode === 'manuscript'
     && (!step.stats.source_non_ws_chars || replacedSource)) next.direction = null;
   project(next, session, step, projection(from).restoredProtection);

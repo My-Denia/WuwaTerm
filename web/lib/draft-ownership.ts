@@ -17,7 +17,8 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   let digest: string | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
-    session, info, stats, windows, replayed, utf16: step?.utf16_splices, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
+    session, info, stats, windows, replayed, utf16: step?.utf16_splices, step: step?.step_id ?? 0,
+    structural: step ? step.delta.structural_change : true, review: step?.review, restoredProtection,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
     get digest() { return digest ??= session.stateDigest(); },
     get overview() { return overview ??= session.overview(); },

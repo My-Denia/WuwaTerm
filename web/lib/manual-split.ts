@@ -106,6 +106,11 @@ export function mergeParagraphs(text: string, gapStart: ScalarOffset, gapEnd: Sc
   };
 }
 
+export type ManualAttentionDetail =
+  | { kind: 'counts'; sp: number; tp: number }
+  | { kind: 'order'; n: number }
+  | null;
+
 /** Counts for the manual-split hint of one pair. */
 export function pairShape(source: string, target: string, pair: Pair): PairShape {
   const s = splitLayout(source, pair.source);
@@ -119,6 +124,20 @@ export function pairShape(source: string, target: string, pair: Pair): PairShape
     sourceLength: pair.source.core_end - pair.source.core_start,
     targetLength: pair.target.core_end - pair.target.core_start,
   };
+}
+
+export function manualSplitDetail(
+  draft: { source: string; target: string },
+  manualPairs: readonly { pair: Pair; manualReason?: string }[],
+): ManualAttentionDetail {
+  if (!manualPairs.length) return null;
+  const orderCrossedCount = manualPairs.filter(v => v.manualReason === 'order_crossed').length;
+  if (orderCrossedCount > 0 && orderCrossedCount === manualPairs.length) return { kind: 'order', n: orderCrossedCount };
+  if (manualPairs.length === 1) {
+    const sh = pairShape(draft.source, draft.target, manualPairs[0]!.pair);
+    if (sh.sourceParagraphs !== sh.targetParagraphs) return { kind: 'counts', sp: sh.sourceParagraphs, tp: sh.targetParagraphs };
+  }
+  return null;
 }
 
 /**

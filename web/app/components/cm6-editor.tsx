@@ -29,16 +29,12 @@ import {
 } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
 import { projection, summary } from '../../lib/draft-ownership';
+import type { ManuscriptSessionHandle } from '../../lib/ownership';
 import { scalarOffset } from '../../lib/workbench-model';
-import {
-  cutText, cutType,
-  offsets,
-  utf16ToScalar,
-  type RawChange,
-} from '../../lib/text-offsets.js';
-import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
+import { cutText, cutType, type RawChange } from '../../lib/text-offsets.js';
 import type { LineEnding, ScalarOffset, Span } from '../../lib/workbench-model';
 import type { EditorSurfaceProps, EditorHighlight, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
+import { resolveCm6Highlights, resolveCm6Span, scalarToUtf16InSession } from './workspace/workspace-highlights';
 
 export type Cm6HandoffState = {
   focused: boolean;
@@ -162,42 +158,25 @@ const markedText = ViewPlugin.fromClass(class {
   }
 }, { decorations: plugin => plugin.decorations });
 
-function buildDecorations(text: string, docLength: number, highlights?: readonly EditorHighlight[] | null): DecorationSet {
-  if (!highlights || highlights.length === 0 || docLength === 0) return Decoration.none;
-  const at = offsets(text);
-  const ranges: Range<Decoration>[] = [];
-  for (let i = 0; i < highlights.length; i += 1) {
-    const item = highlights[i]!;
-    if (item.start < 0 || item.start >= item.end || item.end > at.length) continue;
-    const from = at.unit(item.start);
-    const to = at.unit(item.end);
-    if (item.expectedText !== undefined && text.slice(from, to) !== item.expectedText) continue;
-    const isTermHighlight = item.kind === 'term-verified' || item.kind === 'term-conflict' || item.kind === 'term-review';
-    const attrs: Record<string, string> = {
-      'data-hl-kind': item.kind,
-      'data-hl-index': String(i),
-      ...(item.title ? { title: item.title } : {}),
-    };
-    ranges.push(
-      Decoration.mark({
-        class: isTermHighlight
-          ? `cm-wt-hl cm-wt-hl-${item.kind} cm-wt-hl-clickable`
-          : `cm-wt-hl cm-wt-hl-${item.kind}`,
-        attributes: attrs,
-      }).range(from, to),
-    );
-  }
-  if (ranges.length === 0) return Decoration.none;
-  return Decoration.set(ranges, true);
+function buildDecorations(cmDoc: EditorState['doc'], session: ManuscriptSessionHandle, side: 'source' | 'target', highlights?: readonly EditorHighlight[] | null): DecorationSet {
+  const resolved = resolveCm6Highlights(cmDoc, session, side, highlights);
+  if (!resolved.length) return Decoration.none;
+  return Decoration.set(resolved.map(({ from, to, index, item }) => {
+    const clickable = item.kind === 'term-verified' || item.kind === 'term-conflict' || item.kind === 'term-review';
+    return Decoration.mark({
+      class: clickable ? `cm-wt-hl cm-wt-hl-${item.kind} cm-wt-hl-clickable` : `cm-wt-hl cm-wt-hl-${item.kind}`,
+      attributes: { 'data-hl-kind': item.kind, 'data-hl-index': String(index), ...(item.title ? { title: item.title } : {}) },
+    }).range(from, to);
+  }), true);
 }
 
 // CodeMirror indexes rendered line heights, including wrapped paragraphs.
 // Partial selections use their portion of the line. No mirrored DOM or
 // off-screen measurement is needed.
-function readingBounds(view: EditorView, text: string, [a, b]: [number, number]) {
-  const start = scalarToUtf16(text, a);
-  const end = scalarToUtf16(text, b);
-  if (start === null || end === null || start >= end || end > view.state.doc.length) return null;
+function readingBounds(view: EditorView, session: ManuscriptSessionHandle, side: 'source' | 'target', [a, b]: [number, number]) {
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || a >= b || b > session.textLen(side)) return null;
+  const [start, end] = session.mapCoords(side, 'scalar_to_utf16', [a, b]);
+  if (start >= end || end > view.state.doc.length) return null;
   const y = (pos: number, last: boolean) => {
     const line = view.lineBlockAt(last ? pos - 1 : pos);
     return view.documentPadding.top + line.top + line.height * (pos - line.from) / Math.max(1, line.length);
@@ -295,11 +274,7 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
   const reset = useRef(props.resetSignal);
   const createEditorState = useRef<() => EditorState>(null);
   const { doc, side } = props;
-  const currentText = useCallback(() => doc.getSnapshot().draft[side], [doc, side]);
-  const point = useCallback((pos: number) => {
-    const { session } = projection(doc.getSnapshot().draft);
-    return scalarOffset(session.isBmp(side) ? pos : session.utf16ToScalar(side, pos));
-  }, [doc, side]);
+  const point = useCallback((pos: number) => scalarOffset(projection(doc.getSnapshot().draft).session.utf16ToScalar(side, pos)), [doc, side]);
   const selected = useCallback((from: number, to: number) => {
     if (from === to || composingActiveRef.current) return null;
     const start = point(from), end = point(to);
@@ -308,7 +283,7 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
   const composingActiveRef = useRef(false);
   const suppressScroll = useRef(false);
   const suppressRaf = useRef<number | null>(null);
-  const pendingCaretRef = useRef<{ offset: ScalarOffset; expectedText?: string; baseText: string } | null>(null);
+  const pendingCaretRef = useRef<{ offset: ScalarOffset; expectedText?: string; baseRev: number } | null>(null);
 
   const captureViewSnapshot = useCallback((view: EditorView | null): Cm6HandoffState | null => {
     if (!view || composingActiveRef.current) return null;
@@ -352,9 +327,12 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
     let submitting = false;
     const submit = (changes: ChangeSet, pasted = false, cut = false, ime = false) => {
       const ranges: RawChange[] = [];
+      const session = ime ? projection(doc.getSnapshot().draft).session : null;
       changes.iterChanges((from, to, _a, _b, inserted) => {
         const insert = inserted.toString();
-        if (!ime || currentText().slice(from, to) !== insert) ranges.push({ from, to, insert });
+        if (ime && session && to - from === insert.length
+          && (from === to || session.readSlice(side, session.utf16ToScalar(side, from), session.utf16ToScalar(side, to)) === insert)) return;
+        ranges.push({ from, to, insert });
       });
       if (!ranges.length) return;
       submitting = true;
@@ -412,7 +390,7 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
       generation++;
       transfer = pastedEol = undefined;
       return EditorState.create({
-        doc: currentText(),
+        doc: doc.getSnapshot().draft[side],
         extensions: [
           EditorView.lineWrapping,
           drawSelection(),
@@ -496,14 +474,12 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
       s => ({ draft: s.draft, rev: side === 'source' ? s.sourceRevision : s.targetRevision, reset: s.resetSignal }),
       (nextSlice, beforeSlice) => {
         if (submitting || nextSlice.reset !== reset.current || nextSlice.rev === beforeSlice.rev) return;
-        const state = doc.getSnapshot();
         const next = nextSlice.draft;
         const before = beforeSlice.draft;
         const receipt = summary(next);
         const prev = summary(before);
         const sameSession = prev && receipt && receipt.session === prev.session;
         const native = sameSession && receipt !== prev && receipt.utf16?.filter(e => e.side === side);
-        const edits = sameSession && state.editorSplices?.base === before ? state.editorSplices.edits.filter(e => e.side === side) : undefined;
         const u16Key = side === 'source' ? 'source_utf16' : 'target_utf16';
         const length = prev ? prev.stats[u16Key] : before[side].length;
         const nextLength = receipt ? receipt.stats[u16Key] : next[side].length;
@@ -513,11 +489,6 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
           for (const { from_u16: from, to_u16: to, text: insert } of native) {
             if (!(0 <= from && from <= to && to <= changes.newLength)) { changes = undefined; break; }
             changes = changes.compose(ChangeSet.of({ from, to, insert }, changes.newLength));
-          }
-        } else if (edits?.length) {
-          const at = offsets(before[side]);
-          if (edits.every(e => 0 <= e.start && e.start <= e.end && e.end <= at.length)) {
-            changes = ChangeSet.of(edits.map(e => ({ from: at.unit(e.start), to: at.unit(e.end), insert: e.text })).reverse(), length);
           }
         }
         if (changes?.newLength !== nextLength) changes = ChangeSet.of({ from: 0, to: length, insert: next[side] }, length);
@@ -587,8 +558,9 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
 
     const handoff = latest.current.consumeInitialHandoff?.() ?? null;
     if (handoff?.selection) {
-      const anchor = scalarToUtf16(currentText(), handoff.selection.anchor);
-      const head = scalarToUtf16(currentText(), handoff.selection.head);
+      const session = projection(doc.getSnapshot().draft).session;
+      const anchor = scalarToUtf16InSession(session, side, handoff.selection.anchor);
+      const head = scalarToUtf16InSession(session, side, handoff.selection.head);
       if (anchor !== null && head !== null) {
         view.dispatch({ selection: EditorSelection.range(anchor, head), annotations: externalSync.of(true) });
       }
@@ -649,9 +621,13 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
       return;
     }
     const pending = pendingCaretRef.current;
-    const pos = pending && (pending.expectedText === undefined || pending.expectedText === currentText())
-      ? scalarToUtf16(currentText(), pending.offset) : null;
-    if (pending && (pos !== null || currentText() !== pending.baseText)) pendingCaretRef.current = null;
+    if (!pending) return;
+    const snap = doc.getSnapshot();
+    const rev = side === 'source' ? snap.sourceRevision : snap.targetRevision;
+    const matchesExpected = pending.expectedText === undefined
+      || (pending.expectedText.length === view.state.doc.length && pending.expectedText === view.state.doc.toString());
+    const pos = matchesExpected ? scalarToUtf16InSession(projection(snap.draft).session, side, pending.offset) : null;
+    if (pos !== null || rev !== pending.baseRev) pendingCaretRef.current = null;
     if (pos === null) return;
     suppressScrollBriefly();
     view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos), annotations: externalSync.of(true) });
@@ -661,10 +637,10 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || props.highlights === null) return;
-    const marks = buildDecorations(currentText(), view.state.doc.length, props.highlights);
+    const marks = buildDecorations(view.state.doc, projection(doc.getSnapshot().draft).session, side, props.highlights);
     if (sameMarks(marks, view.state.field(highlightField))) return;
     view.dispatch({ effects: setHighlightsEffect.of(marks), annotations: externalSync.of(true) });
-  }, [props.resetSignal, props.highlights, currentText]);
+  }, [props.resetSignal, props.highlights, doc, side]);
 
   // Draw the draft after the value above is in the document, and keep it in view until the user scrolls or clicks in
   // the editor. The next translation follows again.
@@ -673,13 +649,13 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const offset = draft ? scalarToUtf16(currentText(), draft.at) : null;
+    const offset = draft ? scalarToUtf16InSession(projection(doc.getSnapshot().draft).session, side, draft.at) : null;
     let decorations: DecorationSet = Decoration.none;
     if (draft && offset !== null) {
       const at = Math.min(offset, view.state.doc.length);
       // A block widget belongs above the line that starts here, else below the line that ends here.
-      const side = view.state.doc.lineAt(at).from === at ? -1 : 1;
-      decorations = Decoration.set(Decoration.widget({ widget: new DraftWidget(draft.text, draftLabel), block: true, side }).range(at));
+      const widgetSide = view.state.doc.lineAt(at).from === at ? -1 : 1;
+      decorations = Decoration.set(Decoration.widget({ widget: new DraftWidget(draft.text, draftLabel), block: true, side: widgetSide }).range(at));
       view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
       if (leading.current) followDraft(view, at);
     } else if (view.state.field(draftField) !== Decoration.none) {
@@ -687,7 +663,7 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
       suppressScrollBriefly();
       view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
     }
-  }, [draft, draftLabel, props.resetSignal, currentText, suppressScrollBriefly]);
+  }, [draft, draftLabel, props.resetSignal, doc, side, suppressScrollBriefly]);
 
   const { disabled, placeholder, describedBy, labelledBy, id } = props;
   useEffect(() => {
@@ -706,11 +682,10 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
     },
     reveal(span: Span) {
       const view = viewRef.current;
-      const text = currentText();
       if (!view) return false;
-      if (!highlightSegments(text, span)) return false;
-      const at = offsets(text);
-      const selection = EditorSelection.range(at.unit(span.start), at.unit(span.end));
+      const range = resolveCm6Span(view.state.doc, projection(doc.getSnapshot().draft).session, side, span);
+      if (!range) return false;
+      const selection = EditorSelection.range(range[0], range[1]);
       suppressScrollBriefly();
       view.contentDOM.focus({ preventScroll: true });
       view.dispatch({ selection, effects: EditorView.scrollIntoView(selection, { y: 'center' }) });
@@ -725,13 +700,15 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
     },
     setCaret(offset: ScalarOffset, expectedText?: string) {
       const view = viewRef.current;
-      const text = currentText();
-      if (!view || (expectedText !== undefined && expectedText !== text)) {
-        pendingCaretRef.current = { offset, expectedText, baseText: text };
+      const snap = doc.getSnapshot();
+      const matchesExpected = expectedText === undefined
+        || (view !== null && expectedText.length === view.state.doc.length && expectedText === view.state.doc.toString());
+      if (!view || !matchesExpected) {
+        pendingCaretRef.current = { offset, expectedText, baseRev: side === 'source' ? snap.sourceRevision : snap.targetRevision };
         return;
       }
       pendingCaretRef.current = null;
-      const pos = scalarToUtf16(text, offset);
+      const pos = scalarToUtf16InSession(projection(snap.draft).session, side, offset);
       if (pos === null) return;
       suppressScrollBriefly();
       view.contentDOM.focus({ preventScroll: true });
@@ -750,23 +727,28 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
     scrollRatio() {
       return readScrollRatio(viewRef.current?.scrollDOM ?? null);
     },
-    reading(doc, side) {
+    reading(manuscript, readingSide) {
       const view = viewRef.current;
-      const text = currentText();
-      if (!doc.info.linked || text !== doc[side] || !view || view.composing || composingActiveRef.current) return;
+      const live = summary(doc.getSnapshot().draft);
+      if (!manuscript.info.linked || live?.info !== manuscript.info || !view || view.composing || composingActiveRef.current) return;
+      if (view.state.doc.length !== live.stats[readingSide === 'source' ? 'source_utf16' : 'target_utf16']) return;
       const top = view.scrollDOM.scrollTop;
       const y = Math.max(0, top - view.documentPadding.top);
       const block = view.lineBlockAtHeight(y);
-      const pos = block.from + Math.floor(block.length * Math.min(1, Math.max(0, y - block.top) / Math.max(1, block.height)));
-      const at = utf16ToScalar(text, pos);
-      if (at === null) return;
-      const pair = doc.session.reading(side, at);
+      let pos = block.from + Math.floor(block.length * Math.min(1, Math.max(0, y - block.top) / Math.max(1, block.height)));
+      if (pos > 0 && pos < view.state.doc.length) {
+        const pair = view.state.doc.sliceString(pos - 1, pos + 1);
+        if (pair.charCodeAt(0) >= 0xd800 && pair.charCodeAt(0) <= 0xdbff
+          && pair.charCodeAt(1) >= 0xdc00 && pair.charCodeAt(1) <= 0xdfff) pos -= 1;
+      }
+      const at = manuscript.session.utf16ToScalar(readingSide, pos);
+      const pair = manuscript.session.reading(readingSide, at);
       if (!pair) return;
-      const bounds = readingBounds(view, text, pair[0]);
+      const bounds = readingBounds(view, manuscript.session, readingSide, pair[0]);
       if (!bounds) return;
       const [a, b] = bounds;
       const fraction = Math.min(1, Math.max(0, (top - a) / Math.max(1, b - a)));
-      return { text: side === 'source' ? doc.target : doc.source, range: pair[1], fraction };
+      return { info: manuscript.info, session: manuscript.session, range: pair[1], fraction };
     },
     setScrollRatio(ratio: number, reading?: ReadingPosition) {
       const view = viewRef.current;
@@ -774,14 +756,15 @@ export const Cm6Editor = memo(forwardRef<Cm6EditorHandle, Cm6EditorProps>(functi
       const scroller = view.scrollDOM;
       const max = scroller.scrollHeight - scroller.clientHeight;
       if (max <= 0) return;
-      const bounds = reading && reading.text === currentText() ? readingBounds(view, reading.text, reading.range) : null;
+      const bounds = reading && summary(doc.getSnapshot().draft)?.info === reading.info
+        ? readingBounds(view, reading.session, side, reading.range) : null;
       const position = bounds && reading ? bounds[0] + (bounds[1] - bounds[0]) * reading.fraction : ratio * max;
       const nextTop = Math.round(Math.max(0, Math.min(max, position)));
       if (Math.abs(scroller.scrollTop - nextTop) < 1) return;
       suppressScrollBriefly();
       scroller.scrollTop = nextTop;
     },
-  }), [suppressScrollBriefly, currentText, selected, captureViewSnapshot]);
+  }), [suppressScrollBriefly, doc, side, selected, captureViewSnapshot]);
 
   return (
     <div

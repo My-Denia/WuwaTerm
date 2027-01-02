@@ -13,7 +13,13 @@ import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import { numberLocale, type UiLanguage } from '../../../lib/ui-language';
 import { usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useSettledSlice, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
-import { selectEditorPaneSnapshot } from '../../../lib/workbench-selector';
+import {
+  hasPairingOverviewChange,
+  pairingOverviewSummary,
+  selectDocumentPromptReference,
+  selectEditorPaneSnapshot,
+  shouldDebouncePairingOverview,
+} from '../../../lib/workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
@@ -60,22 +66,7 @@ const DocumentPromptReferences = memo(function DocumentPromptReferences({ doc, e
   doc: WorkbenchController;
   enabled: boolean;
 }) {
-  const { docRef, stale } = useWorkbenchSelector(
-    doc,
-    (s: WorkbenchSnapshot) => {
-      const ref = s.documentPromptReference;
-      return {
-        docRef: ref,
-        stale: !!ref && (
-          ref.sourceRevision !== s.sourceRevision
-          || ref.targetRevision !== s.targetRevision
-          || ref.sourceText !== s.draft.source
-          || ref.targetText !== s.draft.target
-        ),
-      };
-    },
-    shallowEqual,
-  );
+  const { docRef, stale } = useWorkbenchSelector(doc, selectDocumentPromptReference, shallowEqual);
   if (!enabled || !docRef) return null;
   return (
     <PromptReferencesPanel
@@ -205,13 +196,14 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     header.current.focus({ preventScroll: true });
     header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
   }, [open]);
-  const liveOpenDraft = useWorkbenchSelector(doc, useCallback((snap: WorkbenchSnapshot) => (open ? snap.draft : null), [open]));
-  const collapsed = useSettledSlice(doc, snap => {
-    const { proposed, unresolved, omitted } = projection(snap.draft).overview;
-    return { proposed, unresolved, omitted };
-  }, { active: !open, isEqual: shallowEqual, shouldDebounce: (p, n) => n.draft !== p.draft });
-  const shown = liveOpenDraft;
-  const { proposed, unresolved, omitted } = open && shown ? projection(shown).overview : collapsed;
+  const shown = useWorkbenchSelector(doc, useCallback((snap: WorkbenchSnapshot) => (open ? snap.draft : null), [open]));
+  const collapsed = useSettledSlice(doc, snap => pairingOverviewSummary(snap.draft), {
+    active: !open,
+    isEqual: shallowEqual,
+    immediate: hasPairingOverviewChange,
+    shouldDebounce: shouldDebouncePairingOverview,
+  });
+  const { proposed, unresolved, omitted } = open && shown ? pairingOverviewSummary(shown) : collapsed;
   const busy = disabled;
   type Side = 'source' | 'target';
   type Range = [number, number];

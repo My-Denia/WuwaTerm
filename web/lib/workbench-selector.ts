@@ -1,13 +1,19 @@
 // Pure, React-free shallow equality comparator and narrow selectors for fine-grained workbench subscriptions.
+import type { ConsistencyScanResult, OfficialTermIndex } from './consistency-lqa.ts';
 import { directionOf } from './direction.js';
 import {
   hasSourceContent, hasSourceText, hasTargetContent, hasTargetText, isTranslated, projection, sourceChars, summary,
 } from './draft-ownership.ts';
-import { isLong } from './long-review.ts';
+import { isLong, openTermPlaces, segmentInputs, sessionReviewFeatures, termSegments } from './long-review.ts';
+import { manualSplitDetail, type ManualAttentionDetail } from './manual-split.ts';
 import { basisOf, sameBasis } from './manuscript.js';
+import { findingVerdictCounts } from './review-navigation.js';
+import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from './structure-layer.ts';
+import type { TermbaseEntry } from './termbase.ts';
 import type { Draft } from './workbench-model.ts';
 import type { WorkbenchController, WorkbenchSnapshot } from './workbench-controller.ts';
-import { isRunActive, workPresent } from './workbench-store.ts';
+import { isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp } from './workbench-segment-filter.ts';
+import { currentSubtitleQaView, isRunActive, reviewSelection, workPresent } from './workbench-store.ts';
 import { resumableTranslate } from './workbench-tm-translate.ts';
 
 export function shallowEqual<T>(a: T, b: T): boolean {
@@ -127,5 +133,133 @@ export function selectInspectorState(s: WorkbenchSnapshot) {
     capabilities: s.capabilities, structuredFormat: s.structuredFormat, subtitleQa: s.subtitleQa,
     subtitleQaPresetChoice: s.subtitleQaPresetChoice, documentEpoch: s.documentEpoch,
     segmentPromptReferences: s.segmentPromptReferences, direction: directionOf(s.draft),
+  };
+}
+
+export type ConsistencyScanState = null | (SegmentRowSnapshotStamp & {
+  scanRetry: number;
+  termbaseEntries: readonly TermbaseEntry[];
+  lookupMatches: OfficialTermIndex['terms'];
+} & ({ status: 'ready'; result: ConsistencyScanResult } | { status: 'error' }));
+export type ReviewAttention = { count: number; manualSplits: number; manualDetail: ManualAttentionDetail };
+
+export function syncSettledSlice<T>(
+  settled: { snap: WorkbenchSnapshot; value: T; active: boolean },
+  liveSnap: WorkbenchSnapshot,
+  active: boolean,
+  read: (s: WorkbenchSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean,
+): { snap: WorkbenchSnapshot; value: T; active: boolean } {
+  if (!active) return settled.active ? { ...settled, active: false } : settled;
+  if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch) return settled;
+  const nextVal = read(liveSnap);
+  return { snap: liveSnap, value: isEqual(settled.value, nextVal) ? settled.value : nextVal, active: true };
+}
+
+export function canRevealSemanticShortcut(snapshot: WorkbenchSnapshot, doc: WorkbenchController): boolean {
+  const live = doc.getSnapshot();
+  return live.documentEpoch === snapshot.documentEpoch && live.semantic.placed.length > 0;
+}
+
+export function selectDocumentPromptReference(s: WorkbenchSnapshot) {
+  const docRef = s.documentPromptReference;
+  return {
+    docRef,
+    stale: !!docRef && (docRef.sourceRevision !== s.sourceRevision || docRef.targetRevision !== s.targetRevision),
+  };
+}
+
+export function pairingOverviewSummary(draft: Draft) {
+  const view = projection(draft);
+  const { unlinked, omitted, stale } = view.stats;
+  if (unlinked === omitted && stale === 0) return { proposed: 0, unresolved: 0, omitted };
+  const { proposed, unresolved } = view.overview;
+  return { proposed, unresolved, omitted };
+}
+
+export function hasPairingOverviewChange(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): boolean {
+  if (prev === next) return false;
+  if (prev.documentEpoch !== next.documentEpoch || prev.resetSignal !== next.resetSignal) return true;
+  if (prev.draft === next.draft) return false;
+  const p = summary(prev.draft), n = summary(next.draft);
+  if (!p || !n || p.session !== n.session) return true;
+  const ps = p.stats, ns = n.stats;
+  if (ps.unlinked === ps.omitted && ps.stale === 0 && ns.unlinked === ns.omitted && ns.stale === 0 && ps.omitted === ns.omitted) {
+    return false;
+  }
+  return n.structural
+    || ps.total !== ns.total || ps.linked !== ns.linked || ps.unlinked !== ns.unlinked
+    || ps.stale !== ns.stale || ps.omitted !== ns.omitted
+    || ps.doubt !== ns.doubt || ps.orphans !== ns.orphans || ps.inferred !== ns.inferred
+    || ((ps.stale > 0 || ns.stale > 0) && ps.protected !== ns.protected)
+    || (ps.source_non_ws_chars > 0) !== (ns.source_non_ws_chars > 0)
+    || (ps.target_non_ws_chars > 0) !== (ns.target_non_ws_chars > 0);
+}
+
+export function shouldDebouncePairingOverview(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): boolean {
+  if (prev.draft === next.draft || prev.targetRevision === next.targetRevision) return false;
+  const n = summary(next.draft);
+  return !!n && n.stats.unlinked > n.stats.omitted && n.stats.target_non_ws_chars > 0;
+}
+
+export function shouldImmediateReviewAttention(prev: WorkbenchSnapshot, next: WorkbenchSnapshot, askedToCheck: object | null): boolean {
+  return hasNonTypingReviewChange(prev, next)
+    || prev.quickReply !== next.quickReply
+    || isLong(prev.draft) !== isLong(next.draft)
+    || (askedToCheck !== null && summary(prev.draft)?.info === askedToCheck && summary(next.draft)?.info !== askedToCheck);
+}
+
+export function shouldDebounceReviewAttention(prev: WorkbenchSnapshot, next: WorkbenchSnapshot, consistencyState: ConsistencyScanState): boolean {
+  return next.draft !== prev.draft && (
+    next.choices.length > 0 || Object.keys(next.structure.results).length > 0
+    || next.semantic.placed.length > 0 || next.semantic.long.records.length > 0
+    || currentSubtitleQaView(prev).status === 'ready'
+    || (consistencyState !== null && isSegmentRowSnapshotCurrent(prev, consistencyState))
+    || !!summary(next.draft)?.structural || hasPairingOverviewChange(prev, next)
+    || shouldDebouncePairingOverview(prev, next)
+  );
+}
+
+export function sameReviewAttention(a: ReviewAttention, b: ReviewAttention): boolean {
+  return a.count === b.count && a.manualSplits === b.manualSplits && shallowEqual(a.manualDetail, b.manualDetail);
+}
+
+export function computeReviewAttention(
+  doc: WorkbenchController,
+  snap: WorkbenchSnapshot,
+  { consistencyState, scanRetry, termbaseEntries, lookupMatches, askedToCheck }: {
+    consistencyState: ConsistencyScanState;
+    scanRetry: number;
+    termbaseEntries: readonly TermbaseEntry[];
+    lookupMatches: OfficialTermIndex['terms'];
+    askedToCheck: object | null;
+  },
+): ReviewAttention {
+  const { draft, reports, choices, imported, phase, structure, semantic, basis, capabilities, run } = snap;
+  const latest = reports.at(-1) ?? null;
+  const longDoc = isLong(draft);
+  const subtitleQaView = currentSubtitleQaView(snap);
+  const layer1 = Object.keys(structure.results).length ? structureViews(draft, structure) : [];
+  const layer1Summary = layer1.length ? structureSummary(layer1) : { findings: 0, omitted: 0 };
+  const consistencyIssues = consistencyState?.status === 'ready'
+    && isSegmentRowSnapshotCurrent(snap, consistencyState) && consistencyState.scanRetry === scanRetry
+    && consistencyState.termbaseEntries === termbaseEntries && consistencyState.lookupMatches === lookupMatches
+    ? consistencyState.result.issues.length : 0;
+  const actionableShort = !longDoc && latest ? findingVerdictCounts(judgedReport(latest.report).report.findings).actionable : 0;
+  const pendingChoices = choices.length ? reviewSelection({ draft, choices, reports, imported, phase }).reconciled.filter(item => item.status === 'pending').length : 0;
+  const termAttention = longDoc && semantic.long.records.length ? openTermPlaces(termSegments(semantic.long, { draft, basis, features: sessionReviewFeatures(capabilities) })) : 0;
+  const checkManual = !(doc.canResumeTranslateRun() || (run.kind === 'translate' && isRunActive(run)))
+    && hasSourceContent(draft) && hasTargetContent(draft);
+  const inputs = checkManual || semantic.placed.length > 0 ? segmentInputs(draft).items : null;
+  const openPlaces = semantic.placed.length && inputs ? layerTwoCounts(layerTwoRows(semantic, inputs, layer1)).pending : 0;
+  const manualPairs = checkManual && inputs ? inputs.filter(item => item.pair.status === 'needs_manual_split') : [];
+  const manualSplits = manualPairs.length;
+  const showDetail = manualSplits > 0 && (doc.holdsFinishedTranslation() || (askedToCheck !== null && summary(draft)?.info === askedToCheck));
+  return {
+    count: (subtitleQaView.status === 'ready' ? subtitleQaView.data.findings.length : 0)
+      + layer1Summary.findings + layer1Summary.omitted + consistencyIssues
+      + actionableShort + pendingChoices + manualSplits + openPlaces + termAttention,
+    manualSplits: showDetail ? manualSplits : 0,
+    manualDetail: showDetail ? manualSplitDetail(draft, manualPairs) : null,
   };
 }
