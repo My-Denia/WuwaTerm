@@ -145,6 +145,7 @@ class FuzzyIndex:
     _abbrev: _Postings
     _py_keys: list[str]
     _py_blob: str
+    _py_nul_keys: tuple[str, ...]
     _zh: _Channel
     _zh_ascii: _Channel
     _en: _Channel
@@ -168,14 +169,14 @@ class FuzzyIndex:
                 _add(exact, py_s, idx)
                 if ab := row.pinyin_abbrev:
                     _add(abbrev, ab, idx)
-        zh = _bucketize(zh_g)
-        del zh_g
-        en = _bucketize(en_g)
-        del en_g
+        zh, en = _bucketize(zh_g), _bucketize(en_g)
+        del zh_g, en_g
         py_keys = sorted(exact)
-        py_blob = ("\0" + "\0".join(py_keys) + "\0") if py_keys else ""
+        py_nul = tuple(k for k in py_keys if "\0" in k)
+        blob_keys = [k for k in py_keys if "\0" not in k] if py_nul else py_keys
+        py_blob = ("\0" + "\0".join(blob_keys) + "\0") if blob_keys else ""
         return cls(
-            rows, exact, abbrev, py_keys, py_blob, zh, _filter_channel(zh, _ASCII.search),
+            rows, exact, abbrev, py_keys, py_blob, py_nul, zh, _filter_channel(zh, _ASCII.search),
             en, _filter_channel(en, str.isascii, invert=True), _bucketize(exact),
         )
 
@@ -216,12 +217,10 @@ class FuzzyIndex:
         if not entries or not (text or q):
             return []
         cap, matches = max(1, limit), {}
-        # Maintain the cap-th highest distinct (zh, en) score in O(1) on ties
-        # and O(log cap) amortized on improvements so dynamic pruning stays linear.
+        # Maintain cap-th distinct (zh, en) score in O(1) on ties / O(log cap) amortized.
         top_scores: dict[tuple[str, str], float] = {}
         top_heap: list[tuple[float, tuple[str, str]]] = []
         kth_score = 0.0
-
         # The published Web label contract reads the reason literals at these calls.
         def record(idx: int, score: float, reason: str) -> None:
             nonlocal kth_score
@@ -235,11 +234,13 @@ class FuzzyIndex:
             heapq.heappush(top_heap, (score, pair))
             if len(top_scores) > cap:
                 del top_scores[heapq.heappop(top_heap)[1]]
+            if len(top_heap) > 2 * cap:
+                top_heap[:] = [(s, p) for p, s in top_scores.items()]
+                heapq.heapify(top_heap)
             if len(top_scores) == cap:
                 while top_heap[0][0] != top_scores.get(top_heap[0][1]):
                     heapq.heappop(top_heap)
                 kth_score = top_heap[0][0]
-
         if (exact_val := self._exact.get(q)) is not None:
             for idx in (exact_val,) if isinstance(exact_val, int) else exact_val:
                 record(idx, 100.0, "pinyin")
@@ -253,18 +254,20 @@ class FuzzyIndex:
                     record(idx, 92.0, "pinyin-abbrev")
         if kth_score > 86.0:
             return self._top(matches, cap, kth_score)
-
         if partial:
             blob, exact, qlen = self._py_blob, self._exact, len(q)
+            sub_keys = [k for k in self._py_nul_keys if len(k) > qlen and q in k] if self._py_nul_keys else []
             pos = blob.find(q)
             while pos != -1:
                 end, start = blob.find("\0", pos + qlen), blob.rfind("\0", 0, pos)
                 if pos > start + 1:
-                    val = exact[blob[start + 1 : end]]
-                    for idx in (val,) if isinstance(val, int) else val:
-                        if idx not in matches:
-                            record(idx, 86.0, "pinyin-substring")
+                    sub_keys.append(blob[start + 1 : end])
                 pos = blob.find(q, end + 1)
+            for spelling in sub_keys:
+                val = exact[spelling]
+                for idx in (val,) if isinstance(val, int) else val:
+                    if idx not in matches:
+                        record(idx, 86.0, "pinyin-substring")
             if kth_score > PY_WEIGHT:
                 return self._top(matches, cap, kth_score)
 

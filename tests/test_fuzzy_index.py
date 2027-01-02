@@ -374,3 +374,48 @@ def test_best_first_pruning_preserves_exact_upper_bound_ties_across_buckets():
     idx = FuzzyIndex.build([zh_tie, en_tie, py_near])
     hits = idx.search("abcdefgh", limit=2)
     assert [(h.entry.id, round(h.score, 2)) for h in hits] == [(2, 70.0), (1, 70.0)]
+
+
+def test_kth_heap_stays_bounded_under_repeated_single_pair_upgrades():
+    # 26 rows share one (zh, en) pair with alphabetical prefixes of strictly
+    # decreasing lengths so scores strictly ascend while len(top_scores) < cap.
+    entries = [
+        TermEntry(
+            i, "item", "Item.json", str(i), f"K{i}", "声骸", "Echo",
+            "shouan" + chr(ord("a") + i) + "z" * (25 - i), "",
+        )
+        for i in range(26)
+    ]
+    idx = FuzzyIndex.build(entries)
+    cap = 5
+    max_heap_len = 0
+    real_heappush = heapq.heappush
+
+    def tracking_heappush(heap: list, item: object) -> None:
+        nonlocal max_heap_len
+        real_heappush(heap, item)
+        if len(heap) > max_heap_len:
+            max_heap_len = len(heap)
+
+    with patch("wuwaterm.fuzzy_index.heapq.heappush", side_effect=tracking_heappush):
+        hits = idx.search("shouan", limit=cap)
+
+    assert len(hits) == 1
+    assert (hits[0].entry.id, hits[0].score, hits[0].reason) == (25, 95.5, "pinyin-prefix")
+    assert max_heap_len <= 2 * cap + 1
+
+
+def test_pinyin_substring_handles_embedded_nul_without_corruption():
+    before_nul = TermEntry(1, "item", "A.json", "1", "K1", "守岸前", "BeforeNul", "xxshouan\0zz", "")
+    after_nul = TermEntry(2, "resonator", "RoleInfo.json", "2", "K2", "守岸后", "AfterNul", "xx\0shouan", "")
+    prefix_nul = TermEntry(3, "item", "A.json", "3", "K3", "守岸缀", "PrefixNul", "shouan\0zz", "")
+    normal_sub = TermEntry(4, "item", "A.json", "4", "K4", "守岸常", "NormalSub", "yishouan", "")
+    idx = FuzzyIndex.build([before_nul, after_nul, prefix_nul, normal_sub])
+
+    hits = idx.search("shouan", limit=5)
+    assert [(h.entry.id, h.score, h.reason) for h in hits] == [
+        (3, 94.5, "pinyin-prefix"),
+        (2, 86.0, "pinyin-substring"),
+        (1, 86.0, "pinyin-substring"),
+        (4, 86.0, "pinyin-substring"),
+    ]
