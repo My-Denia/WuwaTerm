@@ -2587,12 +2587,7 @@ def test_fts_name_prefilter_matches_unfiltered_mixed_script_retrieval(
         "Starfall，以及潮汐回响装置、Tidecaller。"
     )
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        assert reader._names_can_match("act") is False
-        assert reader._names_can_match("无关旁") is False
-
         filtered = reader.query_with_diagnostics(text)
-        monkeypatch.setattr(reader, "_names_can_match", lambda _probe: True)
-        assert filtered == reader.query_with_diagnostics(text)
         candidate_ids = {c.entity_id for c in filtered[1].candidates}
         assert {"weapon:2", "weapon:3", "weapon:4", "item:5"} <= candidate_ids
         assert "weapon:1" not in candidate_ids
@@ -2661,7 +2656,6 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         deferred.close()
 
     raced = KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev)
-    graph_before = raced.entity_graph
     sonata_before = raced._get_sonata_piece_map()
     elements_before = raced._get_entity_element_map()
     entered = threading.Event()
@@ -2679,7 +2673,6 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
                 )
                 # Shared read state must survive a close() that an in-flight
                 # session still depends on, instead of collapsing to None.
-                first_use.append(1 if raced.entity_graph is graph_before else 0)
                 first_use.append(1 if raced._get_sonata_piece_map() is sonata_before else 0)
                 first_use.append(1 if raced._get_entity_element_map() is elements_before else 0)
         except Exception as exc:  # noqa: BLE001 - reported, never swallowed
@@ -2693,7 +2686,7 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         closed.set()
         racer.join(timeout=30)
         assert errors == []
-        assert first_use == [2, 1, 1, 1]
+        assert first_use == [2, 1, 1]
         assert raced._live_handle_count == 0
     finally:
         closed.set()

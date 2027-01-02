@@ -1078,10 +1078,9 @@ def test_missing_db_closes_and_releases_version_conn_on_pre_and_post_stat_failur
     assert open_fds_referencing(db_post.name) == []
 
 
-def test_hot_rollback_journal_recovers_on_snapshot_and_exact_lookup_while_ro_stays_ro(tmp_path: Path, sample_db: Path):
-    """DELETE-mode hot -journal auto-recovers on snapshot()/lookup_exact() while 0444 DB stays ?mode=ro."""
+def test_hot_rollback_journal_stays_strictly_readonly_while_clean_ro_db_reads(tmp_path: Path, sample_db: Path):
+    """TermService opens strictly ?mode=ro: never writes hot journals; clean 0444 DB reads normally."""
     expected_svc = TermService(sample_db)
-    expected_commit = expected_svc.metadata().get("source_commit")
     expected_rev = expected_svc.dictionary_identity().revision
     expected_svc.close()
 
@@ -1089,26 +1088,17 @@ def test_hot_rollback_journal_recovers_on_snapshot_and_exact_lookup_while_ro_sta
         "UPDATE terms SET en = 'CorruptedUncommitted', en_norm = 'corrupteduncommitted' WHERE zh = '声骸'",
         "UPDATE metadata SET value = 'crashed-commit' WHERE key = 'source_commit'",
     )
-
-    # Each path must be first to read its own crashed database.
-    for access in ("snapshot", "exact", "warm"):
-        db = shutil.copy2(sample_db, tmp_path / f"hot-journal-{access}.db")
-        with closing(TermService(db)) as service:
-            if access == "warm":
-                service.snapshot()
-                assert service._version_conn is not None
-            journal = _leave_hot_journal(db, update_sql=crash_sql)
-            if access == "exact":
-                result = service.lookup_exact("声骸")
-                assert result.exact is True and result.best is not None
-                assert result.best.entry.en == "Echo"
-                assert service.dictionary_identity().revision == expected_rev
-            else:
-                snap = service.snapshot()
-                assert snap.metadata.get("source_commit") == expected_commit
-                assert snap.dictionary_identity.revision == expected_rev
-                assert any(e.zh == "声骸" and e.en == "Echo" for e in snap.entries)
-            assert not journal.exists()
+    hot_db = shutil.copy2(sample_db, tmp_path / "hot-journal-ro.db")
+    journal = _leave_hot_journal(hot_db, update_sql=crash_sql)
+    db_sha_before = hashlib.sha256(hot_db.read_bytes()).hexdigest()
+    journal_sha_before = hashlib.sha256(journal.read_bytes()).hexdigest()
+    with closing(TermService(hot_db)) as service:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            service.snapshot()
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            service.lookup_exact("声骸")
+    assert hashlib.sha256(hot_db.read_bytes()).hexdigest() == db_sha_before
+    assert hashlib.sha256(journal.read_bytes()).hexdigest() == journal_sha_before
 
     ro_dir = tmp_path / "ro-hot-check"
     ro_dir.mkdir()

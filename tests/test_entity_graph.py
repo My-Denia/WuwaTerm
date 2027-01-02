@@ -23,14 +23,17 @@ from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
 )
-from wuwaterm.entity_graph import EntityGraph, EntityNode
 from wuwaterm.knowledge_builder import (
     AliasSpec,
     EntitySpec,
     RelationSpec,
     create_knowledge_database,
 )
-from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
+from wuwaterm.knowledge_db import (
+    DEFAULT_GRAPH_BOOST_PER_ANCHOR,
+    KnowledgeBaseReader,
+    compute_terms_db_revision,
+)
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_plan import (
@@ -54,10 +57,6 @@ ROLE_FILE = "BinData/role/roleinfo.json"
 SKILL_FILE = "BinData/skill/skill.json"
 INFLUENCE_FILE = "BinData/influence/influence.json"
 TERM_FILE = "BinData/Term/termconfig.json"
-
-
-def _node(entity_id: str, entity_type: str, zh: str, en: str) -> EntityNode:
-    return EntityNode(entity_id, entity_type, zh, en, "official_authoritative")
 
 
 def _cand(entity_id: str, surface: str, en: str, entity_type: str, *, zh: str | None = None,
@@ -136,9 +135,6 @@ def test_entity_graph_one_hop_boosts_anchored_candidate_and_ignores_everyday_wor
     _terms_path, kb_path, rev = _make_terms_and_kb(tmp_path)
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        graph = reader.entity_graph
-        assert graph.node_count == 3
-        assert graph.edge_count == 2
         # Positive 1-hop disambiguation: 黑海岸 + 执花 anchor boosts 椿 (Camellya)
         sentence = "黑海岸的椿施放了执花。"
         no_graph, no_graph_out = reader.query_with_diagnostics(
@@ -182,30 +178,36 @@ def test_entity_graph_one_hop_boosts_anchored_candidate_and_ignores_everyday_wor
         assert anchored_everyday_cands == ()
 
 
-def test_entity_graph_resident_memory_stays_under_3_mib():
-    """Synthetic 5,000-edge graph must stay well below the 3 MiB memory ceiling."""
-    nodes = [
-        _node(f"entity:{idx}", "resonator" if idx % 2 == 0 else "skill", f"实体{idx}", f"Entity {idx}")
+def test_entity_graph_resident_memory_stays_under_3_mib(tmp_path: Path):
+    """Opening a 5,000-edge knowledge.db and running 1-hop SQL stays far below 3 MiB."""
+    terms_path = _terms_db(tmp_path / "terms.db", [TermRecord("resonator", "fixture", "0", "0", "实体0", "Entity 0")])
+    rev = compute_terms_db_revision(terms_path)
+    kb_path = tmp_path / "large_graph.db"
+    entities = [
+        EntitySpec(f"entity:{idx}", "resonator" if idx % 2 == 0 else "skill", ROLE_FILE, str(idx), f"实体{idx}", f"Entity {idx}")
         for idx in range(3000)
     ]
-    edges = [
-        (f"entity:{idx % 1500}", "has_skill", f"entity:{1500 + (idx % 1500)}")
+    relations = [
+        RelationSpec(f"entity:{idx % 1500}", "has_skill", f"entity:{1500 + (idx % 1500)}", SKILL_FILE, f"e:{idx}")
         for idx in range(5000)
     ]
+    create_knowledge_database(
+        kb_path, entities=entities, aliases=[], contexts=[], relations=relations,
+        terms_db_revision=rev, source_provenance=_provenance(),
+    )
 
     tracemalloc.start()
     try:
         before = tracemalloc.take_snapshot()
-        graph = EntityGraph.from_edges(nodes=nodes, edges=edges)
-        after = tracemalloc.take_snapshot()
+        with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+            _ = reader.query_with_diagnostics("Entity 0", use_graph=True)
+            after = tracemalloc.take_snapshot()
     finally:
         tracemalloc.stop()
 
-    assert graph.node_count == 3000
-    assert graph.edge_count > 1000
     alloc_bytes = sum(max(0, s.size_diff) for s in after.compare_to(before, "lineno"))
     alloc_mib = alloc_bytes / (1024.0 * 1024.0)
-    assert alloc_mib < 3.0, f"EntityGraph allocated {alloc_mib:.3f} MiB (>= 3.0 MiB)"
+    assert alloc_mib < 3.0, f"KnowledgeBaseReader allocated {alloc_mib:.3f} MiB (>= 3.0 MiB)"
 
 
 def test_sentence_translator_optional_kb_mount_and_safe_degradation(
@@ -235,10 +237,10 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
     kb_tr = build_translator(terms_path, knowledge_db_path=kb_path)
     kb_tr._llm_transport = httpx.MockTransport(handler)
 
-    def unexpected_graph(reader):
-        pytest.fail("translation must not load the lookup graph")
+    def unexpected_graph(*_args, **_kwargs):
+        pytest.fail("translation must not run 1-hop lookup graph queries")
 
-    monkeypatch.setattr(KnowledgeBaseReader, "entity_graph", property(unexpected_graph))
+    monkeypatch.setattr(KnowledgeBaseReader, "_boost_candidates_sql", unexpected_graph)
     try:
         _e0, default_plan = default_tr.plan_translation(
             "夜归释放了冷凝技能。", to_chinese=False
@@ -403,118 +405,112 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
     assert "黑海岸成员安可" not in sys_prompt
 
 
-def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation():
+def test_entity_graph_degree_damping_and_controlled_one_hop_neighbor_generation(tmp_path: Path):
     import math
-    from wuwaterm.entity_graph import DEFAULT_GRAPH_BOOST_PER_ANCHOR
 
-    # Build a graph with both a low-degree specific anchor (deg=2) and a
-    # high-degree hub anchor (deg=40), plus all whitelisted and forbidden edge types.
-    nodes = [
-        _node("resonator:1304", "resonator", "今汐", "Jinhsi"),
-        _node("skill:130401", "skill", "岁主降临", "Incarnation Strike"),
-        _node("resonant_chain:13041", "resonant_chain", "龙吟初鸣", "Dragon's Chant"),
-        _node("weapon:21010026", "weapon", "时和岁稔", "Ages of Harvest"),
-        _node("weapon_reson:21010026", "weapon_passive", "岁时丰稔", "Bountiful Harvest"),
-        _node("area:3", "area", "今州城", "Jinzhou"),
-        _node("area:301", "area", "今州边城", "Jinzhou Outskirts"),
-        _node("area:35", "area", "今州中枢", "Jinzhou Central"),
-        _node("country:1", "country", "瑝珑", "Huanglong"),
-        _node("sonata_fetter:102", "sonata_fetter", "凌冽决断之心", "Frosty Resolve"),
-        _node("sonata_fetter:105", "sonata_fetter", "凌冽决断之心", "Frosty Resolve"),
-        _node("element:5", "element", "衍射", "Spectro"),
-        _node("role_tag:2", "role_tag", "主力输出", "Main Damage Dealer"),
-        _node("term:850002", "term", "韶光", "Incandescence"),
-        _node("monster:310000010", "monster", "啸叫种残象", "Whisperin TD"),
-        _node("weapon:discord", "weapon", "异响空灵", "Discord"),
-        _node("weapon_reson:discord", "weapon_passive", "空灵回响", "Discordant Note"),
+    terms_path = _terms_db(tmp_path / "terms.db", [TermRecord("resonator", "fixture", "1304", "1304", "今汐", "Jinhsi")])
+    rev = compute_terms_db_revision(terms_path)
+    kb_path = tmp_path / "graph_rules.db"
+    entities = [
+        EntitySpec("resonator:1304", "resonator", ROLE_FILE, "1304", "今汐", "Jinhsi"),
+        EntitySpec("skill:130401", "skill", SKILL_FILE, "130401", "岁主降临", "Incarnation Strike"),
+        EntitySpec("resonant_chain:13041", "resonant_chain", SKILL_FILE, "13041", "龙吟初鸣", "Dragon's Chant"),
+        EntitySpec("weapon:21010026", "weapon", ROLE_FILE, "21010026", "时和岁稔", "Ages of Harvest"),
+        EntitySpec("weapon_reson:21010026", "weapon_passive", ROLE_FILE, "21010026", "岁时丰稔", "Bountiful Harvest"),
+        EntitySpec("area:3", "area", ROLE_FILE, "3", "今州城", "Jinzhou"),
+        EntitySpec("area:301", "area", ROLE_FILE, "301", "今州边城", "Jinzhou Outskirts"),
+        EntitySpec("area:35", "area", ROLE_FILE, "35", "今州中枢", "Jinzhou Central"),
+        EntitySpec("country:1", "country", ROLE_FILE, "1", "瑝珑", "Huanglong"),
+        EntitySpec("sonata_fetter:102", "sonata_fetter", ROLE_FILE, "102", "凌冽决断之心", "Frosty Resolve"),
+        EntitySpec("sonata_fetter:105", "sonata_fetter", ROLE_FILE, "105", "凌冽决断之心", "Frosty Resolve"),
+        EntitySpec("element:5", "element", ROLE_FILE, "5", "衍射", "Spectro"),
+        EntitySpec("role_tag:2", "role_tag", ROLE_FILE, "2", "主力输出", "Main Damage Dealer"),
+        EntitySpec("term:850002", "term", TERM_FILE, "850002", "韶光", "Incandescence"),
+        EntitySpec("monster:310000010", "monster", ROLE_FILE, "310000010", "啸叫种残象", "Whisperin TD"),
+        EntitySpec("weapon:discord", "weapon", ROLE_FILE, "discord", "异响空灵", "Discord"),
+        EntitySpec("weapon_reson:discord", "weapon_passive", ROLE_FILE, "discord", "空灵回响", "Discordant Note"),
     ]
-    edges = [
-        ("skill:130401", "skill_of", "resonator:1304"),
-        ("resonant_chain:13041", "chain_of", "resonator:1304"),
-        ("weapon_reson:21010026", "passive_of", "weapon:21010026"),
-        ("weapon_reson:discord", "passive_of", "weapon:discord"),
-        ("area:301", "child_of_area", "area:3"),
-        ("area:3", "child_of_area", "area:35"),
-        ("area:3", "in_country", "country:1"),
-        ("sonata_fetter:102", "same_sonata_group", "sonata_fetter:105"),
-        # Forbidden edges for neighbor generation:
-        ("resonator:1304", "has_element", "element:5"),
-        ("resonator:1304", "has_role_tag", "role_tag:2"),
-        ("skill:130401", "mentions_term", "term:850002"),
-        ("monster:310000010", "inhabits_area", "area:3"),
+    relations = [
+        RelationSpec("skill:130401", "skill_of", "resonator:1304", SKILL_FILE, "e1"),
+        RelationSpec("resonant_chain:13041", "chain_of", "resonator:1304", SKILL_FILE, "e2"),
+        RelationSpec("weapon_reson:21010026", "passive_of", "weapon:21010026", ROLE_FILE, "e3"),
+        RelationSpec("weapon_reson:discord", "passive_of", "weapon:discord", ROLE_FILE, "e4"),
+        RelationSpec("area:301", "child_of_area", "area:3", ROLE_FILE, "e5"),
+        RelationSpec("area:3", "child_of_area", "area:35", ROLE_FILE, "e6"),
+        RelationSpec("area:3", "in_country", "country:1", ROLE_FILE, "e7"),
+        RelationSpec("sonata_fetter:102", "same_sonata_group", "sonata_fetter:105", ROLE_FILE, "e8"),
+        RelationSpec("resonator:1304", "has_element", "element:5", ROLE_FILE, "e9"),
+        RelationSpec("resonator:1304", "has_role_tag", "role_tag:2", ROLE_FILE, "e10"),
+        RelationSpec("skill:130401", "mentions_term", "term:850002", SKILL_FILE, "e11"),
+        RelationSpec("monster:310000010", "inhabits_area", "area:3", ROLE_FILE, "e12"),
     ]
-    # Add 39 dummy resonators attached to element:5 so element:5 has degree 40.
     for idx in range(39):
         eid = f"resonator:9{idx:03d}"
-        nodes.append(_node(eid, "resonator", f"测试角色{idx}", f"Dummy {idx}"))
-        edges.append((eid, "has_element", "element:5"))
+        entities.append(EntitySpec(eid, "resonator", ROLE_FILE, f"9{idx:03d}", f"测试角色{idx}", f"Dummy {idx}"))
+        relations.append(RelationSpec(eid, "has_element", "element:5", ROLE_FILE, f"d{idx}"))
 
-    graph = EntityGraph.from_edges(nodes=nodes, edges=edges)
-    assert graph.node_degree("element:5") == 40
-    assert graph.node_degree("skill:130401") == 2
-
-    # 1. Degree damping: low-degree anchor gets full boost; high-degree hub is damped.
-    target_cand = _cand("resonator:1304", "今汐", "Jinhsi", "resonator", score=0.05)
-    low_deg_out = graph.boost_candidates(
-        "今汐和岁主降临", [target_cand], anchor_entity_ids=("skill:130401",)
+    create_knowledge_database(
+        kb_path, entities=entities, aliases=[], contexts=[], relations=relations,
+        terms_db_revision=rev, source_provenance=_provenance(),
     )
-    hub_out = graph.boost_candidates(
-        "今汐和衍射", [target_cand], anchor_entity_ids=("element:5",)
-    )
-    low_delta = low_deg_out.candidates[0].score - target_cand.score
-    hub_delta = hub_out.candidates[0].score - target_cand.score
-    assert low_delta == pytest.approx(DEFAULT_GRAPH_BOOST_PER_ANCHOR)
-    assert hub_delta == pytest.approx(
-        DEFAULT_GRAPH_BOOST_PER_ANCHOR / math.log2(2 + max(0, 40 - 4))
-    )
-    assert hub_delta < low_delta
 
-    # 2. skill_of -> resonator works, while mentions_term is forbidden.
-    skill_anchor = _cand("skill:130401", "岁主降临", "Incarnation Strike", "skill", score=0.04)
-    skill_nbs = graph.generate_neighbor_candidates("岁主降临的效果是什么", [skill_anchor])
-    assert [c.entity_id for c in skill_nbs] == ["resonator:1304"]
-    assert skill_nbs[0].retrieval_channel == "graph_neighbor"
-    assert skill_nbs[0].evidence_tier == "graph_neighbor"
-    assert skill_nbs[0].lock_eligible is False
-    assert skill_nbs[0].matched_source_spans == ()
-    assert skill_nbs[0].graph_anchor_count == 1
-    assert skill_nbs[0].score < skill_anchor.score
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
+        degs = reader._query_relation_degrees(["element:5", "skill:130401"])
+        assert degs["element:5"] == 40
+        assert degs["skill:130401"] == 2
 
-    # 3. Reverse skill_of / forbidden has_element / has_role_tag NEVER expand from resonator.
-    res_nbs = graph.generate_neighbor_candidates("今汐配队攻略", [target_cand])
-    assert res_nbs == ()
+        # 1. Degree damping: low-degree anchor gets full boost; high-degree hub is damped.
+        target_cand = _cand("resonator:1304", "今汐", "Jinhsi", "resonator", score=0.05)
+        low_deg_out, _ = reader._boost_candidates_sql("今汐和岁主降临", [target_cand], anchor_surfaces=("岁主降临",))
+        hub_out, _ = reader._boost_candidates_sql("今汐和衍射", [target_cand], anchor_surfaces=("衍射",))
+        low_delta = low_deg_out.candidates[0].score - target_cand.score
+        hub_delta = hub_out.candidates[0].score - target_cand.score
+        assert low_delta == pytest.approx(DEFAULT_GRAPH_BOOST_PER_ANCHOR)
+        assert hub_delta == pytest.approx(DEFAULT_GRAPH_BOOST_PER_ANCHOR / math.log2(2 + max(0, 40 - 4)))
+        assert hub_delta < low_delta
 
-    # 4. Bidirectional passive_of (weapon <-> weapon_passive).
-    wp_anchor = _cand("weapon:21010026", "时和岁稔", "Ages of Harvest", "weapon", score=0.04)
-    wp_nbs = graph.generate_neighbor_candidates("时和岁稔的被动效果", [wp_anchor])
-    assert [c.entity_id for c in wp_nbs] == ["weapon_reson:21010026"]
+        # 2. skill_of -> resonator works, while mentions_term is forbidden.
+        skill_anchor = _cand("skill:130401", "岁主降临", "Incarnation Strike", "skill", score=0.04)
+        skill_nbs, _ = reader._generate_neighbors_sql("岁主降临的效果是什么", [skill_anchor], has_domain_context=True, weapon_subtypes=())
+        assert [c.entity_id for c in skill_nbs] == ["resonator:1304"]
+        assert skill_nbs[0].retrieval_channel == "graph_neighbor"
+        assert skill_nbs[0].evidence_tier == "graph_neighbor"
+        assert skill_nbs[0].lock_eligible is False
+        assert skill_nbs[0].matched_source_spans == ()
+        assert skill_nbs[0].graph_anchor_count == 1
+        assert skill_nbs[0].score < skill_anchor.score
 
-    passive_anchor = _cand("weapon_reson:21010026", "岁时丰稔", "Bountiful Harvest", "weapon_passive", score=0.04)
-    passive_nbs = graph.generate_neighbor_candidates("岁时丰稔是哪把武器", [passive_anchor])
-    assert [c.entity_id for c in passive_nbs] == ["weapon:21010026"]
+        # 3. Reverse skill_of / forbidden has_element / has_role_tag NEVER expand from resonator.
+        res_nbs, _ = reader._generate_neighbors_sql("今汐配队攻略", [target_cand], has_domain_context=True, weapon_subtypes=())
+        assert res_nbs == ()
 
-    # 5. Area upward child_of_area + unique-parent 1-step in_country fallback (never downward).
-    sub_area_anchor = _cand("area:301", "今州边城", "Jinzhou Outskirts", "area", score=0.04)
-    sub_area_nbs = graph.generate_neighbor_candidates("今州边城在哪个国家", [sub_area_anchor])
-    assert [c.entity_id for c in sub_area_nbs] == ["area:3", "country:1"]
+        # 4. Bidirectional passive_of (weapon <-> weapon_passive).
+        wp_anchor = _cand("weapon:21010026", "时和岁稔", "Ages of Harvest", "weapon", score=0.04)
+        wp_nbs, _ = reader._generate_neighbors_sql("时和岁稔的被动效果", [wp_anchor], has_domain_context=True, weapon_subtypes=())
+        assert [c.entity_id for c in wp_nbs] == ["weapon_reson:21010026"]
 
-    # Parent area:35 must NOT expand downward to area:3 or area:301.
-    parent_anchor = _cand("area:35", "今州中枢", "Jinzhou Central", "area", score=0.04)
-    assert graph.generate_neighbor_candidates("今州中枢在哪里", [parent_anchor]) == ()
+        passive_anchor = _cand("weapon_reson:21010026", "岁时丰稔", "Bountiful Harvest", "weapon_passive", score=0.04)
+        passive_nbs, _ = reader._generate_neighbors_sql("岁时丰稔是哪把武器", [passive_anchor], has_domain_context=True, weapon_subtypes=())
+        assert [c.entity_id for c in passive_nbs] == ["weapon:21010026"]
 
-    # 6. Bidirectional same_sonata_group (2pc <-> 5pc).
-    sonata_2pc = _cand("sonata_fetter:102", "凌冽决断之心", "Frosty Resolve", "sonata_fetter", score=0.04)
-    sonata_nbs = graph.generate_neighbor_candidates("凌冽决断之心套装效果", [sonata_2pc])
-    assert [c.entity_id for c in sonata_nbs] == ["sonata_fetter:105"]
+        # 5. Area upward child_of_area + unique-parent 1-step in_country fallback (never downward).
+        sub_area_anchor = _cand("area:301", "今州边城", "Jinzhou Outskirts", "area", score=0.04)
+        sub_area_nbs, _ = reader._generate_neighbors_sql("今州边城在哪个国家", [sub_area_anchor], has_domain_context=True, weapon_subtypes=())
+        assert [c.entity_id for c in sub_area_nbs] == ["area:3", "country:1"]
 
-    # 7. Homograph-suppressed everyday sentence triggers 0 neighbor candidates.
-    homograph_weapon = _cand("weapon:discord", "Discord", "Discord", "weapon", zh="异响空灵",
-                             requires_domain_context=True)
-    assert (
-        graph.generate_neighbor_candidates(
-            "Hop into the Discord voice call.",
-            [homograph_weapon],
-            has_domain_context=False,
+        parent_anchor = _cand("area:35", "今州中枢", "Jinzhou Central", "area", score=0.04)
+        assert reader._generate_neighbors_sql("今州中枢在哪里", [parent_anchor], has_domain_context=True, weapon_subtypes=())[0] == ()
+
+        # 6. Bidirectional same_sonata_group (2pc <-> 5pc).
+        sonata_2pc = _cand("sonata_fetter:102", "凌冽决断之心", "Frosty Resolve", "sonata_fetter", score=0.04)
+        sonata_nbs, _ = reader._generate_neighbors_sql("凌冽决断之心套装效果", [sonata_2pc], has_domain_context=True, weapon_subtypes=())
+        assert [c.entity_id for c in sonata_nbs] == ["sonata_fetter:105"]
+
+        # 7. Homograph-suppressed everyday sentence triggers 0 neighbor candidates.
+        homograph_weapon = _cand("weapon:discord", "Discord", "Discord", "weapon", zh="异响空灵", requires_domain_context=True)
+        assert (
+            reader._generate_neighbors_sql(
+                "Hop into the Discord voice call.", [homograph_weapon], has_domain_context=False, weapon_subtypes=()
+            )[0]
+            == ()
         )
-        == ()
-    )
