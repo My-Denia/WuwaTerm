@@ -437,7 +437,7 @@ impl ReviewTable {
                     return None;
                 }
             }
-            if shift < 0 || core_shrunk {
+            if shift < 0 || core_shrunk || (j > 0 && cuts_after > 0 && !e.text.is_empty()) {
                 // Shrinking may let a neighbour take a paragraph. Replay the
                 // canonical greedy merge over whole neighbouring windows.
                 let start = j.saturating_sub(1);
@@ -519,7 +519,11 @@ impl ReviewTable {
             }
         }
         let w = &mut self.windows[j];
-        w.pair = pair;
+        if e.side == Source {
+            w.pair.source = pair.source;
+        } else {
+            w.pair.target = pair.target;
+        }
         w.units = units;
         w.cache = None;
         self.gaps[e.side as usize].1 += shift;
@@ -610,7 +614,11 @@ impl ReviewTable {
         self.move_gap(e.side, j + 1);
         let w = &mut self.windows[j];
         w.edge_trust = Window::edge_trust(&d.units[w.units.clone()]);
-        w.pair = p;
+        if e.side == Source {
+            w.pair.source = p.source;
+        } else {
+            w.pair.target = p.target;
+        }
         w.cache = None;
         self.gaps[e.side as usize].1 += shift;
         Some(j)
@@ -1090,6 +1098,7 @@ mod tests {
         );
         assert_eq!(actual_keys, fresh.review_keys().unwrap());
         assert_eq!(actual_hashes, fresh.review_hashes(0, usize::MAX).unwrap());
+        PARTITIONS.with(|n| n.set(before_partitions));
     }
 
     #[test]
@@ -1628,5 +1637,30 @@ mod tests {
         assert!(deleted.window_structural_change);
         assert_eq!(PARTITIONS.with(|n| n.get()), 1);
         assert_review_matches_fresh(&mut b, limit);
+    }
+
+    #[test]
+    fn equal_length_space_replacement_merges_interior_paragraph_into_previous_window() {
+        let limit = 10;
+        let mut s =
+            ManuscriptSession::open(&"3".repeat(32), "123456\n\n789\n\nab", "1234\n\n78\n\nab")
+                .unwrap();
+        let before = s.review_range(limit, true, 0, usize::MAX).unwrap();
+        assert_eq!(before.total, 2);
+        assert_eq!(before.pairs[0].source.core_end, 6);
+
+        PARTITIONS.with(|n| n.set(0));
+        s.edit(Edit::text(Source, 10, 11, " ".into()), false)
+            .unwrap();
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+        let after = s.review_range(limit, true, 0, usize::MAX).unwrap();
+        assert_eq!(after.total, 2);
+        assert_eq!(after.pairs[0].source.core_end, 10);
+        assert_review_matches_fresh(&mut s, limit);
+
+        s.undo().unwrap();
+        assert_review_matches_fresh(&mut s, limit);
+        s.redo().unwrap();
+        assert_review_matches_fresh(&mut s, limit);
     }
 }
