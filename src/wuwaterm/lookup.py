@@ -210,6 +210,23 @@ class DictionaryIdentity:
     term_count: int
 
 
+def canonical_json(
+    value: object, *, sort_keys: bool = True, allow_nan: bool = False
+) -> bytes:
+    """Serialize ``value`` deterministically as compact UTF-8 JSON."""
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=sort_keys,
+        allow_nan=allow_nan,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def dictionary_revision(entries: Sequence[TermEntry]) -> str:
     """Return the deterministic SHA-256 identity of the dictionary entries."""
     rows = sorted(
@@ -225,13 +242,13 @@ def dictionary_revision(entries: Sequence[TermEntry]) -> str:
         )
         for entry in entries
     )
-    payload = json.dumps(
-        ("wuwaterm-review-dictionary-v1", rows),
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+    return sha256_bytes(
+        canonical_json(
+            ("wuwaterm-review-dictionary-v1", rows),
+            sort_keys=False,
+            allow_nan=False,
+        )
+    )
 
 
 def zh_hant_attribution_revision(
@@ -271,13 +288,13 @@ def zh_hant_attribution_revision(
     if not rows:
         return None
     rows.sort()
-    payload = json.dumps(
-        ("wuwaterm-zh-hant-attribution-v1", rows),
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+    return sha256_bytes(
+        canonical_json(
+            ("wuwaterm-zh-hant-attribution-v1", rows),
+            sort_keys=False,
+            allow_nan=False,
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -524,6 +541,7 @@ class DictionarySnapshot:
         "_localized_terms_available",
         "_derived_lock",
         "_dictionary_identity",
+        "_dictionary_identity_digest",
         "_exact_index",
         "_zh_hant_exact_index",
         "_fuzzy_index",
@@ -552,6 +570,7 @@ class DictionarySnapshot:
         self._localized_terms_available = localized_terms_available
         self._derived_lock = threading.Lock()
         self._dictionary_identity: DictionaryIdentity | None = None
+        self._dictionary_identity_digest: str | None = None
         self._exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
         self._zh_hant_exact_index: Mapping[str, tuple[TermEntry, ...]] | None = None
         self._fuzzy_index: FuzzyIndex | None = None
@@ -616,6 +635,27 @@ class DictionarySnapshot:
                     term_count=len(self._entries),
                 )
             return self._dictionary_identity
+
+    @property
+    def dictionary_identity_digest(self) -> str:
+        """Cached path-free SHA-256 digest of revision, metadata and Hant attribution."""
+        digest = self._dictionary_identity_digest
+        if digest is not None:
+            return digest
+        identity = self.dictionary_identity
+        zh_hant_revision = self.zh_hant_revision
+        with self._derived_lock:
+            if self._dictionary_identity_digest is None:
+                payload: dict[str, object] = {
+                    "revision": identity.revision,
+                    "metadata": tuple(sorted(self._metadata.items())),
+                }
+                if zh_hant_revision is not None:
+                    payload["zh_hant_revision"] = zh_hant_revision
+                self._dictionary_identity_digest = sha256_bytes(
+                    canonical_json(payload, sort_keys=True, allow_nan=False)
+                )
+            return self._dictionary_identity_digest
 
     @property
     def derived_reference_only_sources(self) -> frozenset[str]:
@@ -1449,6 +1489,17 @@ class TermService:
             query=query, exact=bool(exact), candidates=tuple(exact[:limit])
         )
 
+    def lookup_trusted_pinyin(self, query: str) -> LookupCandidate | None:
+        """Return an exact or trusted pinyin hit without scanning fuzzy channels."""
+        query = query.strip()
+        if not query:
+            return None
+        snapshot = self.snapshot()
+        exact = self._exact_from_snapshot(snapshot, query)
+        if exact:
+            return exact[0]
+        return snapshot.fuzzy_index.lookup_trusted_pinyin(query)
+
     def term_text(self, query: str) -> str | None:
         result = self.lookup(query, limit=5)
         if not result.candidates:
@@ -1631,16 +1682,9 @@ class TermService:
         """Return the cached cryptographic dictionary identity for the current snapshot."""
         return self.snapshot().dictionary_identity
 
-    def exact_entries(
-        self, normalized: str, *, in_prose: bool = False
+    def _exact_entries_from_snapshot(
+        self, snapshot: DictionarySnapshot, normalized: str, *, in_prose: bool = False
     ) -> tuple[TermEntry, ...]:
-        """One record per bilingual sense, in stable dictionary order.
-
-        A second source for a UI label does not turn it into a competing
-        full name. For dialogue, first exclude rows which cannot introduce
-        a speaker, so they cannot hide a valid source for that same pair.
-        """
-        snapshot = self.snapshot()
         rows = snapshot.exact_index.get(normalized) or snapshot.zh_hant_exact_index.get(
             normalized, ()
         )
@@ -1653,10 +1697,25 @@ class TermService:
             unique.setdefault((row.zh, row.en, row.category), row)
         return tuple(unique.values())
 
-    def _exact(self, query: str) -> list[LookupCandidate]:
+    def exact_entries(
+        self, normalized: str, *, in_prose: bool = False
+    ) -> tuple[TermEntry, ...]:
+        """One record per bilingual sense, in stable dictionary order.
+
+        A second source for a UI label does not turn it into a competing
+        full name. For dialogue, first exclude rows which cannot introduce
+        a speaker, so they cannot hide a valid source for that same pair.
+        """
+        return self._exact_entries_from_snapshot(
+            self.snapshot(), normalized, in_prose=in_prose
+        )
+
+    def _exact_from_snapshot(
+        self, snapshot: DictionarySnapshot, query: str
+    ) -> list[LookupCandidate]:
         candidates = [
             LookupCandidate(entry=row, score=100.0, reason="exact")
-            for row in self.exact_entries(normalize_text(query))
+            for row in self._exact_entries_from_snapshot(snapshot, normalize_text(query))
         ]
         if len(candidates) > 1:
             candidates.sort(
@@ -1669,6 +1728,9 @@ class TermService:
                 )
             )
         return candidates
+
+    def _exact(self, query: str) -> list[LookupCandidate]:
+        return self._exact_from_snapshot(self.snapshot(), query)
 
     def _fuzzy(self, query: str, limit: int) -> list[LookupCandidate]:
         return self.snapshot().fuzzy_index.search(query, limit=limit)

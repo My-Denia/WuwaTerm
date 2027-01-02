@@ -108,9 +108,7 @@ from .translation_plan import (
     TranslationContextProtocol,
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
-    glossary_record,
     build_translation_request_spec as build_translation_request_spec,
-    canonical_json,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     sha256_bytes,
@@ -652,15 +650,7 @@ class SentenceTranslator:
         database without Traditional Chinese surfaces hashes exactly the
         payload it always did.
         """
-        snapshot = self.service.snapshot()
-        payload: dict[str, object] = {
-            "revision": snapshot.dictionary_identity.revision,
-            "metadata": tuple(sorted(snapshot.metadata.items())),
-        }
-        zh_hant_revision = snapshot.zh_hant_revision
-        if zh_hant_revision is not None:
-            payload["zh_hant_revision"] = zh_hant_revision
-        return sha256_bytes(canonical_json(payload))
+        return self.service.snapshot().dictionary_identity_digest
 
     def llm_endpoint_digest(
         self, *, llm_config: LlmRuntimeConfig | None = None
@@ -1729,29 +1719,50 @@ class SentenceTranslator:
             **cfg_kwargs,
         )
         sent = spec.rendered_prompt_references
+        sent_items = sent.items
+        # build_translation_prompt appends one record per plan.references entry first.
+        rec_by_ref = dict(zip(plan.references, sent_items))
+        has_user_glossary = any(item.kind == "user_glossary" for item in sent_items)
+        has_memory = any(item.kind == "memory_reference" for item in sent_items)
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
-        for g_idx, unit in enumerate(units):
-            local = {glossary_record(ref) for ref in unit.locked.references}
-            mem_keys = (
-                {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
-                if group_memory_references is not None
-                else None
+        if not has_user_glossary and not has_memory:
+            sent_pos = {item: pos for pos, item in enumerate(sent_items)}
+            unique_sent = len(sent_pos) == len(sent_items)
+            for unit in units:
+                local = {rec_by_ref[ref] for ref in unit.locked.references}
+                if unique_sent:
+                    items = tuple(sorted(local, key=sent_pos.__getitem__))
+                else:
+                    items = tuple(item for item in sent_items if item in local)
+                g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
+                group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
+        else:
+            has_ascii_glossary = has_user_glossary and any(
+                item.kind == "user_glossary" and bool(item.source) and item.source.isascii()
+                for item in sent_items
             )
-            u_cf = unit.source.casefold()
-            items = tuple(
-                item for item in sent.items
-                if item in local
-                or (item.kind == "user_glossary" and bool(item.source) and (item.source.casefold() in u_cf if item.source.isascii() else item.source in unit.source))
-                or (
-                    item.kind == "memory_reference"
-                    and (
-                        mem_keys is None
-                        or (item.source, item.zh if to_chinese else item.en, item.category) in mem_keys
+            for g_idx, unit in enumerate(units):
+                local = {rec_by_ref[ref] for ref in unit.locked.references}
+                mem_keys = (
+                    {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
+                    if has_memory and group_memory_references is not None
+                    else None
+                )
+                u_cf = unit.source.casefold() if has_ascii_glossary else ""
+                items = tuple(
+                    item for item in sent_items
+                    if item in local
+                    or (item.kind == "user_glossary" and bool(item.source) and (item.source.casefold() in u_cf if item.source.isascii() else item.source in unit.source))
+                    or (
+                        item.kind == "memory_reference"
+                        and (
+                            mem_keys is None
+                            or (item.source, item.zh if to_chinese else item.en, item.category) in mem_keys
+                        )
                     )
                 )
-            )
-            g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
-            group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
+                g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
+                group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
         return PreparedBatchRequest(spec, policy, units, tuple(group_prompt_refs))
 
     async def finalize_batch_group(

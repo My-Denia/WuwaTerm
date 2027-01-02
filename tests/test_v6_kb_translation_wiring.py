@@ -159,3 +159,48 @@ def test_scanner_skips_orphaned_traditional_rows():
     assert [(r.source, r.en) for r in scanner.scan("無主與聲骸", to_chinese=False)] == [
         ("聲骸", "Echo"),
     ]
+
+
+def test_project_hits_fast_path_fullwidth_vs_true_nfkc_expansions():
+    from wuwaterm.term_matching import _is_nfkc_1to1_line
+
+    # Fullwidth punctuation and digits are strictly 1:1 under NFKD/NFKC.
+    assert _is_nfkc_1to1_line("今汐，在（黑海岸）：１２３！")
+    # True NFKC expansions, combining marks, and halfwidth katakana sound marks
+    # must reject the 1:1 fast path and fall back to exact _source_spans.
+    for non_1to1 in ("ﬁ", "™", "…", "e\u0301", "ｶﾞﬁ", "é\u031b"):
+        assert not _is_nfkc_1to1_line(f"鸣潮{non_1to1}"), non_1to1
+
+    scanner = UnifiedLexiconScanner(
+        (), (), frozenset(),
+        (
+            (False, GlossarySense("鸣潮", "Wuthering Waves", "term")),
+            (False, GlossarySense("声骸", "Echo", "echo")),
+        ),
+    )
+    # Fullwidth punctuation line (whole-doc 1:1 fast path)
+    refs_fw = scanner.scan("（鸣潮），声骸！", to_chinese=False)
+    assert [(r.source, r.en) for r in refs_fw] == [("鸣潮", "Wuthering Waves"), ("声骸", "Echo")]
+    # Mixed batch: one 1:1 fullwidth line and one line with ellipsis/trademark/halfwidth voice mark
+    groups = ("（鸣潮），测试", "ｶﾞﬁ鸣潮™…声骸")
+    grouped = scanner.scan_groups(groups, to_chinese=False)
+    assert [[r.source for r in refs] for refs in grouped] == [["鸣潮"], ["鸣潮", "声骸"]]
+
+
+def test_prepare_batch_request_preserves_cross_group_ref_order(tmp_path):
+    terms = tmp_path / "terms.db"
+    make_terms_db(
+        terms,
+        records=(
+            TermRecord("resonator", "fixture", "1", "R1", "今汐", "Jinhsi"),
+            TermRecord("echo", "fixture", "2", "E2", "声骸", "Echo"),
+        ),
+    )
+    translator = SentenceTranslator(terms)
+    # Group 0 sees 今汐 then 声骸; group 1 sees 声骸 then 今汐.
+    # Group 1's attributed items follow the combined prompt's rendered order.
+    groups = ("今汐携带声骸。", "声骸陪伴今汐。")
+    prepared = translator.prepare_batch_request(groups, "\n\n".join(groups), to_chinese=False)
+    assert [i.source for i in prepared.spec.rendered_prompt_references.items] == ["今汐", "声骸"]
+    assert [i.source for i in prepared.group_prompt_references[0].items] == ["今汐", "声骸"]
+    assert [i.source for i in prepared.group_prompt_references[1].items] == ["今汐", "声骸"]

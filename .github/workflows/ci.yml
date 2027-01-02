@@ -887,6 +887,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install -e ".[dev]"
+          python -m pip install "tenacity>=9,<10"
           python -m pip install --no-deps -e telegram
           wheels=(native-wheel/*.whl)
           test "${#wheels[@]}" -eq 1

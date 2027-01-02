@@ -745,7 +745,7 @@ def test_ttl_boundary_clock_freeze_and_stats_eviction_accounting() -> None:
     """One frozen clock read per operation prevents popitem KeyError and tracks stats() expiry."""
     # Sequence simulates clock crossing the 10.0s TTL boundary between repeated reads
     # inside a single put() call: frozen timer reads once (9.99s) so capacity check,
-    # popitem(), and expires_at agree.
+    # popitem(), and insertion timestamp agree.
     ticks = iter([0.0, 9.99, 10.0, 10.0, 9.99 + 10.0])
     last = 0.0
 
@@ -761,7 +761,6 @@ def test_ttl_boundary_clock_freeze_and_stats_eviction_accounting() -> None:
     assert cache.put("k2", text="two", to_chinese=False)
     k2 = cache.get("k2")
     assert k2 is not None
-    assert k2.expires_at == pytest.approx(19.99)
     assert cache.stats() == {
         "hits": 1,
         "misses": 0,
@@ -777,3 +776,49 @@ def test_ttl_boundary_clock_freeze_and_stats_eviction_accounting() -> None:
         "entries": 0,
         "bytes": 0,
     }
+
+
+def test_batch_and_plain_cache_key_dedup_separates_boundaries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    translator = SentenceTranslator(db_path)
+
+    # Batch key separates different separators and different group splits even when
+    # the concatenated group text is identical, and handles non-aligned fallback.
+    k_sep2 = build_translation_cache_key(
+        translator, request_kind="batch", to_chinese=False, retrieval_mode="off",
+        include_prompt_references=False, source_text="今汐\n\n星声",
+        visible_segments=("今汐", "星声"),
+    )
+    k_sep3 = build_translation_cache_key(
+        translator, request_kind="batch", to_chinese=False, retrieval_mode="off",
+        include_prompt_references=False, source_text="今汐\n\n\n星声",
+        visible_segments=("今汐", "星声"),
+    )
+    k_unaligned = build_translation_cache_key(
+        translator, request_kind="batch", to_chinese=False, retrieval_mode="off",
+        include_prompt_references=False, source_text="今汐\n\n星声",
+        visible_segments=("不存在", "星声"),
+    )
+    assert len({k_sep2, k_sep3, k_unaligned}) == 3
+
+    # Plain key distinguishes prepared_text == source_text from a different prepared_text.
+    k_same = build_translation_cache_key(
+        translator, request_kind="plain", to_chinese=False, retrieval_mode="off",
+        include_prompt_references=False, source_text="今汐", prepared_text="今汐",
+    )
+    k_diff = build_translation_cache_key(
+        translator, request_kind="plain", to_chinese=False, retrieval_mode="off",
+        include_prompt_references=False, source_text="今汐", prepared_text="Jinhsi",
+    )
+    assert k_same != k_diff
+
+    # Cached snapshot digest stays stable across repeated calls on one snapshot.
+    snap = translator.service.snapshot()
+    assert snap.dictionary_identity_digest == translator.dictionary_identity_digest()
+    from wuwaterm.translation_cache import TranslationCacheEntry
+    assert not hasattr(TranslationCacheEntry, "expires_at")
+    assert "expires_at" not in TranslationCacheEntry.__dataclass_fields__

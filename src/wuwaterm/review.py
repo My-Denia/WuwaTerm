@@ -9,8 +9,6 @@ half-open), never on ``prepare_text`` output.
 from __future__ import annotations
 
 import bisect
-import hashlib
-import json
 import logging
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -46,8 +44,10 @@ from .exclusion_metadata import (
 from .lookup import (
     ReviewSnapshot,
     TermService,
+    canonical_json,
     derived_reference_only_sources,
     dictionary_revision,
+    sha256_bytes,
     zh_hant_source_records,
 )
 from .models import TermEntry
@@ -224,7 +224,7 @@ def _span_mention_id(source: str, start: int, end: int) -> str:
 
 
 def text_revision(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return sha256_bytes(text.encode("utf-8"))
 
 
 def _is_ascii_word_char(char: str) -> bool:
@@ -355,15 +355,6 @@ def _coerce_resolution_context(item: object) -> ReviewResolutionContext:
     )
 
 
-def _canonical_json(value: object) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-
-
 _dictionary_revision = dictionary_revision
 
 
@@ -374,9 +365,13 @@ def _candidate_id(
     sources: Sequence[ReviewSource],
 ) -> str:
     provenance = sorted((source.source_file, source.source_id) for source in sources)
-    return hashlib.sha256(
-        _canonical_json(("wuwaterm-review-candidate-v1", zh, en, category, provenance))
-    ).hexdigest()
+    return sha256_bytes(
+        canonical_json(
+            ("wuwaterm-review-candidate-v1", zh, en, category, provenance),
+            sort_keys=False,
+            allow_nan=False,
+        )
+    )
 
 
 _REVIEW_AC_EXACT = 0
@@ -775,11 +770,13 @@ def _review_index_for(snapshot: ReviewSnapshot) -> _ReviewIndex:
 
 def _compose_matcher_revision(zh_hant_revision: str) -> str:
     """review-v2 matcher basis carrying the snapshot's Hant attribution."""
-    return hashlib.sha256(
-        _canonical_json(
-            ("wuwaterm-review-matcher-v2", MATCHER_REVISION, zh_hant_revision)
+    return sha256_bytes(
+        canonical_json(
+            ("wuwaterm-review-matcher-v2", MATCHER_REVISION, zh_hant_revision),
+            sort_keys=False,
+            allow_nan=False,
         )
-    ).hexdigest()
+    )
 
 
 def _review_matcher_revision(snapshot: ReviewSnapshot) -> str:

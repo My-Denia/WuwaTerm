@@ -468,10 +468,6 @@ def parse_sums(data: bytes) -> dict[str, str]:
     return entries
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 # --------------------------------------------------------------------------
 # Installation
 # --------------------------------------------------------------------------
@@ -828,7 +824,7 @@ def _probe_release(
             raise WebComponentError(
                 f"the published {name} size differs from its bytes"
             )
-    if sums.get(WEB_MANIFEST_NAME) != sha256_bytes(manifest_bytes):
+    if sums.get(WEB_MANIFEST_NAME) != hashlib.sha256(manifest_bytes).hexdigest():
         raise WebComponentError(
             "the Web release manifest's own digest differs from SHA256SUMS"
         )

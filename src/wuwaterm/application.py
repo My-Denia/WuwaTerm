@@ -474,8 +474,7 @@ def fuzzy_dictionary_answer(
 ) -> str | None:
     if not _is_ascii_fuzzy_query(prepared):
         return None
-    fuzzy = service.lookup(prepared, limit=5)
-    best = fuzzy.best
+    best = service.lookup_trusted_pinyin(prepared)
     if best is None or best.score < 80.0:
         return None
     query_ascii = normalize_ascii(prepared)

@@ -270,10 +270,16 @@ class PromptTemplates:
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
 
 
-def canonical_json(obj: Any) -> bytes:
-    """Serialize ``obj`` deterministically with sorted keys and compact UTF-8 JSON."""
+def canonical_json(
+    obj: Any, *, sort_keys: bool = True, allow_nan: bool = True
+) -> bytes:
+    """Serialize ``obj`` deterministically as compact UTF-8 JSON."""
     return json.dumps(
-        obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        obj,
+        ensure_ascii=False,
+        sort_keys=sort_keys,
+        allow_nan=allow_nan,
+        separators=(",", ":"),
     ).encode("utf-8")
 
 
