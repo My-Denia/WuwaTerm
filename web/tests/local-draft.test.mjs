@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { draftSnippet, draftWriteAction, isLocalDraftEnabled, localDraftSupported, makeDraftFile } from '../lib/local-draft.ts';
+import { draftSnippet, draftWriteAction, isLocalDraftEnabled, localDraftSupported, makeDraftFile, readRecoverableDrafts } from '../lib/local-draft.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 
 test('drafts require IndexedDB, both lock operations and readable storage', t => {
@@ -78,4 +78,63 @@ test('draft previews count Unicode scalars, fold whitespace and stop after the f
   assert.equal(draftSnippet(prefix + '   ', ''), prefix);
   assert.equal(draftSnippet(prefix + '一'.repeat(1_000_000), ''), prefix + '…');
   assert.equal(draftSnippet('a'.repeat(47) + '\r\n b', ''), 'a'.repeat(47) + ' …');
+});
+
+test('readRecoverableDrafts unpacks target-only legacy records and reuses precomputed snippets without JSON.parse', async t => {
+  function install(name, value) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const rows = [
+    { id: 'legacy-target-only', savedAt: 1000, text: JSON.stringify({ source: '', target: '仅译文预览' }) },
+    { id: 'empty-precomputed', savedAt: 1500, text: JSON.stringify({ source: '不应解析', target: '' }), snippet: '' },
+    { id: 'precomputed-snippet', savedAt: 2000, text: 'not-json{placeholder', snippet: '预存摘要' },
+  ];
+  install('window', { localStorage: { getItem: () => 'true' } });
+  install('navigator', { locks: { query: async () => ({ held: [] }), request: async () => {} } });
+  install('indexedDB', {
+    open() {
+      const openReq = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          transaction() {
+            const tx = {
+              objectStore() {
+                return {
+                  getAll() {
+                    const req = { result: rows, onsuccess: null };
+                    queueMicrotask(() => {
+                      req.onsuccess?.();
+                      tx.oncomplete?.();
+                    });
+                    return req;
+                  },
+                };
+              },
+              oncomplete: null,
+              onabort: null,
+            };
+            return tx;
+          },
+          close() {},
+        },
+        onupgradeneeded: null,
+        onerror: null,
+        onsuccess: null,
+      };
+      queueMicrotask(() => openReq.onsuccess?.());
+      return openReq;
+    },
+  });
+
+  const summaries = await readRecoverableDrafts();
+  assert.deepEqual(summaries, [
+    { id: 'precomputed-snippet', savedAt: 2000, snippet: '预存摘要' },
+    { id: 'empty-precomputed', savedAt: 1500, snippet: '' },
+    { id: 'legacy-target-only', savedAt: 1000, snippet: '仅译文预览' },
+  ]);
 });

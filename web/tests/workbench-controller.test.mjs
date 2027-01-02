@@ -3350,3 +3350,29 @@ test('Clean-2 regressions: checkpoint eviction preserves linked ownership, enume
   assert.equal(readSlice({ source: '😀今汐', target: '', direction: null, alignments: null }, 'source', 10, 20), '');
   sliceDoc.dispose();
 });
+
+test('checkDocument maps thrown NetworkError and plain Error to networkFailed and requestFailed', async () => {
+  const errors = [new NetworkError('offline'), new Error('boom')];
+  const doc = createWorkbenchController({
+    initialCapabilities: ['review-v2'],
+    onPoolRefresh: () => {},
+    post: async path => {
+      assert.equal(path, '/api/reviews');
+      throw errors.shift();
+    },
+  });
+  doc.editText('source', '今汐在今州。');
+  doc.editText('target', 'Jinhsi is in Jinzhou.');
+
+  await doc.check();
+  assert.equal(doc.getSnapshot().phase, 'error');
+  assert.equal(doc.getSnapshot().inFlight, false);
+  assert.deepEqual(doc.getSnapshot().error, { code: 'networkFailed' });
+
+  await doc.check();
+  assert.equal(doc.getSnapshot().phase, 'error');
+  assert.equal(doc.getSnapshot().inFlight, false);
+  assert.deepEqual(doc.getSnapshot().error, { code: 'requestFailed' });
+
+  doc.dispose();
+});

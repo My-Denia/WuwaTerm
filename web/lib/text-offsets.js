@@ -19,11 +19,14 @@ function pairs(starts) {
   };
 }
 
+/** @param {number} n */
+const identity = (n) => n;
+
 /** @param {string} text */
 function indexText(text) {
   const astral = [];
   for (const match of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) astral.push(match.index);
-  return { text, length: text.length - astral.length, ...pairs(astral) };
+  return { text, length: text.length - astral.length, ...(astral.length ? pairs(astral) : { point: identity, unit: identity }) };
 }
 
 // Share immutable text coordinates across editing, ownership and highlights.
@@ -51,11 +54,6 @@ export function utf16Span(text, from, to) {
   return /** @type {import('./workbench-model.ts').Span} */ ({ start: at.point(lo), end: at.point(hi), text: text.slice(lo, hi) });
 }
 
-/** @param {ReturnType<typeof offsets>} at @param {[number, number]} range @returns {import('./workbench-model.ts').Span} */
-export function spanAt(at, [a, b]) {
-  return { start: a, end: b, text: scalarSlice(at, a, b) };
-}
-
 /** @param {ReturnType<typeof offsets>} at @param {number} start @param {number} end */
 export function scalarSlice(at, start, end) {
   return at.text.slice(at.unit(start), at.unit(end));
@@ -65,11 +63,6 @@ export function scalarSlice(at, start, end) {
 export function sliceEquals(text, span) {
   const at = offsets(text);
   return span.start >= 0 && span.end <= at.length && scalarSlice(at, span.start, span.end) === span.text;
-}
-
-/** @param {string} text */
-export function isBmpText(text) {
-  return offsets(text).length === text.length;
 }
 
 /** @param {string} text @param {number} [end] */
