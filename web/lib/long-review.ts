@@ -5,7 +5,7 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { projection, readCore, sameOwnershipForPairing, summary } from './draft-ownership.ts';
+import { hasSourceText, hasTargetText, projection, readSlice, sameOwnershipForPairing, summary } from './draft-ownership.ts';
 import { offsets, scalarLength, scalarSlice as slice, sliceEquals } from './text-offsets.js';
 import {
   MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId,
@@ -219,7 +219,7 @@ export const isAmbiguousMention = (f: { reason?: unknown } | null | undefined): 
 export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): boolean {
   const view = summary(draft);
   if (view) return view.info.segmented;
-  return (!!draft.source || !!draft.target) && projection(draft).info.segmented;
+  return (hasSourceText(draft) || hasTargetText(draft)) && projection(draft).info.segmented;
 }
 
 type Link = [ScalarOffset, ScalarOffset, ScalarOffset, ScalarOffset];
@@ -326,8 +326,8 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
           sourceKeys ??= doc.session.reviewKeysForRanges(page.pairs.map(({ source: s }) => [[s.core_start, s.core_end], [0, 0]]));
           return sourceKeys[j] ?? null;
         },
-        get sourceCore() { return source ??= readCore(draft, 'source', range.source_start, range.source_end); },
-        get targetCore() { return target ??= readCore(draft, 'target', range.target_start, range.target_end); },
+        get sourceCore() { return source ??= readSlice(draft, 'source', range.source_start, range.source_end); },
+        get targetCore() { return target ??= readSlice(draft, 'target', range.target_start, range.target_end); },
         get alignments() {
           return alignments === undefined ? alignments = within ? requestAlignments(within, this.sourceCore, this.targetCore) : null : alignments;
         },
@@ -660,8 +660,8 @@ export function applyReviewEdit(
   after: Draft,
   splices?: DraftEditSplices,
 ): LongState {
-  if (before === after || (!splices && before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
-    && sameOwnershipForPairing(before, after))) return long;
+  if (before === after || (!splices && directionOf(before) === directionOf(after) && sameOwnershipForPairing(before, after)
+    && (summary(before) === summary(after) || (before.source === after.source && before.target === after.target)))) return long;
   const history = [...long.history];
   if (!isLong(after)) {
     if (long.records.length === 0 && long.progress.current === null && long.progress.completed.length === 0) {
@@ -729,7 +729,7 @@ export function applyReviewEdit(
     for (let j = 0; j < items.length; j++) {
       const item = items[j]!;
       const k = location ? location.owner[j] : (item.sourceKey ? anchors.get(item.sourceKey) : undefined)
-        ?? (before.source === after.source && old.length === items.length ? j : null);
+        ?? (!edits.length && old.length === items.length ? j : null);
       update(j, k);
       if (k != null && sameDirection && used.has(k)) {
         if (k === long.progress.current) current = segmentIndex(j);
@@ -1439,11 +1439,17 @@ export function summarizeTermCandidates<T extends { zh: string; en: string; cate
 
 const needsAction = (o: Occurrence): boolean => o.attention === 'pending' || o.attention === 'conflict';
 
-function contextOf(at: TextIndex, start: number, end: number, expected: string): Snippet | null {
-  if (end > at.length || slice(at, start, end) !== expected) return null;
+function contextOf(draft: Draft, side: 'source' | 'target', len: number, start: number, end: number, expected: string): Snippet | null {
+  if (end > len || readSlice(draft, side, start, end) !== expected) return null;
   const from = Math.max(0, start - GROUP_CONTEXT_RADIUS);
-  const to = Math.min(at.length, end + GROUP_CONTEXT_RADIUS);
-  return { before: slice(at, from, start), hit: expected, after: slice(at, end, to), clippedBefore: from > 0, clippedAfter: to < at.length };
+  const to = Math.min(len, end + GROUP_CONTEXT_RADIUS);
+  return {
+    before: readSlice(draft, side, from, start),
+    hit: expected,
+    after: readSlice(draft, side, end, to),
+    clippedBefore: from > 0,
+    clippedAfter: to < len,
+  };
 }
 type ReviewedGroup = {
   members: { index: number; key: string; attention: Occurrence['attention']; passage: [ScalarOffset, ScalarOffset] | null }[];
@@ -1471,7 +1477,8 @@ export function groupTermOccurrences(
   }));
   if (!positions.length) return [];
   const english = directionOf(draft) === 'zh';
-  const groups = projection(draft).query<ReviewedGroup[]>({
+  const doc = projection(draft);
+  const groups = doc.query<ReviewedGroup[]>({
     op: 'term_groups', english,
     unchecked: unchecked.map(u => [u.index, u.source]),
     places: positions.map(({ docSource, docTarget, finding, seg, choice }) => ({
@@ -1482,8 +1489,8 @@ export function groupTermOccurrences(
         ? finding.candidates.map(c => [c.candidate_id, c.en]) : undefined,
     })),
   });
-  const source = offsets(draft.source);
-  const target = offsets(draft.target);
+  const sourceLen = doc.stats.source_chars;
+  const targetLen = doc.stats.target_chars;
   return groups.map(group => {
     const counts = new Map<string, number>();
     const hits = new Map<string | null, number>();
@@ -1500,14 +1507,14 @@ export function groupTermOccurrences(
       if (!docTarget) {
         const [a, b] = passage ?? [seg.target_start, seg.target_end];
         const end = Math.min(b, a + EXCERPT_SCALARS);
-        const text = slice(target, a, end).trim();
+        const text = readSlice(draft, 'target', a, end).trim();
         if (text) targetExcerpt = { text, clipped: b > end, pairedStart: passage?.[0] ?? null };
       }
       return {
         key, attention, segmentIndex: seg.index, segmentNumber: seg.index + 1, finding, docSource, docTarget,
         coreSource: finding.source_span, coreTarget: finding.target_span,
-        sourceContext: contextOf(source, docSource.start, docSource.end, docSource.text),
-        targetContext: docTarget && contextOf(target, docTarget.start, docTarget.end, docTarget.text),
+        sourceContext: contextOf(draft, 'source', sourceLen, docSource.start, docSource.end, docSource.text),
+        targetContext: docTarget && contextOf(draft, 'target', targetLen, docTarget.start, docTarget.end, docTarget.text),
         targetExcerpt, translation, verdict: finding.verdict, reason: finding.reason ?? null,
         candidates: finding.candidates, freshness: seg.state, choice,
       };
@@ -1607,7 +1614,7 @@ export function spliceTargetSpan(
   if (span.text === replacement) return { error: 'noop' };
   return {
     target: target.slice(0, start) + replacement + target.slice(end),
-    span: { start: span.start, end: scalarOffset(span.start + offsets(replacement).length), text: replacement },
+    span: { start: span.start, end: scalarOffset(span.start + scalarLength(replacement)), text: replacement },
   };
 }
 
@@ -1624,7 +1631,7 @@ export function reviseSegmentTarget(
 ): { target: string; error?: undefined } | { error: 'core_mismatch' | 'text_blank' | 'text_too_long' | 'noop'; target?: undefined } {
   if (typeof text !== 'string' || !text.trim()) return { error: 'text_blank' };
   if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)) return { error: 'text_blank' };
-  if (offsets(text).length > LONG_LIMIT) return { error: 'text_too_long' };
+  if (scalarLength(text) > LONG_LIMIT) return { error: 'text_too_long' };
   const chars = offsets(target);
   if (start < 0 || start > end || end > chars.length || slice(chars, start, end) !== expected) return { error: 'core_mismatch' };
   if (text === expected) return { error: 'noop' };
@@ -1770,7 +1777,7 @@ export function buildRepairPreviewRequest(
   }
   const item = segmentInputs(draft).items[segmentIdx];
   if (item?.pair.status !== 'ready') return { ok: false, error: 'segment_missing' };
-  const sourceLen = offsets(item.sourceCore).length;
+  const sourceLen = scalarLength(item.sourceCore);
   const targetChars = offsets(item.targetCore);
   if (sourceLen > TARGETED_REPAIR_LIMITS.side || targetChars.length > TARGETED_REPAIR_LIMITS.side) {
     return { ok: false, error: 'input_too_long' };
@@ -1784,7 +1791,7 @@ export function buildRepairPreviewRequest(
   if (slice(targetChars, coreStart, coreEnd) !== wholeTargetSpan.text) {
     return { ok: false, error: 'span_mismatch' };
   }
-  const replacementLen = offsets(replacement).length;
+  const replacementLen = scalarLength(replacement);
   if (coreEnd - coreStart > TARGETED_REPAIR_LIMITS.span
     || replacementLen > TARGETED_REPAIR_LIMITS.replacement
     || targetChars.length - (coreEnd - coreStart) + replacementLen > TARGETED_REPAIR_LIMITS.side) {

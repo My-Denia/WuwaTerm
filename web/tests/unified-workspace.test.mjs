@@ -2,6 +2,7 @@
 // composition against the base semantic state, and the runtime store that reads pool, capabilities and meta once per page.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { materializeDraft } from '../lib/draft-ownership.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { addSegmentResult, emptySemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
@@ -367,6 +368,7 @@ test('translating again asks first, and says how many, where that replaces confi
       },
     })) {
       const before = doc.getSnapshot().draft;
+      const beforeText = materializeDraft(before);
       change();
       const { draft } = doc.getSnapshot();
       assert.notEqual(draft, before, what);
@@ -374,7 +376,7 @@ test('translating again asks first, and says how many, where that replaces confi
       assert.deepEqual([calls.length, doc.getSnapshot().notice], [sent, 'sem:segmentChanged'], what);
       assert.equal(doc.getSnapshot().draft, draft, what);
       doc.undo();
-      assert.deepEqual(doc.getSnapshot().draft, before, what);
+      assert.deepEqual(materializeDraft(doc.getSnapshot().draft), beforeText, what);
     }
     await doc.translatePair(asked, doc.getSnapshot().draft);
     assert.equal(calls.length, sent + 1, 'nothing changed');

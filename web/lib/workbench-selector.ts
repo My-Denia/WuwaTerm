@@ -125,17 +125,6 @@ export function hasNonTypingReviewChange(prev: WorkbenchSnapshot, next: Workbenc
   return false;
 }
 
-export function selectInspectorState(s: WorkbenchSnapshot) {
-  return {
-    choices: s.choices, semantic: s.semantic, structure: s.structure, targetedReview: s.targetedReview,
-    basis: s.basis, phase: s.phase, inFlight: s.inFlight, translating: s.translating, tmPreparing: s.tmPreparing,
-    run: s.run, pairTranslating: s.pairTranslating, resetSignal: s.resetSignal, entityProfiles: s.entityProfiles,
-    capabilities: s.capabilities, structuredFormat: s.structuredFormat, subtitleQa: s.subtitleQa,
-    subtitleQaPresetChoice: s.subtitleQaPresetChoice, documentEpoch: s.documentEpoch,
-    segmentPromptReferences: s.segmentPromptReferences, direction: directionOf(s.draft),
-  };
-}
-
 export type ConsistencyScanState = null | (SegmentRowSnapshotStamp & {
   scanRetry: number;
   termbaseEntries: readonly TermbaseEntry[];
@@ -154,11 +143,6 @@ export function syncSettledSlice<T>(
   if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch) return settled;
   const nextVal = read(liveSnap);
   return { snap: liveSnap, value: isEqual(settled.value, nextVal) ? settled.value : nextVal, active: true };
-}
-
-export function canRevealSemanticShortcut(snapshot: WorkbenchSnapshot, doc: WorkbenchController): boolean {
-  const live = doc.getSnapshot();
-  return live.documentEpoch === snapshot.documentEpoch && live.semantic.placed.length > 0;
 }
 
 export function selectDocumentPromptReference(s: WorkbenchSnapshot) {

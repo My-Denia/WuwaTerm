@@ -2,7 +2,7 @@
 
 // Layer 1 (deterministic structure checks) and targeted review layers. Layer 2 is the semantic
 // track in semantic-workbench.tsx. Nothing here is saved: results live in the controller's session state only (no browser storage).
-import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { directionOf } from '../../lib/direction.js';
 import { findOfficialTermCollision } from '../../lib/consistency-lqa';
 import type {
@@ -343,29 +343,24 @@ export const SubtitleQaLayer = memo(function SubtitleQaLayer({
   </section>;
 });
 
-export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang, locate, active = true }: {
+export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang, locate }: {
   doc: WorkbenchController;
   snapshot: WorkbenchSnapshot;
   lang: UiLanguage;
   locate: (side: 'source' | 'target', span: Span) => void;
-  active?: boolean;
 }) {
   const { draft, structure, capabilities } = snapshot;
   const l = semanticMsg(lang).layers;
   const m = msg(lang);
   const [collapsed, setCollapsed] = useState(false);
   const enabled = Boolean(capabilities?.includes(CAPABILITY_STRUCTURE_CHECK));
-  const layerInput = useMemo(() => ({ draft, structure }), [draft, structure]);
-  const lagging = useDeferredValue(layerInput);
-  const deferred = lagging.draft === draft ? lagging : layerInput;
-  const compute = active && enabled;
   const plan = useMemo(
-    () => (compute && !collapsed ? structurePlan(deferred.draft) : EMPTY_STRUCTURE_PLAN),
-    [compute, collapsed, deferred.draft],
+    () => (enabled && !collapsed ? structurePlan(draft) : EMPTY_STRUCTURE_PLAN),
+    [enabled, collapsed, draft],
   );
   const views = useMemo(
-    () => (compute ? structureViews(deferred.draft, deferred.structure) : EMPTY_STRUCTURE_VIEWS),
-    [compute, deferred.draft, deferred.structure],
+    () => (enabled ? structureViews(draft, structure) : EMPTY_STRUCTURE_VIEWS),
+    [enabled, draft, structure],
   );
   const summary = useMemo(() => structureSummary(views), [views]);
   const hardCuts = useMemo(() => views.filter(v => v.result !== null && v.hardCut).length, [views]);
@@ -396,7 +391,7 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
             <span className="rule-badge" data-rule={finding.rule_id}>{ruleText(finding.rule_id, view.hardCut)}</span>
             {span ? <>
               <span className="excerpt-tag">{side === 'source' ? l.l1SourceLabel : l.l1TargetLabel}</span>
-              <Context text={side === 'source' ? deferred.draft.source : deferred.draft.target} span={span} />
+              <Context text={side === 'source' ? draft.source : draft.target} span={span} />
               <button type="button" className="text-button" onClick={() => locate(side, span)}>{side === 'source' ? m.review.jumpSource : m.review.jumpTarget}</button>
             </> : null}
           </li>;
@@ -441,13 +436,12 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
 });
 
 /** Targeted review prioritization (`targeted-review-v1`): deterministic focus list for multi-segment review. Session-only. */
-export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snapshot, lang, pool, locate, active = true }: {
+export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snapshot, lang, pool, locate }: {
   doc: WorkbenchController;
   snapshot: WorkbenchSnapshot;
   lang: UiLanguage;
   pool: PoolView;
   locate: (side: 'source' | 'target', span: Span) => void;
-  active?: boolean;
 }) {
   const { draft, targetedReview, capabilities, semantic, basis, run, pairTranslating } = snapshot;
   const l = semanticMsg(lang).layers;
@@ -457,36 +451,30 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
   const enabled = hasTargetedReviewCapability(capabilities);
   const semanticOn = Boolean(capabilities?.includes(CAPABILITY_SEMANTIC_REVIEW));
   const reviewFeatures = useMemo(() => sessionReviewFeatures(capabilities), [capabilities]);
-  const layerInput = useMemo(() => ({
-    draft, targetedReview, semantic, basis, reviewFeatures,
-  }), [draft, targetedReview, semantic, basis, reviewFeatures]);
-  const lagging = useDeferredValue(layerInput);
-  const deferred = lagging.draft === draft ? lagging : layerInput;
-  const compute = active && enabled;
   const summary = useMemo(
-    () => (compute && deferred.targetedReview.draft ? prioritizeTargetedSegments(deferred.draft, deferred.targetedReview) : EMPTY_TARGETED_SUMMARY),
-    [compute, deferred.draft, deferred.targetedReview],
+    () => (enabled && targetedReview.draft ? prioritizeTargetedSegments(draft, targetedReview) : EMPTY_TARGETED_SUMMARY),
+    [enabled, draft, targetedReview],
   );
   const running = targetedReview.phase === 'running';
   const expanded = userExpanded ?? (running || summary.flagged.length > 0 || targetedReview.phase === 'failed');
   const plan = useMemo(
-    () => (compute && expanded ? targetedReviewPlan(deferred.draft, summary) : null),
-    [compute, expanded, deferred.draft, summary],
+    () => (enabled && expanded ? targetedReviewPlan(draft, summary) : null),
+    [enabled, expanded, draft, summary],
   );
-  const long = compute && expanded && isLong(deferred.draft);
+  const long = enabled && expanded && isLong(draft);
   const focusedTermIndices = useMemo(() => {
-    if (!compute || !long || !summary.flagged.length) return EMPTY_SEGMENT_INDICES;
-    const tPlan = termPlan(deferred.semantic.long, { draft: deferred.draft, basis: deferred.basis, features: deferred.reviewFeatures });
+    if (!long || !summary.flagged.length) return EMPTY_SEGMENT_INDICES;
+    const tPlan = termPlan(semantic.long, { draft, basis, features: reviewFeatures });
     return focusedTermOrder(tPlan.order, summary.flagged);
-  }, [compute, long, summary.flagged, deferred.semantic.long, deferred.draft, deferred.basis, deferred.reviewFeatures]);
+  }, [long, summary.flagged, semantic.long, draft, basis, reviewFeatures]);
   const focusedSemanticViews = useMemo(() => {
-    if (!compute || !expanded || !semanticOn || !summary.flagged.length) return EMPTY_PAIR_VIEWS;
-    const { items } = semanticSegmentViews(deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures) as { items: PairView[] };
+    if (!enabled || !expanded || !semanticOn || !summary.flagged.length) return EMPTY_PAIR_VIEWS;
+    const { items } = semanticSegmentViews(draft, semantic, basis, reviewFeatures) as { items: PairView[] };
     return summary.flagged.flatMap(flag => {
       const view = items[flag.index];
       return view?.pair.status === 'ready' && !checkedThisSession(view.result) ? [view] : [];
     });
-  }, [compute, expanded, semanticOn, summary.flagged, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures]);
+  }, [enabled, expanded, semanticOn, summary.flagged, draft, semantic, basis, reviewFeatures]);
   if (!enabled) return null;
 
   const runActive = isRunActive(run, pairTranslating);
@@ -504,8 +492,8 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
     : [];
   function isCurrent() {
     const now = doc.getSnapshot();
-    return now.draft === deferred.draft && now.targetedReview === deferred.targetedReview
-      && now.semantic === deferred.semantic && now.basis === deferred.basis && now.capabilities === capabilities;
+    return now.draft === draft && now.targetedReview === targetedReview
+      && now.semantic === semantic && now.basis === basis && now.capabilities === capabilities;
   }
 
   return <section className="layer-panel layer-targeted" aria-labelledby="targeted-review-title" data-layer="targeted" data-phase={targetedReview.phase}>
@@ -560,7 +548,7 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
           </p>
           <div className="finding-actions">
             <button type="button" className="text-button" onClick={() => { if (isCurrent()) locate('source', span); }}>{m.review.jumpSource}</button>
-            {long && <button type="button" className="text-button" onClick={() => { if (doc.getSnapshot().draft === deferred.draft) doc.selectLongSegment(flag.index); }}>{l.trSelectSegment}</button>}
+            {long && <button type="button" className="text-button" onClick={() => { if (doc.getSnapshot().draft === draft) doc.selectLongSegment(flag.index); }}>{l.trSelectSegment}</button>}
           </div>
         </article>;
       })}
@@ -678,7 +666,7 @@ function Places({ lang, name, places, locate, draft }: {
 }
 
 export const ConsistencyLqaLayer = memo(function ConsistencyLqaLayer({
-  lang, locate, scan, draft, official, scanError = false, onPreview, active,
+  lang, locate, scan, draft, official, scanError = false, onPreview,
 }: {
   lang: UiLanguage;
   locate: ReviewLocation;
@@ -687,19 +675,18 @@ export const ConsistencyLqaLayer = memo(function ConsistencyLqaLayer({
   official: OfficialTermIndex;
   scanError?: boolean;
   onPreview: (request: ConsistencyPropagationRequest) => void;
-  active: boolean;
 }) {
   const [selected, select] = useState({ source: '', index: 0 });
   const groups = useMemo(() => {
     const byName = new Map<string, ConsistencyIssue[]>();
-    if (active) for (const issue of scan.issues) {
+    for (const issue of scan.issues) {
       const same = byName.get(issue.source);
       if (same) same.push(issue);
       else byName.set(issue.source, [issue]);
     }
     return byName;
-  }, [active, scan.issues]);
-  if (!active || (!groups.size && !scanError && !scan.truncated)) return null;
+  }, [scan.issues]);
+  if (!groups.size && !scanError && !scan.truncated) return null;
   const c = msg(lang).consistency;
   const names = [...groups.keys()];
   const source = groups.has(selected.source) ? selected.source : names[Math.min(selected.index, names.length - 1)];

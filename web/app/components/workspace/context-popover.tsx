@@ -1,8 +1,7 @@
 'use client';
 
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { projection } from '../../../lib/draft-ownership';
-import { offsets, spanAt } from '../../../lib/text-offsets.js';
+import { projection, readSlice } from '../../../lib/draft-ownership';
 import {
   extractContextExcerpt,
   isAdoptedPair,
@@ -664,14 +663,16 @@ const SourcePassage = memo(function SourcePassage({ draft, start, end, label }: 
   draft: Draft; start: number; end: number; label: string;
 }) {
   const [open, setOpen] = useState(false);
-  const pair = useMemo(() => projection(draft).session.reading('target', start), [draft, start]);
-  if (!pair || start < pair[0][0] || end > pair[0][1]) return null;
-  const source = pair[1];
-  const long = source[1] - source[0] > 84;
-  const text = !long || open ? spanAt(offsets(draft.source), source).text : null;
-  return long
-    ? <details className="context-original" onToggle={e => setOpen(e.currentTarget.open)}><summary>{label}</summary>{text}</details>
-    : <p className="context-original">{label} · {text}</p>;
+  const passage = useMemo(() => {
+    const pair = projection(draft).session.reading('target', start);
+    if (!pair || start < pair[0][0] || end > pair[0][1]) return null;
+    const [a, b] = pair[1];
+    return { long: b - a > 84, text: readSlice(draft, 'source', a, b) };
+  }, [draft, start, end]);
+  if (!passage) return null;
+  return passage.long
+    ? <details className="context-original" onToggle={e => setOpen(e.currentTarget.open)}><summary>{label}</summary>{open ? passage.text : null}</details>
+    : <p className="context-original">{label} · {passage.text}</p>;
 });
 
 function TargetCorrection({

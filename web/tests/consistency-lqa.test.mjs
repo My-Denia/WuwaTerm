@@ -14,7 +14,7 @@ import {
 } from '../lib/consistency-lqa.ts';
 import { seed } from './helpers/ownership-cases.mjs';
 import { memorySlots } from '../lib/tm-segment.ts';
-import { projection, project } from '../lib/draft-ownership.ts';
+import { materializeDraft, projection, project } from '../lib/draft-ownership.ts';
 import { paragraphProtectionOf } from '../lib/workbench-protection.ts';
 import { emptySemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
@@ -331,7 +331,7 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   assert.equal(doc.getSnapshot().draft.target.split('\n\n')[12], 'Yanyang: Line 12.');
   assert.equal(preview.apply(selected, index), null);
   doc.undo();
-  assert.deepEqual(doc.getSnapshot().draft, draft);
+  assert.deepEqual(materializeDraft(doc.getSnapshot().draft), draft);
   const span = text => ({ start: 0, end: text.length, text });
   const joined = makeDraft('秧秧：你好。', 'Yanyang: Hello.\n\nOther.');
   joined.alignments = [{ source: span(joined.source), target: span(joined.target) }];

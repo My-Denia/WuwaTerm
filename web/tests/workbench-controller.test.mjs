@@ -16,14 +16,12 @@ import { fileURLToPath } from 'node:url';
 
 import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
 import {
-  canRevealSemanticShortcut,
   computeReviewAttention,
   hasNonTypingReviewChange,
   hasPairingOverviewChange,
   pairingOverviewSummary,
   selectDocumentPromptReference,
   selectEditorPaneSnapshot,
-  selectInspectorState,
   selectTranslateRun,
   selectWorkspaceCore,
   shallowEqual,
@@ -1462,34 +1460,6 @@ test('subscribeSelector notifies only when the selected slice changes under isEq
   doc.dispose();
 });
 
-test('selectInspectorState ignores pure draft.target and draft.source typing edits while reacting to inspector state changes', () => {
-  const doc = createWorkbenchController({ clock: makeClock(), onPoolRefresh: () => {}, fetchCapabilities: async () => [] });
-  doc.setWorkspaceMode('manuscript');
-  doc.editText('source', '今汐和声骸。');
-  doc.editText('target', 'Jinhsi and Echo.');
-
-  let inspectorCalls = 0;
-  const unsub = doc.subscribeSelector(
-    selectInspectorState,
-    () => { inspectorCalls += 1; },
-    shallowEqual,
-  );
-
-  doc.editText('target', 'Jinhsi and Echoes.');
-  doc.editText('target', 'Jinhsi and Echoes in Jinzhou.');
-  doc.editText('source', '今汐、今州与声骸。');
-  assert.equal(inspectorCalls, 0, 'pure typing edits must not notify selectInspectorState subscribers');
-
-  assert.equal(doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
-  assert.equal(inspectorCalls, 1, 'entity profile updates must notify selectInspectorState');
-
-  doc.setSubtitleQaPreset('zh_42');
-  assert.equal(inspectorCalls, 2, 'subtitle QA preset changes must notify selectInspectorState');
-
-  unsub();
-  doc.dispose();
-});
-
 // A manuscript of two pieces over the real Site proxy and shared pool, with Core stubbed behind the document route.
 // `spent` uses up that many full-size translations of today's pool first; `refused` is Core's answer to the first send;
 // `stream` is the body Core answers with; `site` stands in for the Site's route as the browser reaches it.
@@ -2890,20 +2860,18 @@ test('narrow root/editor/translate selectors stay silent and draft text stays un
   assert.equal(translateRunCalls, 0, 'TranslateRun selector must not fire during continuous CM6 typing');
   assert.equal(nonTypingCalls, 0, 'hasNonTypingReviewChange must remain false during continuous CM6 typing');
 
-  // Verify the edited side stayed lazy (getter) until explicitly read, then materialises to the exact string.
+  // Verify the edited draft stays a lightweight session-backed LiveDraft without own text properties.
   const latestDraft = doc.getSnapshot().draft;
-  const descBeforeRead = Object.getOwnPropertyDescriptor(latestDraft, 'source');
-  assert.equal(typeof descBeforeRead?.get, 'function', 'CM6 direct edit must keep draft.source lazy until read');
-  // Undo and redo directly from an unmaterialized lazy draft must replay the exact pre/post-edit text.
+  assert.equal(Object.hasOwn(latestDraft, 'source'), false, 'CM6 direct edit must keep draft.source unmaterialized');
+  // Undo and redo directly from an unmaterialized LiveDraft must replay the exact pre/post-edit text.
   doc.editText('source', { ranges: [{ from: 23, to: 23, insert: '尾' }] }, { coalesce: false });
-  assert.equal(typeof Object.getOwnPropertyDescriptor(doc.getSnapshot().draft, 'source')?.get, 'function');
+  assert.equal(Object.hasOwn(doc.getSnapshot().draft, 'source'), false);
   doc.undo();
   const expectedAfterTwelve = `${initialSource.slice(0, 10)}甲${'字'.repeat(12)}${initialSource.slice(10)}`;
   assert.equal(doc.getSnapshot().draft.source, expectedAfterTwelve);
   doc.redo();
   assert.equal(doc.getSnapshot().draft.source, `${initialSource.slice(0, 10)}甲${'字'.repeat(12)}尾${initialSource.slice(10)}`);
-  assert.equal(latestDraft.source, expectedAfterTwelve);
-  assert.equal(typeof Object.getOwnPropertyDescriptor(latestDraft, 'source')?.value, 'string');
+  assert.throws(() => latestDraft.source, /superseded or freed/u, 'superseded LiveDraft fails closed instead of replaying stale text');
 
   u1(); u2(); u3(); u4();
   doc.dispose();
@@ -3244,7 +3212,7 @@ test('computeReviewAttention and its triggers cover closed-panel badge, askedToC
   border.dispose();
 });
 
-test('syncSettledSlice and canRevealSemanticShortcut prevent freed-session leaks and j/k bleed across document replacement', () => {
+test('syncSettledSlice prevents freed-session leaks across document replacement', () => {
   const doc = createWorkbenchController({ initialMode: 'manuscript', onPoolRefresh: () => {} });
   doc.editText('source', '今汐在今州。');
   doc.editText('target', 'Jinhsi in Jinzhou.');
@@ -3272,10 +3240,6 @@ test('syncSettledSlice and canRevealSemanticShortcut prevent freed-session leaks
   const stillClosed = syncSettledSlice(settled, liveAfterRelease, false, s => { readCalls += 1; return s; }, Object.is);
   assert.equal(stillClosed, settled);
   assert.equal(readCalls, 0);
-
-  // Even if the frozen snapshot held placed issues from epoch 1, j/k while closed cannot open the list for the new epoch.
-  const staleWithPlaced = { ...epoch1, semantic: { ...epoch1.semantic, placed: [{ id: 'old-p1' }] } };
-  assert.equal(canRevealSemanticShortcut(staleWithPlaced, doc), false);
 
   // Reopening the panel synchronously aligns to the live epoch on the first active render with zero reads on epoch1.draft.
   settled = syncSettledSlice(settled, liveAfterRelease, true, s => { readCalls += 1; return s; }, Object.is);

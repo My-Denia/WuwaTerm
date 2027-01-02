@@ -64,7 +64,7 @@ import type { WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
 import { groupWrites, query, type ManuscriptStep } from './ownership.ts';
-import { projection, project } from './draft-ownership.ts';
+import { materializeDraft, projection, sessionDraft } from './draft-ownership.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -281,11 +281,7 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   const appliedLen = applied === null ? 0 : scalarLength(applied);
   const nextDraft = nextTarget === null
     ? undefined
-    : {
-        ...startDraft,
-        target: nextTarget,
-        alignments: null,
-      };
+    : materializeDraft(startDraft, { target: nextTarget, alignments: null });
   const targetSplice = nextTarget === null
     ? null
     : {
@@ -374,7 +370,7 @@ export function applyTermOccurrenceAction(host: WorkbenchHost, action: TermOccur
         oldEnd: action.docTarget.end,
         newEnd: out.span.end,
       };
-      const nextDraft = { ...d, target: out.target, alignments: null };
+      const nextDraft = materializeDraft(d, { target: out.target, alignments: null });
       host.commit({
         draft: nextDraft,
         splices: { target: [targetSplice] },
@@ -422,7 +418,7 @@ export function reviseSegmentText(host: WorkbenchHost, index: number, expectedBa
     oldEnd: item.range.target_end,
     newEnd: scalarOffset(item.range.target_start + scalarLength(nextText)),
   };
-  const nextDraft = { ...d, target: out.target, alignments: null };
+  const nextDraft = materializeDraft(d, { target: out.target, alignments: null });
   host.commit({
     draft: nextDraft,
     splices: { target: [targetSplice] },
@@ -460,7 +456,7 @@ export function selectLongSegment(host: WorkbenchHost, index: number | null): vo
 export function splitParagraphs(host: WorkbenchHost, cuts: ParagraphCut[]): boolean {
   if (cuts.length === 0) return false;
   const d = host.getState().draft;
-  let next: Draft = { ...d };
+  let next: Draft = materializeDraft(d);
   const splices: { source?: Splice[]; target?: Splice[] } = {};
   for (const cut of [...cuts].sort((a, b) => b.offset - a.offset)) {
     const updated = insertParagraphBreak(next[cut.side], cut.offset);
@@ -481,7 +477,7 @@ export function mergeParagraphsAt(host: WorkbenchHost, side: 'source' | 'target'
   const merged = mergeParagraphs(d[side], gapStart, gapEnd);
   if (!merged) return false;
   host.commit({
-    draft: { ...d, [side]: merged.text, alignments: null },
+    draft: materializeDraft(d, { [side]: merged.text, alignments: null }),
     ...(merged.splice ? { splices: { [side]: [merged.splice] } } : {}),
     notice: 'sem:merged',
   });
@@ -495,7 +491,7 @@ export function convertLinesToParagraphs(host: WorkbenchHost, scope?: { side: 's
     const t1 = linesToParagraphs(d.target);
     if (!s1 && !t1) return false;
     host.commit({
-      draft: { ...d, source: s1?.text ?? d.source, target: t1?.text ?? d.target, alignments: null },
+      draft: materializeDraft(d, { ...(s1 ? { source: s1.text } : {}), ...(t1 ? { target: t1.text } : {}), alignments: null }),
       notice: 'sem:lines',
     });
     return true;
@@ -503,7 +499,7 @@ export function convertLinesToParagraphs(host: WorkbenchHost, scope?: { side: 's
   const converted = linesToParagraphs(d[scope.side], scope.region ?? null);
   if (!converted) return false;
   host.commit({
-    draft: { ...d, [scope.side]: converted.text, alignments: null },
+    draft: materializeDraft(d, { [scope.side]: converted.text, alignments: null }),
     notice: 'sem:lines',
   });
   return true;
@@ -712,10 +708,16 @@ export function recordConfirmedTargetProtection(
     });
   }
   if (!ids.length) return;
-  const next = { ...draft };
+  const state = host.getState();
   host.endTyping();
   groupWrites(host.session);
-  project(next, host.session, query<ManuscriptStep>(host.session, { op: 'approve', ids, direction }), projection(draft).restoredProtection);
+  const step = query<ManuscriptStep>(host.session, { op: 'approve', ids, direction });
+  const next = sessionDraft(
+    host.session, step, draft.direction, draft.alignments, projection(draft).restoredProtection, false, undefined, 'none',
+  );
   // The text is identical. Preserve reviews and in-flight writes on other units.
-  host.setState({ draft: next, history: host.pushUndo({ quickReply: host.getState().quickReply, semantic: host.getState().semantic }, true).history });
+  host.setState({
+    draft: next,
+    history: host.pushUndo({ quickReply: state.quickReply, semantic: state.semantic }, true).history,
+  });
 }

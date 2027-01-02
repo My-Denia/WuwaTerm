@@ -4,8 +4,8 @@
 // official-term collision helpers shared by MyTerms UI and termbase CSV import.
 // Zero third-party libraries, zero React imports.
 import type { RuntimeRecord } from './long-review.ts';
-import { projection, project } from './draft-ownership.ts';
-import { groupWrites, offsets, replayText } from './ownership.ts';
+import { projection, sessionDraft } from './draft-ownership.ts';
+import { groupWrites, offsets } from './ownership.ts';
 import {
   wasmLqaPlan,
   wasmLqaScan,
@@ -740,8 +740,7 @@ export function applyConsistencyPatchesToDraft(
   groupWrites(current.session);
   const step = current.session.editBatch(edits);
   if (!step.utf16_splices?.length) step.utf16_splices = ranges;
-  const next = { ...draft, target: replayText(draft.target, 'target', step), alignments: null };
-  project(next, current.session, step, current.restoredProtection);
+  const next = sessionDraft(current.session, step, draft.direction, null, current.restoredProtection);
   return {
     draft: next,
     splices: edits.reverse().map(({ start, end, text }) => ({

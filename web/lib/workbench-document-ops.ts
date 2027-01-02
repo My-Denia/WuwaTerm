@@ -15,10 +15,11 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { markSessionMutated, openSession, query, replayText, groupWrites, type Splice, type ManuscriptSessionHandle, type ManuscriptStep, type PairAction } from './ownership.ts';
+import { openSession, query, groupWrites, type Splice, type ManuscriptSessionHandle, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
   hasSourceContent, hasSourceText, hasTargetContent, hasTargetText,
-  project, projection, readLiveText, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
+  matchesDraftStamp, materializeDraft, project, projection, readText, sessionDraft, summary, releaseSession, shareProjection,
+  legacyProtection, noteReplaced, withDraftMeta, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { captureChoiceBases, reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -46,7 +47,6 @@ import {
   errorFrom,
   failureFields,
   isRunActive,
-  nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
   reviewSelection, rememberSave,
@@ -164,7 +164,10 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   const state = host.getState();
   const before = state.draft;
   host.endTyping();
-  if (!pairing && next.source === before.source && next.target === before.target) checked = checkedBeforePairing(state);
+  const sameSessionInfo = !!summary(before) && summary(before)?.info === summary(next)?.info;
+  if (!pairing && (sameSessionInfo || (readText(next, 'source') === readText(before, 'source') && readText(next, 'target') === readText(before, 'target')))) {
+    checked = checkedBeforePairing(state);
+  }
   const replacing = !pairing && (next.alignments?.length && next.alignments !== before.alignments
     || (summary(next) && summary(next)?.session !== host.session));
   if (!pairing && !replacing) writeDraft(host, next);
@@ -192,42 +195,6 @@ function applyRanges(text: string, ranges: TypedChanges['ranges']) {
   return text;
 }
 
-const MAX_LAZY_DEPTH = 128;
-type LazyCell = { value?: string; resolve: (() => string) | null; depth: number; owner: Draft };
-const lazyCells = new WeakMap<Draft, Partial<Record<'source' | 'target', LazyCell>>>();
-
-function attachLazyCell(draft: Draft, side: 'source' | 'target', cell: LazyCell) {
-  let slot = lazyCells.get(draft);
-  if (!slot) { slot = {}; lazyCells.set(draft, slot); }
-  slot[side] = cell;
-  const seal = (value: string) => {
-    Object.defineProperty(draft, side, { value, writable: true, enumerable: true, configurable: true });
-    return value;
-  };
-  Object.defineProperty(draft, side, {
-    enumerable: true, configurable: true,
-    get: () => {
-      if (cell.value === undefined) {
-        const live = cell.depth >= 4 ? (readLiveText(draft, side) ?? readLiveText(cell.owner, side)) : null;
-        cell.value = live ?? cell.resolve!();
-        cell.resolve = null;
-        cell.depth = 0;
-      }
-      return seal(cell.value);
-    },
-    set: seal,
-  });
-}
-
-function copySide(from: Draft, to: Draft, side: 'source' | 'target') {
-  const desc = Object.getOwnPropertyDescriptor(from, side);
-  if (desc && 'value' in desc) { to[side] = desc.value; return; }
-  const cell = lazyCells.get(from)?.[side];
-  if (cell?.value !== undefined) { to[side] = cell.value; return; }
-  if (cell) attachLazyCell(to, side, cell);
-  else to[side] = from[side];
-}
-
 export function editText(
   host: WorkbenchHost, side: 'source' | 'target', rawValue: string | Omit<TypedChanges, 'base'>,
   options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges; changes?: readonly TextChange[] } = {},
@@ -238,11 +205,10 @@ export function editText(
   const composing = !!options.composing;
   const ime = host.rt.composingSide === side;
   const session = host.session;
-  const fastDirect = direct && !ime;
   let value = '';
   let typed: TypedChanges | undefined;
   let unchangedText = false;
-  if (fastDirect) {
+  if (direct && !ime) {
     const { ranges, pasted } = rawValue;
     if (!ranges.length) return;
     if (ranges.every(r => r.to - r.from === r.insert.length)) {
@@ -252,81 +218,76 @@ export function editText(
     }
     if (unchangedText && !(pasted && ranges.some(r => r.to > r.from))) return;
   } else {
-    value = direct ? applyRanges(before[side], rawValue.ranges) : toLf(rawValue);
-    typed = direct ? { ...rawValue, base: before[side] } : rawValue === value ? options.typed : undefined;
-    unchangedText = value === before[side];
+    const beforeText = readText(before, side);
+    value = direct ? applyRanges(beforeText, rawValue.ranges) : toLf(rawValue);
+    typed = direct ? { ...rawValue, base: beforeText } : rawValue === value ? options.typed : undefined;
+    unchangedText = value === beforeText;
     if (unchangedText && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) {
       if (ime && !composing) host.endTyping();
       return;
     }
   }
-  const prevCell = fastDirect ? lazyCells.get(before)?.[side] : undefined;
-  const nextDepth = fastDirect ? (prevCell && prevCell.value === undefined ? prevCell.depth + 1 : 1) : 0;
-  let next: Draft;
-  if (fastDirect) {
-    next = {} as Draft;
-    for (const s of ['source', 'target'] as const) {
-      if (s === side && !unchangedText) {
-        attachLazyCell(next, s, { resolve: () => applyRanges(before[s], rawValue.ranges), depth: nextDepth, owner: next });
-      } else copySide(before, next, s);
-    }
-    next.direction = before.direction;
-    next.alignments = null;
-  } else {
-    next = { ...before, [side]: value, alignments: null };
-  }
   const top = state.history.at(-1);
   let from = before;
   let semantic = state.semantic;
+  let nextDirection = before.direction;
   let edits: Splice[] | undefined;
+  let fromText: string | undefined;
   if (ime && top?.kind === 'session') {
     // Intermediate candidates can unlink a paragraph. Native undo restores
     // its identity before applying the next candidate at the same occurrence.
-    markSessionMutated(session);
     const restored = session.undo();
     const { direction = before.direction, alignments = before.alignments, quickReply } = top.patch;
-    from = { ...before, direction, alignments };
-    from[side] = replayText(before[side], side, restored);
-    project(from, session, restored, projection(before).restoredProtection);
+    from = sessionDraft(session, restored, direction, alignments, projection(before).restoredProtection);
+    fromText = readText(from, side);
     semantic = top.patch.semantic ?? semantic;
-    if (value === from[side]) {
+    if (value === fromText) {
       host.endTyping();
-      host.setState({ draft: from, semantic, quickReply, history: state.history.slice(0, -1) });
+      host.setState({
+        draft: from, semantic, quickReply, history: state.history.slice(0, -1),
+        sourceRevision: side === 'source' ? state.sourceRevision + 1 : state.sourceRevision,
+        targetRevision: side === 'target' ? state.targetRevision + 1 : state.targetRevision,
+      });
       return;
     }
     // This temporary draft never reaches setState. Read its choice offsets
     // before the next candidate changes the native review windows.
     captureChoiceBases(from, semantic.long);
-    next.direction = direction;
+    nextDirection = direction;
     const inverse = restored.utf16_splices?.[0];
-    if (inverse && typed?.base === before[side] && restored.splices.length === 1) {
+    if (inverse && typed?.base === readText(before, side) && restored.splices.length === 1) {
       const start = inverse.from_u16, end = start + inverse.text.length;
-      const insert = value.slice(start, end + value.length - from[side].length);
-      typed = { base: from[side], ranges: [{ from: start, to: end, insert }] };
+      const insert = value.slice(start, end + value.length - fromText.length);
+      typed = { base: fromText, ranges: [{ from: start, to: end, insert }] };
     }
   }
   if (options.changes) edits = options.changes.map(({ start, oldEnd, inserted }) => ({ side, start, end: oldEnd, text: inserted })).reverse();
-  const raw = fastDirect
-    ? rawValue.ranges.map(({ from: start, to: end, insert }) => ({
-      side, start, end, text: insert,
-      transfer: rawValue.transfer || undefined, pasted: rawValue.pasted,
-    })).reverse()
-    : typed?.base === from[side] && typed.ranges.length && (direct || applyRanges(typed.base, typed.ranges) === value)
-      ? typed.ranges.map(({ from: start, to: end, insert }) => ({ side, start, end, text: insert,
-        transfer: typed!.transfer || undefined, pasted: typed!.pasted })).reverse() : null;
+  const src = direct && !ime ? rawValue
+    : typed && typed.base === (fromText ??= readText(from, side)) && typed.ranges.length
+      && (direct || applyRanges(typed.base, typed.ranges) === value) ? typed : null;
+  const raw = src?.ranges.map(({ from: start, to: end, insert }) => ({
+    side, start, end, text: insert, transfer: src.transfer || undefined, pasted: src.pasted,
+  })).reverse() ?? null;
   if (raw) edits = session.isBmp(side) ? raw : raw.map(e => ({
     ...e, start: session.utf16ToScalar(side, e.start), end: session.utf16ToScalar(side, e.end),
   }));
-  edits ??= replacements(from, next);
+  if (!edits) {
+    const change = diffSplice(fromText ?? readText(from, side), value);
+    if (!change) return;
+    const index = offsets(value);
+    edits = [{ side, start: change.start, end: change.oldEnd, text: value.slice(index.unit(change.start), index.unit(change.newEnd)), inferred: true }];
+  }
   const e = edits[0];
   if (!e) return;
   const ranges = rangesOf(edits);
   const splice = ranges.length === 1 ? ranges[0] : undefined;
-  if (side === 'source' && raw?.length === 1 && !next.direction) {
-    editDirection(from, next, e.start === e.end ? '' : session.readSlice(side, e.start, e.end), e.text);
-  }
+  const removedForDir = side === 'source' && raw?.length === 1 && !nextDirection
+    ? (e.start === e.end ? '' : session.readSlice(side, e.start, e.end))
+    : null;
   const beforeHasSource = hasSourceText(before);
-  const replacedSource = side === 'source' && splice?.start === 0 && splice.oldEnd === projection(from).stats.source_chars;
+  const beforeHasTarget = hasTargetText(before);
+  const fromProj = projection(from);
+  const replacedSource = side === 'source' && splice?.start === 0 && splice.oldEnd === fromProj.stats.source_chars;
   const now = host.clock.now();
   const typing = host.rt.lastTyping;
   const single = options.coalesce !== false && !e.transfer && !e.pasted && !composing && !ime && splice
@@ -345,12 +306,12 @@ export function editText(
     : session.editBatch(edits);
   if (utf16?.length && !step.utf16_splices?.length) step.utf16_splices = utf16;
   if (side === 'source' && beforeHasSource && !unchangedText && state.workspaceMode === 'manuscript'
-    && (!step.stats.source_non_ws_chars || replacedSource)) next.direction = null;
-  project(next, session, step, projection(from).restoredProtection);
-  if (fastDirect && nextDepth >= MAX_LAZY_DEPTH) {
-    next[side] = session.readText(side);
-    delete lazyCells.get(next)?.[side];
-  }
+    && (!step.stats.source_non_ws_chars || replacedSource)) nextDirection = null;
+  const next = sessionDraft(
+    session, step, nextDirection, null, fromProj.restoredProtection, false,
+    !direct || ime ? { [side]: value } : undefined, unchangedText ? 'none' : side,
+  );
+  if (removedForDir !== null) editDirection(from, next, removedForDir, e.text);
   const crlf = options.eol === '\r\n' || (!direct && rawValue.includes('\r\n'));
   const patch = priorFields(state, next);
   if (crlf) Object.assign(patch, { sourceEol: state.sourceEol, targetEol: state.targetEol });
@@ -390,7 +351,7 @@ export function editText(
     targetRevision: side === 'target' && !unchangedText ? state.targetRevision + 1 : state.targetRevision,
     ...(crlf
       ? side === 'source'
-        ? { sourceEol: '\r\n' as const, ...(!hasTargetText(before) ? { targetEol: '\r\n' as const } : {}) }
+        ? { sourceEol: '\r\n' as const, ...(!beforeHasTarget ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }
       : {}),
     editorSplices: !direct && !ime ? { base: before, edits } : undefined,
@@ -403,11 +364,14 @@ export function editText(
 }
 
 export function setDirection(host: WorkbenchHost, direction: Draft['direction']): void {
-  const { draft } = host.getState();
-  const next = { ...draft, direction };
+  const state = host.getState();
+  const { draft } = state;
+  const next = withDraftMeta(draft, { direction });
   if (directionOf(next) === directionOf(draft)) {
-    shareProjection(draft, next);
-    host.setState({ draft: next, quickReply: host.getState().quickReply });
+    host.setState({
+      draft: next, quickReply: state.quickReply,
+      sourceRevision: state.sourceRevision, targetRevision: state.targetRevision,
+    });
   } else editDraft(host, next, 'directionChanged');
 }
 
@@ -426,13 +390,16 @@ export function recordAlignment(
     return false;
   }
   const checked = checkedBeforePairing(host.getState());
-  const next: Draft = { ...draft, alignments: null };
+  let next: Draft;
   try {
     host.endTyping();
     groupWrites(host.session);
     const step = query<ManuscriptStep>(host.session, action === 'confirm' ? { op: 'confirm_order' }
       : { op: 'align', pairs: [{ source, target: both ? target : null }], action });
-    project(next, host.session, step, projection(draft).restoredProtection && legacyProtection(host.session));
+    next = sessionDraft(
+      host.session, step, draft.direction, null,
+      projection(draft).restoredProtection && legacyProtection(host.session), false, undefined, 'none',
+    );
   } catch {
     host.setState({ notice: 'alignmentInvalid' });
     return false;
@@ -456,7 +423,8 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   const recordPromptRef = Boolean(
     state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && state.includePromptReferences,
   );
-  const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
+  const nextSourceRevision = state.sourceRevision;
+  const nextTargetRevision = state.targetRevision + 1;
   const segmentSourceText = slot.sourceText;
   const delivery = recordPromptRef && receiptAt(nextDraft, slot.sourceSpan.start);
   host.commit({
@@ -492,8 +460,8 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
           segmentIndex: null,
           entryKind: 'tm_reuse',
           translationKind: 'tm',
-          sourceText: draft.source,
-          targetText: nextDraft.target,
+          sourceText: readText(nextDraft, 'source'),
+          targetText: readText(nextDraft, 'target'),
           sourceRevision: nextSourceRevision,
           targetRevision: nextTargetRevision,
           references: emptyPromptReferencesData(),
@@ -606,7 +574,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
 function commitTargetSplice(host: WorkbenchHost, target: string, start: number, end: number, length: number): void {
   const { draft, reports } = host.getState();
   host.commit({
-    draft: { ...draft, target, alignments: null },
+    draft: materializeDraft(draft, { target, alignments: null }),
     splices: { target: [{ start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + length) }] },
     notice: reports.length ? 'editedText' : '',
   });
@@ -677,6 +645,7 @@ export function replacement(host: WorkbenchHost, serial: number, keepRedo = fals
     // At step zero the journal can still hold the edits just undone.
     if (view.step || keepRedo) entry.session = view.session;
     else {
+      entry.draft = materializeDraft(draft);
       entry.manuscript = saveManuscript(draft);
       releaseSession(draft);
     }
@@ -687,7 +656,7 @@ export function replacement(host: WorkbenchHost, serial: number, keepRedo = fals
 function restoreFile(host: WorkbenchHost, entry: Replacement, patch: Partial<WorkbenchSnapshot>, copy = false) {
   const { draft, session, manuscript, semantic, choices, imported, reports, structuredFormat, formatEnvelope,
     entityProfiles, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply } = entry;
-  const next = copy ? { ...draft } : draft;
+  const next = copy ? materializeDraft(draft) : draft;
   // A checkpoint copy can outlive many replacements. Forks would share
   // a bounded handle table with every retained predecessor.
   if (session && copy) reopen(next, saveManuscript(draft), entry);
@@ -740,9 +709,8 @@ function travel(host: WorkbenchHost, redo: boolean) {
   const inverse: MetaDelta = {};
   for (const key of Object.keys(fields) as (keyof typeof fields)[]) Object.assign(inverse, { [key]: state[key] });
   const before = state.draft;
-  const draft = { ...before };
-  if (direction !== undefined) { inverse.direction = before.direction; draft.direction = direction; }
-  if (alignments !== undefined) { inverse.alignments = before.alignments; draft.alignments = alignments; }
+  if (direction !== undefined) inverse.direction = before.direction;
+  if (alignments !== undefined) inverse.alignments = before.alignments;
   if (kind === 'session') {
     const { session } = host;
     groupWrites(session);
@@ -750,11 +718,11 @@ function travel(host: WorkbenchHost, redo: boolean) {
       reviewOrigins(before);
     }
     const restored = redo ? session.redo() : session.undo();
-    draft.source = replayText(before.source, 'source', restored);
-    draft.target = replayText(before.target, 'target', restored);
     const legacy = projection(before).restoredProtection;
     if (protection !== undefined) inverse.protection = legacy;
-    project(draft, session, restored, protection ?? legacy, true);
+    const draft = sessionDraft(
+      session, restored, direction ?? before.direction, alignments ?? before.alignments, protection ?? legacy, true,
+    );
     patch.draft = draft;
     if (restored.splices.length) patch.editorSplices = { base: before, edits: restored.splices };
     if (fields.semantic) {
@@ -762,8 +730,10 @@ function travel(host: WorkbenchHost, redo: boolean) {
       if (long !== fields.semantic.long) fields.semantic = { ...fields.semantic, long };
     }
   } else if (direction !== undefined || alignments !== undefined) {
-    shareProjection(before, draft);
-    patch.draft = draft;
+    patch.draft = withDraftMeta(before, {
+      ...(direction !== undefined ? { direction } : {}),
+      ...(alignments !== undefined ? { alignments } : {}),
+    });
   }
   move({ kind: step.kind, serial, patch: inverse });
   host.setState({ ...patch, ...fields, phase: 'idle', translating: false, translationStream: null, error: null,
@@ -775,7 +745,7 @@ export function undoStep(host: WorkbenchHost): void {
   const state = host.getState();
   const plan = host.rt.translateRun;
   if (plan?.staged && state.run.kind === 'translate' && isRunActive(state.run)
-    && state.draft.source === plan.source && state.draft.target === plan.expectedTarget) {
+    && matchesDraftStamp(plan.staged.baseStamp, state)) {
     host.resetRun();
     return;
   }
@@ -914,7 +884,7 @@ export async function setStructuredCsvColumns(
 export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfile): void {
   if (pending.manuscript) reopen(pending.draft, pending.manuscript, pending);
   else if (pending.draft === host.getState().draft) {
-    const draft = { ...pending.draft };
+    const draft = materializeDraft(pending.draft);
     reopen(draft, saveManuscript(pending.draft), pending);
     pending = { ...pending, draft };
   }
@@ -1047,11 +1017,13 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const before = current.draft;
   host.endTyping();
   groupWrites(host.session);
-  const translatedDraft: Draft = { ...before, target: translated, alignments: null };
+  const beforeTarget = readText(before, 'target');
+  const translatedDraft: Draft = materializeDraft(before, { target: translated, alignments: null });
   const { unit } = pending;
   const kind = reply.kind;
   const requestId = reply.request_id;
-  const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
+  const nextSourceRevision = current.sourceRevision;
+  const nextTargetRevision = current.targetRevision + (translated !== beforeTarget ? 1 : 0);
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
   noteReplaced(host.session, translatedDraft, [{
     start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
@@ -1076,6 +1048,8 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     quickReply: { kind, direction: translatedTo, dictionaryMiss: reply.dictionary_miss === true, requestId },
     history,
     draft: translatedDraft,
+    sourceRevision: nextSourceRevision,
+    targetRevision: nextTargetRevision,
     semantic: nextSemantic,
     translating: false,
     translationStream: null,
@@ -1208,7 +1182,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   const userEdited = () => tracker.userEditedTarget || host.getState().targetRevision !== startTargetRevision;
   const failed = (reason: string, detail: object) => Object.assign(new Error(), { gahReason: reason, gahDetail: detail });
   try {
-    const blocked = await documentBlocker(host, source);
+    const blocked = await documentBlocker(host, draft);
     if (gone()) return;
     if (blocked) throw failed(blocked, {});
     const body = documentBody(host, {

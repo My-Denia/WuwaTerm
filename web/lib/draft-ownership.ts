@@ -1,24 +1,39 @@
-import { offsets, openSession, query, sessionWriteEpoch, strip, type AlignmentCell, type ManuscriptSessionHandle, type ManuscriptStep, type Plan, type Notice, type SeedUnit } from './ownership.ts';
+import { offsets, openSession, query, strip, type AlignmentCell, type ManuscriptSessionHandle, type ManuscriptStep, type Plan, type Notice, type SeedUnit } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import type { Draft, FormatEnvelopeV6, PairView, TranslationPart } from './workbench-model.ts';
 
 type Texts = Pick<Draft, 'source' | 'target' | 'alignments'>;
 type Range = { start: number; end: number };
+type Side = 'source' | 'target';
 
-// Selectors share the native step's already computed summaries. Drafts stay
-// plain cloneable data. No selector can move the journal to an earlier step.
+class LiveDraft implements Draft {
+  direction: Draft['direction'];
+  alignments: Draft['alignments'];
+  constructor(direction: Draft['direction'], alignments: Draft['alignments']) {
+    this.direction = direction;
+    this.alignments = alignments;
+  }
+  get source(): string { return readText(this, 'source'); }
+  get target(): string { return readText(this, 'target'); }
+}
+
 const summaries = new WeakMap<Texts, ReturnType<typeof summarize>>();
-function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false, replayed = false) {
+const current = new WeakMap<ManuscriptSessionHandle, { info: object; source: number; target: number }>();
+
+function summarize(
+  session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false, replayed = false,
+  texts?: Partial<Record<Side, string>>, sourceRev = 0, targetRev = 0,
+) {
   const info = step?.info ?? session.info();
   const stats = step?.stats ?? session.unitStats();
   const windows: import('./long-review.ts').ReviewCache = {};
   const hint = info.unchanged ?? info.repeated;
-  let plan: Plan | undefined;
-  let digest: string | undefined;
+  let plan: Plan | undefined, digest: string | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
     session, info, stats, windows, replayed, utf16: step?.utf16_splices, step: step?.step_id ?? 0,
     structural: step ? step.delta.structural_change : true, review: step?.review, restoredProtection,
+    texts, sourceRev, targetRev,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
     get digest() { return digest ??= session.stateDigest(); },
     get overview() { return overview ??= session.overview(); },
@@ -27,52 +42,118 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   };
 }
 
-const current = new WeakMap<ManuscriptSessionHandle, { info: object; epoch: number }>();
-const isLiveSession = (session: ManuscriptSessionHandle, info: object) => {
-  const live = current.get(session);
-  return live !== undefined && live.info === info && live.epoch === sessionWriteEpoch(session);
-};
 export const summary = (draft: Texts) => summaries.get(draft);
-export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false, replayed = false) {
-  const value = summarize(session, step, protection, replayed);
+
+export function project(
+  draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false, replayed = false,
+  texts?: Partial<Record<Side, string>>, changed?: Side | 'both' | 'none',
+) {
+  const prev = current.get(session);
+  const moved = (side: Side) => {
+    if (changed) return changed === 'both' || changed === side;
+    if (replayed || step?.splices.length) return !!step?.splices.some(s => s.side === side && (s.start !== s.end || s.text.length > 0));
+    if (step?.utf16_splices?.length) return step.utf16_splices.some(s => s.side === side && (s.from_u16 !== s.to_u16 || s.text.length > 0));
+    return true;
+  };
+  const sourceRev = !prev ? 0 : prev.source + (moved('source') ? 1 : 0);
+  const targetRev = !prev ? 0 : prev.target + (moved('target') ? 1 : 0);
+  const value = summarize(session, step, protection, replayed, texts, sourceRev, targetRev);
   summaries.set(draft, value);
-  current.set(session, { info: value.info, epoch: sessionWriteEpoch(session) });
+  current.set(session, { info: value.info, source: sourceRev, target: targetRev });
   return value;
 }
 
-// Old lazy review pages can outlive the step, or even the session.
-export function readCore(draft: Texts, side: 'source' | 'target', start: number, end: number) {
-  const doc = summary(draft);
-  if (doc && isLiveSession(doc.session, doc.info)) return doc.session.readSlice(side, start, end);
-  const at = offsets(draft[side]);
-  return draft[side].slice(at.unit(start), at.unit(end));
+export function sessionDraft(
+  session: ManuscriptSessionHandle, step: ManuscriptStep | undefined, direction: Draft['direction'],
+  alignments: Draft['alignments'], protection = false, replayed = false,
+  texts?: Partial<Record<Side, string>>, changed?: Side | 'both' | 'none',
+): Draft {
+  const draft = new LiveDraft(direction, alignments);
+  project(draft, session, step, protection, replayed, texts, changed);
+  return draft;
 }
 
-/** Read a side directly from the live WASM session without materialising an older edit chain. */
-export function readLiveText(draft: Texts, side: 'source' | 'target'): string | null {
-  const doc = summary(draft);
-  return doc && isLiveSession(doc.session, doc.info) ? doc.session.readText(side) : null;
+export function withDraftMeta(draft: Draft, patch: Partial<Pick<Draft, 'direction' | 'alignments'>>): Draft {
+  const direction = patch.direction !== undefined ? patch.direction : draft.direction;
+  const alignments = patch.alignments !== undefined ? patch.alignments : draft.alignments;
+  const view = summary(draft);
+  if (!view) return { source: draft.source, target: draft.target, direction, alignments };
+  const next = new LiveDraft(direction, alignments);
+  summaries.set(next, view);
+  return next;
 }
 
-export const hasSourceText = (draft: Texts): boolean => {
-  const view = summary(draft);
-  return view ? view.stats.source_utf16 > 0 : draft.source.length > 0;
+export function materializeDraft(draft: Draft, patch?: Partial<Draft>): Draft {
+  return {
+    source: patch?.source !== undefined ? patch.source : readText(draft, 'source'),
+    target: patch?.target !== undefined ? patch.target : readText(draft, 'target'),
+    direction: patch?.direction !== undefined ? patch.direction : draft.direction,
+    alignments: patch?.alignments !== undefined ? patch.alignments : draft.alignments,
+  };
+}
+
+/** Read a side's full string on demand, caching it on the draft summary. */
+export function readText(draft: Texts, side: Side): string {
+  if (Object.prototype.hasOwnProperty.call(draft, side)) return draft[side];
+  const doc = summary(draft);
+  if (!doc) return '';
+  const cached = doc.texts?.[side];
+  if (cached !== undefined) return cached;
+  const live = current.get(doc.session);
+  if (!live || live[side] !== (side === 'source' ? doc.sourceRev : doc.targetRev)) {
+    throw new Error(`Cannot read ${side} from a superseded or freed session draft`);
+  }
+  return ((doc.texts ??= {})[side] = doc.session.readText(side));
+}
+
+/** Read a scalar slice directly from the live session without materializing full text. */
+export function readSlice(draft: Texts, side: Side, start: number, end: number): string {
+  const doc = summary(draft);
+  const live = doc && current.get(doc.session);
+  if (doc && live && live[side] === (side === 'source' ? doc.sourceRev : doc.targetRev)) {
+    return doc.session.readSlice(side, start, end);
+  }
+  const text = readText(draft, side);
+  const at = offsets(text);
+  return text.slice(at.unit(start), at.unit(end));
+}
+export const readCore = readSlice;
+
+export type DraftStamp = {
+  session: ManuscriptSessionHandle; info: object; step: number; digest: string;
+  epoch: number; sourceRevision: number; targetRevision: number;
 };
-export const hasTargetText = (draft: Texts): boolean => {
+
+type RevisionState = { draft: Draft; documentEpoch: number; sourceRevision: number; targetRevision: number };
+
+export function stampDraft(state: RevisionState, draft: Draft = state.draft): DraftStamp {
+  const view = projection(draft);
+  const same = draft === state.draft;
+  return {
+    session: view.session, info: view.info, step: view.step, digest: view.digest,
+    epoch: same ? state.documentEpoch : -1,
+    sourceRevision: same ? state.sourceRevision : -1,
+    targetRevision: same ? state.targetRevision : -1,
+  };
+}
+
+export function matchesDraftStamp(stamp: DraftStamp, state: RevisionState, draft: Draft = state.draft): boolean {
+  if (draft === state.draft && stamp.epoch === state.documentEpoch
+    && stamp.sourceRevision === state.sourceRevision && stamp.targetRevision === state.targetRevision) return true;
   const view = summary(draft);
-  return view ? view.stats.target_utf16 > 0 : draft.target.length > 0;
-};
-export const hasSourceContent = (draft: Texts): boolean =>
-  hasSourceText(draft) && projection(draft).stats.source_non_ws_chars > 0;
-export const hasTargetContent = (draft: Texts): boolean =>
-  hasTargetText(draft) && projection(draft).stats.target_non_ws_chars > 0;
-export const sourceChars = (draft: Texts): number =>
-  hasSourceText(draft) ? projection(draft).stats.source_chars : 0;
-export const targetChars = (draft: Texts): number =>
-  hasTargetText(draft) ? projection(draft).stats.target_chars : 0;
+  return !!view && view.session === stamp.session
+    && (view.info === stamp.info || (view.replayed && view.step === stamp.step && view.digest === stamp.digest));
+}
+
+export const hasSourceText = (draft: Texts): boolean => (summary(draft)?.stats.source_utf16 ?? draft.source.length) > 0;
+export const hasTargetText = (draft: Texts): boolean => (summary(draft)?.stats.target_utf16 ?? draft.target.length) > 0;
+export const hasSourceContent = (draft: Texts): boolean => hasSourceText(draft) && projection(draft).stats.source_non_ws_chars > 0;
+export const hasTargetContent = (draft: Texts): boolean => hasTargetText(draft) && projection(draft).stats.target_non_ws_chars > 0;
+export const sourceChars = (draft: Texts): number => (hasSourceText(draft) ? projection(draft).stats.source_chars : 0);
+export const targetChars = (draft: Texts): number => (hasTargetText(draft) ? projection(draft).stats.target_chars : 0);
 
 export function projection(draft: Texts) {
-  return summary(draft) ?? project(draft, openSession(draft.source, draft.target, { alignments: draft.alignments }));
+  return summary(draft) ?? project(draft, openSession(readText(draft, 'source'), readText(draft, 'target'), { alignments: draft.alignments }));
 }
 
 export function shareProjection(before: Texts, after: Texts) {
@@ -123,12 +204,12 @@ export function translationKeys(draft: Draft, parts: readonly TranslationPart[])
 /** A translation that replaced the whole box: the translation of `units`. */
 export function noteReplaced(session: ManuscriptSessionHandle, draft: Draft, units: readonly SeedUnit[]): void {
   // A reply with nothing to pair leaves the box to be read from its texts.
-  const source = offsets(draft.source);
-  const target = offsets(draft.target);
-  const paired = units.every(unit => strip(draft.source.slice(source.unit(unit.start), source.unit(unit.end)))
-    && strip(draft.target.slice(target.unit(unit.left), target.unit(unit.right))));
+  const targetText = readText(draft, 'target');
+  const target = offsets(targetText);
+  const paired = units.every(unit => strip(session.readSlice('source', unit.start, unit.end))
+    && strip(targetText.slice(target.unit(unit.left), target.unit(unit.right))));
   const step = query<ManuscriptStep>(session, {
-    op: 'replace_target', target: draft.target, units: paired ? units : [],
+    op: 'replace_target', target: targetText, units: paired ? units : [],
   });
   project(draft, session, step, false);
 }
@@ -136,9 +217,9 @@ export function noteReplaced(session: ManuscriptSessionHandle, draft: Draft, uni
 export const pairingKnown = (draft: Draft) => projection(draft).info.linked;
 
 export function canTranslatePart(draft: Draft, { sourceSpan: s, targetSpan: t }: TranslationPart) {
-  const at = offsets(draft.source);
-  if (s.end > at.length || draft.source.slice(at.unit(s.start), at.unit(s.end)) !== s.text) return false;
-  const target = projection(draft).query<([number, number] | [] | null)[]>({ op: 'translations', ranges: [[s.start, s.end]] })[0];
+  const doc = projection(draft);
+  if (s.end > doc.stats.source_chars || readSlice(draft, 'source', s.start, s.end) !== s.text) return false;
+  const target = doc.query<([number, number] | [] | null)[]>({ op: 'translations', ranges: [[s.start, s.end]] })[0];
   return t ? target?.[0] === t.start && target[1] === t.end : target?.length === 0;
 }
 

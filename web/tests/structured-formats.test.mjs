@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { materializeDraft } from '../lib/draft-ownership.ts';
 import { longFromWorkfile } from '../lib/long-review.ts';
 import { emptySemantic } from '../lib/semantic-state.js';
 import { serializeWorkfile } from '../lib/manuscript.js';
@@ -162,14 +163,13 @@ test('WorkbenchController fails closed on alignment mismatch and discards stale 
   assert.equal(await doc.exportStructured(), null);
   assert.equal(doc.getSnapshot().error?.code, 'structured_export_alignment_mismatch');
 
-  doc.edit({
-    ...doc.getSnapshot().draft,
+  doc.edit(materializeDraft(doc.getSnapshot().draft, {
     alignments: [
       { source: { start: scalarOffset(0), end: scalarOffset(1), text: 'A' }, target: { start: scalarOffset(0), end: scalarOffset(2), text: 'AA' } },
       { source: { start: scalarOffset(3), end: scalarOffset(4), text: 'B' }, target: null },
       { source: { start: scalarOffset(6), end: scalarOffset(7), text: 'C' }, target: { start: scalarOffset(4), end: scalarOffset(6), text: 'CC' } },
     ],
-  });
+  }));
   assert.equal((await doc.exportStructured())?.content, '{"a": "AA", "b": "B", "c": "CC"}');
 
   // Stale async export / column switch when document is replaced mid-flight must return null / unchanged
@@ -506,14 +506,13 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
   const staleImport = await doc.importFile(fileFromText('stale-notes.srt', srtRaw));
   assert.equal(staleImport.status, 'needs_confirm_structured');
   doc.replaceWithStructured(staleImport.pendingStructured);
-  doc.edit({
-    ...doc.getSnapshot().draft,
+  doc.edit(materializeDraft(doc.getSnapshot().draft, {
     target: 'Jinhsi Echo\n\nEcho',
     alignments: [
       { source: { start: scalarOffset(0), end: scalarOffset(8), text: '今汐 3 个声骸' }, target: { start: scalarOffset(0), end: scalarOffset(11), text: 'Jinhsi Echo' } },
       { source: { start: scalarOffset(10), end: scalarOffset(16), text: '声骸 7 枚' }, target: { start: scalarOffset(13), end: scalarOffset(17), text: 'Echo' } },
     ],
-  });
+  }));
   await doc.runStructureChecks();
   const staleStamp = captureSegmentRowSnapshotStamp(doc.getSnapshot());
   const staleConsistency = {
@@ -541,14 +540,13 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
     },
   }];
   // Edit segment 0 while leaving segment 1 untouched: `staleStamp` is now behind live state.
-  doc.edit({
-    ...doc.getSnapshot().draft,
+  doc.edit(materializeDraft(doc.getSnapshot().draft, {
     target: 'Jinhsi 3 Echoes\n\nEcho',
     alignments: [
       { source: { start: scalarOffset(0), end: scalarOffset(8), text: '今汐 3 个声骸' }, target: { start: scalarOffset(0), end: scalarOffset(15), text: 'Jinhsi 3 Echoes' } },
       { source: { start: scalarOffset(10), end: scalarOffset(16), text: '声骸 7 枚' }, target: { start: scalarOffset(17), end: scalarOffset(21), text: 'Echo' } },
     ],
-  });
+  }));
   const exportedAfterEdit = await doc.exportProofsheet({
     delimiter: ',',
     consistencyScan: staleConsistency,

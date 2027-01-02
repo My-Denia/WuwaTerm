@@ -239,6 +239,16 @@ function EditorDownload({ onReady }: { onReady: () => void }) {
   </section>;
 }
 
+function useRequestManager() {
+  const ref = useRef<AbortController | null>(null);
+  useEffect(() => () => { ref.current?.abort(); ref.current = null; }, []);
+  return useMemo(() => ({
+    set(next: AbortController | null) { ref.current?.abort(); ref.current = next; },
+    isCurrent(controller: AbortController) { return ref.current === controller; },
+    clearIfCurrent(controller: AbortController) { if (ref.current === controller) ref.current = null; },
+  }), []);
+}
+
 function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   if (typeof window !== 'undefined') use(editorReady);
   const { lang } = useUiLanguage();
@@ -301,30 +311,15 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const activeTab = reviewOpen ? inspectorTab : 'review';
   const [activeSemanticId, setActiveSemanticId] = useState<string | null>(null);
   const [lookupPersisted, setLookupPersisted] = useState<QuickTermLookupPersisted>({ query: '', terms: { kind: 'idle' }, seeded: false });
-  const lookupControllerRef = useRef<AbortController | null>(null);
-  const lookupRequestManager = useMemo<QuickTermLookupRequestManager>(() => ({
-    set(next) { lookupControllerRef.current?.abort(); lookupControllerRef.current = next; },
-    isCurrent(controller) { return lookupControllerRef.current === controller; },
-    clearIfCurrent(controller) { if (lookupControllerRef.current === controller) lookupControllerRef.current = null; },
-  }), []);
+  const lookupRequestManager: QuickTermLookupRequestManager = useRequestManager();
   const [myTermsPersisted, setMyTermsPersisted] = useState<MyTermsPersisted>(INITIAL_MY_TERMS_PERSISTED);
   const [knowledgePersisted, setKnowledgePersisted] = useState<KnowledgeLookupPersisted>(INITIAL_KNOWLEDGE_PERSISTED);
-  const knowledgeControllerRef = useRef<AbortController | null>(null);
-  const knowledgeRequestManager = useMemo<KnowledgeLookupRequestManager>(() => ({
-    set(next) { knowledgeControllerRef.current?.abort(); knowledgeControllerRef.current = next; },
-    isCurrent(controller) { return knowledgeControllerRef.current === controller; },
-    clearIfCurrent(controller) { if (knowledgeControllerRef.current === controller) knowledgeControllerRef.current = null; },
-  }), []);
+  const knowledgeRequestManager: KnowledgeLookupRequestManager = useRequestManager();
   const [concordanceOpen, setConcordanceOpen] = useState(false);
   const [concordanceSeed, setConcordanceSeed] = useState<ConcordanceSeed | null>(null);
   const concordanceSeedSeq = useRef(0);
   const [concordancePersisted, setConcordancePersisted] = useState<ConcordancePersisted>(INITIAL_CONCORDANCE_PERSISTED);
-  const concordanceControllerRef = useRef<AbortController | null>(null);
-  const concordanceRequestManager = useMemo<ConcordanceRequestManager>(() => ({
-    set(next) { concordanceControllerRef.current?.abort(); concordanceControllerRef.current = next; },
-    isCurrent(controller) { return concordanceControllerRef.current === controller; },
-    clearIfCurrent(controller) { if (concordanceControllerRef.current === controller) concordanceControllerRef.current = null; },
-  }), []);
+  const concordanceRequestManager: ConcordanceRequestManager = useRequestManager();
   const cursor = useRef<{ side: 'source' | 'target'; offset: ScalarOffset } | null>(null);
   const lastSourceCaretRef = useRef<ScalarOffset | null>(null);
   const lastTargetCaretRef = useRef<ScalarOffset | null>(null);
@@ -335,14 +330,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     lastSourceCaretRef.current = null;
     lastTargetCaretRef.current = null;
   }, [resetSignal]);
-  useEffect(() => () => {
-    lookupControllerRef.current?.abort();
-    lookupControllerRef.current = null;
-    knowledgeControllerRef.current?.abort();
-    knowledgeControllerRef.current = null;
-    concordanceControllerRef.current?.abort();
-    concordanceControllerRef.current = null;
-  }, []);
 
   const syncSuspended = useRef(false);
   const syncSuspendRaf = useRef<number | null>(null);
@@ -575,42 +562,22 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     if (!snippet) return;
     const cur = doc.getSnapshot().draft.target;
     const selected = targetEditor.current?.selection() ?? null;
+    const from = selected ? scalarToUtf16(cur, selected.start) : lastTargetCaretRef.current !== null && cur.length > 0 ? scalarToUtf16(cur, lastTargetCaretRef.current) : null;
+    const to = selected ? scalarToUtf16(cur, selected.end) : from;
     let nextTarget: string;
-    let nextCaretPrefix: string | null = null;
-    if (selected) {
-      const from = scalarToUtf16(cur, selected.start);
-      const to = scalarToUtf16(cur, selected.end);
-      if (from !== null && to !== null && from <= to) {
-        const before = cur.slice(0, from);
-        nextTarget = before + snippet + cur.slice(to);
-        nextCaretPrefix = before + snippet;
-      } else {
-        nextTarget = cur ? `${cur} ${snippet}` : snippet;
-        nextCaretPrefix = nextTarget;
-      }
-    } else if (lastTargetCaretRef.current !== null && cur.length > 0) {
-      const at = scalarToUtf16(cur, lastTargetCaretRef.current);
-      if (at !== null && at >= 0 && at <= cur.length) {
-        const before = cur.slice(0, at);
-        nextTarget = before + snippet + cur.slice(at);
-        nextCaretPrefix = before + snippet;
-      } else {
-        nextTarget = `${cur} ${snippet}`;
-        nextCaretPrefix = nextTarget;
-      }
+    let nextCaretPrefix: string;
+    if (from !== null && to !== null && from >= 0 && from <= to && to <= cur.length) {
+      nextCaretPrefix = cur.slice(0, from) + snippet;
+      nextTarget = nextCaretPrefix + cur.slice(to);
     } else if (!cur) {
-      nextTarget = snippet;
-      nextCaretPrefix = nextTarget;
+      nextTarget = nextCaretPrefix = snippet;
     } else {
-      const needsSpace = !/[\s\u3000]$/.test(cur) && !/^[\s\u3000]/.test(snippet) && /[A-Za-z0-9]$/.test(cur) && /^[A-Za-z0-9]/.test(snippet);
-      nextTarget = needsSpace ? `${cur} ${snippet}` : `${cur}${snippet}`;
-      nextCaretPrefix = nextTarget;
+      const sep = !selected && lastTargetCaretRef.current === null && !(/[A-Za-z0-9]$/.test(cur) && /^[A-Za-z0-9]/.test(snippet) && !/[\s\u3000]$/.test(cur) && !/^[\s\u3000]/.test(snippet)) ? '' : ' ';
+      nextTarget = nextCaretPrefix = `${cur}${sep}${snippet}`;
     }
-    const nextCaret = nextCaretPrefix !== null ? scalarOffset(scalarLength(nextCaretPrefix)) : null;
-    if (nextCaret !== null) {
-      lastTargetCaretRef.current = nextCaret;
-      targetEditor.current?.setCaret(nextCaret, nextTarget);
-    }
+    const nextCaret = scalarOffset(scalarLength(nextCaretPrefix));
+    lastTargetCaretRef.current = nextCaret;
+    targetEditor.current?.setCaret(nextCaret, nextTarget);
     doc.editText('target', nextTarget, { coalesce: false });
     targetEditor.current?.focus();
   }, [doc]);
