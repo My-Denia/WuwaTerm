@@ -184,18 +184,18 @@ export async function translateDocument(
 
 /** Unchecked text of the segment being translated. It is shown at `at` (a scalar offset of the translation) only while
  * both texts read as when the request left, and is never part of the document, its history or anything saved. */
-export type SegmentDraft = { source: string; target: string; at: number; text: string };
+export type SegmentDraft = { documentEpoch: number; sourceRevision: number; targetRevision: number; at: number; text: string };
 
 /** Publishes the draft of one request; `clear` removes it unless a later request has published its own. */
 export function draftSlot(host: {
-  getState(): { draft: { source: string; target: string }; segmentDraft: SegmentDraft | null };
+  getState(): { documentEpoch: number; sourceRevision: number; targetRevision: number; segmentDraft: SegmentDraft | null };
   setState(update: { segmentDraft: SegmentDraft | null }): void;
 }, at: number) {
-  const { source, target } = host.getState().draft;
+  const { documentEpoch, sourceRevision, targetRevision } = host.getState();
   let mine: SegmentDraft | null = null;
   return {
     write(text: string): void {
-      mine = { source, target, at, text };
+      mine = { documentEpoch, sourceRevision, targetRevision, at, text };
       host.setState({ segmentDraft: mine });
     },
     clear(): void {

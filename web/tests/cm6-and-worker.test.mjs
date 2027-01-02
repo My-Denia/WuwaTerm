@@ -635,7 +635,8 @@ test('source and target revisions move exactly with their own text through edit,
   doc.editText('source', '甲一。\n\n甲二。');
   doc.editText('target', 'One.\n\nTwo.');
   const revisions = () => { const snap = doc.getSnapshot(); return [snap.sourceRevision, snap.targetRevision]; };
-  const seen = { ...doc.getSnapshot().draft };
+  const { source: s0, target: t0 } = doc.getSnapshot().draft;
+  const seen = { source: s0, target: t0 };
   let expected = revisions();
   // A revision may only move when its own text moves: a bump without a change invalidates the editor's range hint
   // for text that did not change, and a missing bump lets a hint computed for older text match the live revision.
@@ -988,12 +989,13 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
   doc.editText('target', '😀Jinhsi\n\n🌙Echo');
   assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
 
-  // Direct CM6 edit leaves draft.source as an unmaterialized LazyCell.
+  // Direct CM6 edit keeps draft as a lightweight session-backed LiveDraft with own enumerable getter.
   doc.editText('source', { ranges: [{ from: 0, to: 0, insert: '✨' }] });
   const snap = doc.getSnapshot();
   const { session, info } = projection(snap.draft);
   assert.equal(info.linked, true);
   assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function');
+  assert.equal(Object.getOwnPropertyDescriptor(snap.draft, 'source')?.enumerable, true);
 
   let readTextCalls = 0;
   let mapCoordsCalls = 0;
@@ -1039,23 +1041,28 @@ test('CM6 highlight, reveal, caret and linked-scroll helpers use native session 
   assert.ok(pair);
   assert.deepEqual([...session.mapCoords('target', 'scalar_to_utf16', pair[1])], [10, 16]);
   assert.equal(readTextCalls, 0, 'highlights, reveal, caret and scroll sync must never call session.readText');
-  assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function', 'draft.source must stay lazy');
+  assert.equal(typeof Object.getOwnPropertyDescriptor(snap.draft, 'source')?.get, 'function', 'draft.source must stay unmaterialized on LiveDraft');
 
-  // Guard architectural invariants across CM6, scroll sync, closed Inspector, hidden SRT QA, and epoch resync.
+  // Guard architectural invariants across CM6, scroll sync, closed Inspector, hidden SRT QA, and retired LazyCell.
   const cm6Src = readFileSync(fileURLToPath(new URL('../app/components/cm6-editor.tsx', import.meta.url)), 'utf8');
   for (const banned of [/\boffsets\s*\(/u, /(?<!\.)\bscalarToUtf16\s*\(/u, /(?<!\.)\butf16ToScalar\s*\(/u, /\bhighlightSegments\b/u]) {
     assert.equal(banned.test(cm6Src), false, `cm6-editor.tsx must not use JS full-text helper ${banned}`);
   }
   const workspaceSrc = readFileSync(fileURLToPath(new URL('../app/components/document-workspace.tsx', import.meta.url)), 'utf8');
-  assert.equal(workspaceSrc.includes('{ ...draft, session:'), false, 'handleEditorScroll must not spread draft lazy getters');
+  assert.equal(workspaceSrc.includes('{ ...draft, session:'), false, 'handleEditorScroll must not spread draft');
   assert.match(workspaceSrc, /reviewPanelOpen\s*=\s*!quick\s*&&\s*reviewOpen\s*&&\s*inspectorTab\s*===\s*'review'/u);
   assert.match(workspaceSrc, /if\s*\(!reviewPanelOpen\)\s*return\s*\(\)\s*=>\s*\{\s*cancel\(\);\s*\};/u, 'closed SRT panel must not subscribe to draft typing');
   const inspectorSrc = readFileSync(fileURLToPath(new URL('../app/components/workspace/workspace-inspector.tsx', import.meta.url)), 'utf8');
-  assert.match(inspectorSrc, /useSettledSlice\(doc,\s*s\s*=>\s*s,\s*\{\s*active,/u, 'InspectorReviewPanel must bind useSettledSlice active to visibility');
+  assert.match(inspectorSrc, /if\s*\(!open\)\s*\{[\s\S]*?<aside\s+id="workspace-inspector"[\s\S]*?hidden\s*\/>/u, 'closed WorkspaceInspector must unmount heavy review subtrees');
+  assert.match(inspectorSrc, /if\s*\(!live\.semantic\.placed\.length\)\s*return;/u, 'closed-panel j/k shortcut must verify live placed issues');
   const settledSrc = readFileSync(fileURLToPath(new URL('../lib/use-workbench-selector.ts', import.meta.url)), 'utf8');
   assert.match(settledSrc, /syncSettledSlice\(settled,\s*doc\.getSnapshot\(\),\s*active/u, 'useSettledSlice must synchronously resync across reveal and documentEpoch changes');
-  const semanticSrc = readFileSync(fileURLToPath(new URL('../app/components/semantic-workbench.tsx', import.meta.url)), 'utf8');
-  assert.match(semanticSrc, /canRevealSemanticShortcut\(snapshot,\s*doc\)/u, 'closed-panel j/k shortcut must verify live documentEpoch and placed issues');
+  for (const rel of ['../lib/workbench-document-ops.ts', '../lib/draft-ownership.ts', '../lib/ownership.ts']) {
+    const src = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    for (const retired of ['MAX_LAZY_DEPTH', 'attachLazyCell', 'LazyCell', 'sessionWriteEpoch']) {
+      assert.equal(src.includes(retired), false, `${rel} must not retain retired ${retired}`);
+    }
+  }
 
   doc.dispose();
 });

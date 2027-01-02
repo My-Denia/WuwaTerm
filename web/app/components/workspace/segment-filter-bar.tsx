@@ -18,7 +18,7 @@ const VISIBLE_ROW_CAP = 80;
 
 type FeedbackState = { kind: 'notice' | 'error'; text: string } | null;
 
-type FilterUiState = {
+export type FilterUiState = {
   resetSignal: number;
   filter: SegmentFilterKind;
   query: string;
@@ -36,6 +36,8 @@ type Props = {
   resetSignal: number;
   tmBusy: boolean;
   tmStorageUnavailable: boolean;
+  savedUi?: FilterUiState | null;
+  onUiChange?: (updater: (prev: FilterUiState | null) => FilterUiState) => void;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   onSelectSegment: (index: number) => void;
   onConfirmSegment: (
@@ -75,6 +77,8 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
   resetSignal,
   tmBusy,
   tmStorageUnavailable,
+  savedUi,
+  onUiChange,
   onJumpTo,
   onSelectSegment,
   onConfirmSegment,
@@ -83,15 +87,17 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
   const m = msg(lang);
   const f = m.segmentFilter;
   const w = m.workspace;
-  const [uiState, setUiState] = useState<FilterUiState>(() => initialUiState(resetSignal));
-
-  const current = uiState.resetSignal === resetSignal ? uiState : initialUiState(resetSignal);
+  const [localUi, setLocalUi] = useState<FilterUiState>(() => initialUiState(resetSignal));
+  const raw = onUiChange ? (savedUi ?? initialUiState(resetSignal)) : localUi;
+  const current = raw.resetSignal === resetSignal ? raw : initialUiState(resetSignal);
   const { filter, query, expanded, listOpen: showList, feedback } = current;
   const updateUi = (patch: Partial<Omit<FilterUiState, 'resetSignal'>>) => {
-    setUiState(prev => ({
-      ...(prev.resetSignal === resetSignal ? prev : initialUiState(resetSignal)),
+    const apply = (prev: FilterUiState | null): FilterUiState => ({
+      ...(prev && prev.resetSignal === resetSignal ? prev : initialUiState(resetSignal)),
       ...patch,
-    }));
+    });
+    if (onUiChange) onUiChange(apply);
+    else setLocalUi(apply);
   };
 
   const counts = useMemo(() => countSegmentStatuses(rows), [rows]);

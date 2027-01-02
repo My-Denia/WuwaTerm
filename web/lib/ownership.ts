@@ -70,20 +70,10 @@ export function query<T>(session: ManuscriptSessionHandle, command: Parameters<M
 
 export type HistoryGroup = { end?: () => void; interrupted?: boolean };
 const groups = new WeakMap<ManuscriptSessionHandle, HistoryGroup>();
-const writeEpochs = new WeakMap<ManuscriptSessionHandle, number>();
-
-export function sessionWriteEpoch(session: ManuscriptSessionHandle): number {
-  return writeEpochs.get(session) ?? 0;
-}
-
-export function markSessionMutated(session: ManuscriptSessionHandle): void {
-  writeEpochs.set(session, (writeEpochs.get(session) ?? 0) + 1);
-}
 
 // Only one writer can group edits at a time. A stream interrupted by a
 // local command must start a new transaction on its next delivery.
 export function groupWrites(session: ManuscriptSessionHandle, group?: HistoryGroup) {
-  markSessionMutated(session);
   const previous = groups.get(session);
   if (previous === group) return;
   previous?.end?.();
@@ -108,7 +98,7 @@ export function replayText(text: string, side: Side, step: ManuscriptStep) {
 export type Landing = { source: Span; at: number; over: Span | null; prefix: string; suffix: string; written: string };
 export type Reuse = readonly [Span, Span | null, string];
 export function land(
-  session: ManuscriptSessionHandle, target: string, sent: string | ReturnType<typeof offsets>, start: number, end: number,
+  session: ManuscriptSessionHandle, target: string | null, sent: string | ReturnType<typeof offsets>, start: number, end: number,
   text: string, refs: readonly Ref[] = [], human = false, group?: HistoryGroup,
 ) {
   const from = typeof sent === 'string' ? offsets(sent) : sent;
@@ -117,5 +107,5 @@ export function land(
   const result = session.land({ range: [start, end], sent: from.text.slice(from.unit(start), from.unit(end)), text, refs: [...refs], human });
   if (!result) return null;
   const value = result.landing as Landing;
-  return { ...value, step: result.step, target: replayText(target, 'target', result.step) };
+  return { ...value, step: result.step, target: target === null ? '' : replayText(target, 'target', result.step) };
 }

@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { hasSourceText, hasTargetText, projection, summary, translationStateFor } from './draft-ownership.ts';
+import { hasSourceText, hasTargetText, materializeDraft, projection, summary, translationStateFor, type DraftStamp } from './draft-ownership.ts';
 import type { HistoryGroup, Splice, ManuscriptSessionHandle } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
@@ -350,19 +350,13 @@ export type TranslateRunPlan = {
   delivery?: Delivery;
   /** `blank` fills an empty translation; `resume` adds what is missing from one. */
   kind: 'blank' | 'resume';
-  source: string;
   direction: 'en' | 'zh';
   /** How many units Core has delivered to this run: one per finished item. */
   received: number;
   /** The undo steps of this run's own writes; taking one back ends the run. */
   serials: number[];
-  /** The translation as the run last left it. */
-  expectedTarget: string;
-  /** Revisions and UTF-16 lengths at the last delivered/base state so hot-path checks skip lazy draft reads. */
-  sourceRevision?: number;
-  targetRevision?: number;
-  sourceUtf16?: number;
-  targetUtf16?: number;
+  /** Live text/digest stamp of the draft as the run last left it. */
+  stamp: DraftStamp;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
@@ -376,10 +370,7 @@ export type TranslateRunPlan = {
     structure?: StructureState;
     tmReceipt?: TmRunReceipt;
     base: Draft;
-    baseSourceRevision?: number;
-    baseTargetRevision?: number;
-    baseSourceUtf16?: number;
-    baseTargetUtf16?: number;
+    baseStamp: DraftStamp;
     segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
 };
@@ -508,7 +499,7 @@ function sameResolutions(a: readonly Resolution[] | null, b: readonly Resolution
 export function reviewSelection({ draft, choices, imported, reports, phase }:
   Pick<WorkbenchSnapshot, 'draft' | 'choices' | 'imported' | 'reports' | 'phase'>) {
   const latest = reports.at(-1) ?? null;
-  const submitted = { ...draft, alignments: reviewAlignments(draft) };
+  const submitted = materializeDraft(draft, { alignments: reviewAlignments(draft) });
   const reconciled = reconcileChoices(choices, submitted, latest, imported);
   const ready = reconciled.flatMap(item => item.resolution ? [item.resolution] : []);
   const current = !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, submitted, ready);
@@ -617,7 +608,7 @@ export function manuscriptBody(
 ) {
   const state = extras.translationState ?? translationStateFor(nextDraft);
   const base = {
-    ...nextDraft, alignments: null,
+    ...materializeDraft(nextDraft, { alignments: null }),
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
@@ -772,14 +763,4 @@ export function userMemoryContextOn(capabilities: readonly string[] | null): boo
 /** Whether a translation reports the references it used: Core can, and the user asked for them. */
 export function promptReferencesOn(state: { capabilities: readonly string[] | null; includePromptReferences: boolean }): boolean {
   return Boolean(state.includePromptReferences && state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES));
-}
-
-export function nextDraftRevisions(
-  state: Pick<WorkbenchSnapshot, 'draft' | 'sourceRevision' | 'targetRevision'>,
-  nextDraft: Draft,
-): { sourceRevision: number; targetRevision: number } {
-  return {
-    sourceRevision: nextDraft.source !== state.draft.source ? state.sourceRevision + 1 : state.sourceRevision,
-    targetRevision: nextDraft.target !== state.draft.target ? state.targetRevision + 1 : state.targetRevision,
-  };
 }

@@ -3,6 +3,7 @@
 // without polluting official dictionary terms or showing noise on full rewrites.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { materializeDraft } from '../lib/draft-ownership.ts';
 import { memorySlots } from '../lib/tm-segment.ts';
 import {
   CAPABILITY_PROMPT_REFERENCES,
@@ -289,7 +290,7 @@ test('promoting an extracted TM lexical edit writes a non-binding local termbase
   assert.equal(refs.length, 1);
 
   const editedTarget = 'We gathered at "Black Shores" first.';
-  ctrl.edit({ ...result.draft, target: editedTarget });
+  ctrl.edit(materializeDraft(result.draft, { target: editedTarget }));
   const [edited] = memorySlots(ctrl.getSnapshot().draft);
   assert.equal(edited.id, unit.id);
   assert.equal(edited.receipt, unit.receipt);

@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { projection, summary, releaseSession, editedByHand, canTranslatePart, hasTargetContent, sourceChars, translationKeys, translationPart } from './draft-ownership.ts';
+import { materializeDraft, projection, readText, summary, releaseSession, editedByHand, canTranslatePart, hasTargetContent, sourceChars, translationKeys, translationPart } from './draft-ownership.ts';
 import type { ManuscriptSessionHandle, PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import type { TypedChanges } from './text-offsets.js';
@@ -476,16 +476,17 @@ export class WorkbenchController {
     const prev = this.state;
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
-      const sameSource = update.sourceRevision !== undefined ? update.sourceRevision === prev.sourceRevision : undefined;
-      carryDirection(prev.draft, update.draft, sameSource);
+      const prevView = summary(prev.draft), nextView = summary(update.draft);
+      const sameSession = !!prevView && prevView.session === nextView?.session;
+      const srcChanged = update.sourceRevision !== undefined ? update.sourceRevision !== prev.sourceRevision
+        : sameSession ? prevView.sourceRev !== nextView.sourceRev : readText(update.draft, 'source') !== readText(prev.draft, 'source');
+      const tgtChanged = update.targetRevision !== undefined ? update.targetRevision !== prev.targetRevision
+        : sameSession ? prevView.targetRev !== nextView.targetRev : readText(update.draft, 'target') !== readText(prev.draft, 'target');
+      carryDirection(prev.draft, update.draft, !srcChanged);
       if (!('quickReply' in patch)) patch.quickReply = undefined;
       patch.editorSplices = update.editorSplices;
-      if (update.sourceRevision === undefined && update.draft.source !== prev.draft.source) {
-        patch.sourceRevision = prev.sourceRevision + 1;
-      }
-      if (update.targetRevision === undefined && update.draft.target !== prev.draft.target) {
-        patch.targetRevision = prev.targetRevision + 1;
-      }
+      if (update.sourceRevision === undefined && srcChanged) patch.sourceRevision = prev.sourceRevision + 1;
+      if (update.targetRevision === undefined && tgtChanged) patch.targetRevision = prev.targetRevision + 1;
     }
     if (update.draft && update.draft !== prev.draft && prev.workspaceMode === 'quick' && update.workspaceMode !== 'quick' && isLong(update.draft)) {
       patch.workspaceMode = 'manuscript';
@@ -660,8 +661,12 @@ export class WorkbenchController {
     if (history.length === MAX_UNDO) {
       const old = history.shift()!;
       if (old.kind === 'replace' && old.session) {
-        if (this.state.documentCheckpoint?.entry === old) old.manuscript = saveManuscript(old.draft);
-        releaseSession(old.draft, old.session);
+        const prev = old.draft;
+        if (this.state.documentCheckpoint?.entry === old) {
+          old.manuscript = saveManuscript(prev);
+          old.draft = materializeDraft(prev);
+        }
+        releaseSession(prev, old.session);
         old.session = undefined;
       }
     }
@@ -714,6 +719,7 @@ export class WorkbenchController {
     }
     const draft = next ?? before.draft;
     let semantic = before.semantic;
+    let swapped = false;
     if (editing) {
       if (push) {
         this.rt.docAbort?.abort();
@@ -722,12 +728,16 @@ export class WorkbenchController {
       }
       semantic = mapSemanticEdit(semantic, before.draft, draft, written?.splices ?? splices) as SemanticState;
       // A completed replacement preview is a fork with the same prior journal.
-      if (summary(draft)?.session !== this.session) releaseSession(before.draft);
+      if (summary(draft)?.session !== this.session) {
+        releaseSession(before.draft);
+        swapped = true;
+      }
     }
     if (update) semantic = update(semantic);
     const extra = extraPatch?.(semantic, serial);
     this.setState({
       history, draft, semantic,
+      ...(swapped ? { sourceRevision: before.sourceRevision, targetRevision: before.targetRevision + 1 } : {}),
       editorSplices: edits?.length ? { base: before.draft, edits } : undefined,
       ...(editing ? { contextTrimmed: false } : {}),
       ...(editing && push ? {

@@ -99,13 +99,14 @@ for (const [name, edits, offered] of cases) {
     const { doc } = await translated();
     for (const edit of edits) edit(doc);
     const draft = draftOf(doc);
+    const baseTarget = draft.target;
     const rows = buildSegmentStatusRows({ draft });
     const refused = text => text === APART || text === PARTLY || text === WAIT;
     assert.deepEqual(rows.map(row => (row.confirmable ? row.targetText : null)), offered.map(text => (refused(text) ? null : text)), 'the list');
     offered.forEach((text, i) => {
       if (refused(text)) assert.equal(rows[i].eligibleForBatchConfirm, false, `batch, paragraph ${i}`);
       const at = { kind: 'offset', side: 'source', offset: rows[i].sourceSpan.start };
-      const active = resolveActiveSegment(draft, at);
+      const active = resolveActiveSegment(draftOf(doc), at);
       const { status } = describeTmSegmentAlignment(active);
       if (text === WAIT) assert.deepEqual([active.targetText, active.hasAlignedTarget, status], ['', false, 'ok']);
       else if (refused(text)) assert.equal(status, text, `the panel, paragraph ${i}`);
@@ -113,14 +114,14 @@ for (const [name, edits, offered] of cases) {
       const applied = doc.applyMemorySuggestion(i, 'Taken.');
       if (text === APART || text === PARTLY) {
         assert.equal(applied, false, `taking a memory entry, paragraph ${i}`);
-        assert.equal(draftOf(doc).target, draft.target);
+        assert.equal(draftOf(doc).target, baseTarget);
       } else if (text === WAIT) {
         assert.ok(applied);
         assert.equal(resolveActiveSegment(draftOf(doc), at).targetText, 'Taken.');
         doc.undo();
       } else {
         const [from, to] = [rows[i].targetSpan.start, rows[i].targetSpan.end];
-        assert.equal(draftOf(doc).target, `${draft.target.slice(0, from)}Taken.${draft.target.slice(to)}`);
+        assert.equal(draftOf(doc).target, `${baseTarget.slice(0, from)}Taken.${baseTarget.slice(to)}`);
         doc.undo();
       }
     });

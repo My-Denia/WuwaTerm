@@ -72,7 +72,6 @@ export type TermbaseExternalFeedback = {
 };
 
 type Props = {
-  active?: boolean;
   source: string;
   direction: TermbaseDirection;
   entries: TermbaseEntry[];
@@ -103,7 +102,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * explicit opt-in and only to a backend that supports personal references.
  * Matches follow the current source text and direction. Import and export are explicit file actions.
  */
-export function MyTerms({ active = true, onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms, dictionaryRevision, getDisplayBasis }: Props) {
+export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms, dictionaryRevision, getDisplayBasis }: Props) {
   const { lang } = useUiLanguage();
   const runtime = useRuntimeStore();
   const t = msg(lang).termbase;
@@ -181,20 +180,20 @@ export function MyTerms({ active = true, onPreview, source, direction, entries, 
   }, [externalFeedback, seenFeedback, setState]);
 
   useEffect(() => {
-    if (!active || !appliedSeed || !open || lastFocusedAppliedSeedRef.current === appliedSeed.key) return;
+    if (!appliedSeed || !open || lastFocusedAppliedSeedRef.current === appliedSeed.key) return;
     lastFocusedAppliedSeedRef.current = appliedSeed.key;
     const sourceFitsLimit = scalars(appliedSeed.source) <= TERMBASE_LIMITS.source.max;
     const focusTarget = appliedSeed.source && !appliedSeed.target && sourceFitsLimit ? targetInput.current : sourceInput.current;
     focusTarget?.focus();
     focusTarget?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [active, appliedSeed, open]);
+  }, [appliedSeed, open]);
 
   useEffect(() => {
-    if (!active || !pendingSeed || !open || lastFocusedPendingSeedRef.current === pendingSeed.key) return;
+    if (!pendingSeed || !open || lastFocusedPendingSeedRef.current === pendingSeed.key) return;
     lastFocusedPendingSeedRef.current = pendingSeed.key;
     keepSeedButton.current?.focus();
     keepSeedButton.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [active, pendingSeed, open]);
+  }, [pendingSeed, open]);
 
   function confirmReplaceSeed() {
     setState(prev => {
@@ -221,11 +220,8 @@ export function MyTerms({ active = true, onPreview, source, direction, entries, 
     setState(prev => (prev.pendingSeed ? { ...prev, pendingSeed: null } : prev));
   }
 
-  const laggingSource = useDeferredValue(active ? source : null);
-  const deferredSource = laggingSource ?? source;
-  const found = useMemo(() => active
-    ? matchTermbase(entries, deferredSource, direction)
-    : { matches: [], truncated: false }, [active, entries, deferredSource, direction]);
+  const deferredSource = useDeferredValue(source);
+  const found = useMemo(() => matchTermbase(entries, deferredSource, direction), [entries, deferredSource, direction]);
   const directionLabel = direction === 'en' ? t.directionEn : t.directionZh;
   const formDirection = draft.direction ?? direction;
   const results = state.checks.revision === dictionaryRevision ? state.checks.results : undefined;

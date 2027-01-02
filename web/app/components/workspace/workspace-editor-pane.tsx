@@ -2,9 +2,8 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
-import { offsets, type AlignmentCell } from '../../../lib/ownership';
-import { hasTargetContent, projection, sourceChars, targetChars } from '../../../lib/draft-ownership';
-import { spanAt } from '../../../lib/text-offsets.js';
+import { type AlignmentCell } from '../../../lib/ownership';
+import { hasTargetContent, projection, readSlice, sourceChars, targetChars } from '../../../lib/draft-ownership';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import { semanticMsg } from '../../../lib/semantic-messages';
@@ -22,7 +21,7 @@ import {
 } from '../../../lib/workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
-import type { ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
+import { scalarOffset, type ScalarOffset, type Span, type TranslationPart } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
   type EditorEdit,
@@ -272,7 +271,9 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   }
   const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,
     omitted: m.skipped, uncertain: m.uncertain, loose: m.loose };
-  const span = (side: Side, coordinates: Range) => spanAt(offsets(shown![side]), coordinates);
+  const span = (side: Side, [start, end]: Range): Span => ({
+    start: scalarOffset(start), end: scalarOffset(end), text: readSlice(shown!, side, start, end),
+  });
   const range = (side: Side, includePeer = false) => {
     if (!lanes || !selected) return (side === 'source' ? sourceEditor : targetEditor).current?.selection() ?? null;
     const lane = lanes[side === 'source' ? 0 : 1];
@@ -291,7 +292,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       else {
         const editor = (side === 'source' ? sourceEditor : targetEditor).current;
         const old = editor?.selection();
-        if (old) editor?.setCaret(old.end, shown[side]);
+        if (old) editor?.setCaret(old.end);
       }
     }
     setPick(undefined);
@@ -617,11 +618,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     const hint = snapshot.deliveryCheck;
     if (!hint) return null;
     const liveDraft = doc.getSnapshot().draft;
-    const at = offsets(liveDraft.target);
+    const span = (side: 'source' | 'target', [start, end]: [number, number]): Span => ({
+      start: scalarOffset(start), end: scalarOffset(end), text: readSlice(liveDraft, side, start, end),
+    });
     return {
       draft: liveDraft,
-      part: { index: hint.index, sourceSpan: spanAt(offsets(liveDraft.source), hint.source), targetSpan: spanAt(at, hint.target) },
-      focus: hint.focus && spanAt(at, hint.focus),
+      part: { index: hint.index, sourceSpan: span('source', hint.source), targetSpan: span('target', hint.target) },
+      focus: hint.focus && span('target', hint.focus),
       single: snapshot.deliveryCheckSingle,
     };
   }, [doc, snapshot.deliveryCheck, snapshot.deliveryCheckSingle]);

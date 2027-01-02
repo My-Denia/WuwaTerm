@@ -1,5 +1,5 @@
 // The same 19 editor transactions and three history traces run through the Qt client.
-import { summary, projection, planOf, project } from '../lib/draft-ownership.ts';
+import { materializeDraft, summary, projection, planOf, project } from '../lib/draft-ownership.ts';
 import { seed, text } from './helpers/ownership-cases.mjs';
 import { land } from '../lib/ownership.ts';
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ function spliceIn(doc, tx) {
 function applied(draft, tx) {
   const { doc } = loaded({ ...draft });
   spliceIn(doc, tx);
-  const result = { ...doc.getSnapshot().draft };
+  const result = materializeDraft(doc.getSnapshot().draft);
   project(result, doc.session.fork());
   doc.dispose();
   return result;
@@ -191,7 +191,7 @@ test('an IME composition judges alignments against the text before it: a crossin
   assert.deepEqual(two.target, [2, 3]);
   assert.equal(undoDepth(), 1);
   doc.undo();
-  assert.deepEqual(doc.getSnapshot().draft, draft);
+  assert.deepEqual(materializeDraft(doc.getSnapshot().draft), draft);
   doc.dispose();
 });
 
@@ -299,7 +299,7 @@ test('long mode: undo after an invalidating edit restores the segment records, r
   assert.equal(edited.semantic.long.records.length, 3);
   doc.undo();
   const undone = doc.getSnapshot();
-  assert.deepEqual(undone.draft, opened.draft);
+  assert.deepEqual(materializeDraft(undone.draft), opened.draft);
   assert.equal(undone.semantic.long, opened.semantic.long);
   doc.dispose();
 });
@@ -430,7 +430,7 @@ test('editor ranges must describe the live base and the resulting text, includin
   );
 
   // Only the composed changes against the original are authoritative.
-  const beforeIme = snap3.draft;
+  const beforeIme = materializeDraft(snap3.draft);
   doc.editText('source', 'Alpha!Xeta?\nGamma!', {
     composing: true,
     typed: { base: next3, ranges: [{ from: 6, to: 8, insert: 'X' }] },
@@ -443,7 +443,7 @@ test('editor ranges must describe the live base and the resulting text, includin
     units(doc.getSnapshot().draft).map(r => r.id), ids,
   );
   doc.undo();
-  assert.deepEqual(doc.getSnapshot().draft, beforeIme);
+  assert.deepEqual(materializeDraft(doc.getSnapshot().draft), beforeIme);
   doc.dispose();
 });
 

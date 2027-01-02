@@ -8,8 +8,8 @@ import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbe
 import { EditorSurfaceAdapter, type EditorSurfaceHandle } from '../editor-surface';
 
 // Gone as soon as either text changes: the segment was written, or the user edited.
-const selectDraft = ({ segmentDraft: live, draft }: WorkbenchSnapshot) =>
-  (live && live.source === draft.source && live.target === draft.target ? live : null);
+const selectDraft = ({ segmentDraft: live, documentEpoch, sourceRevision, targetRevision }: WorkbenchSnapshot) =>
+  (live && live.documentEpoch === documentEpoch && live.sourceRevision === sourceRevision && live.targetRevision === targetRevision ? live : null);
 const selectWriting = ({ translating, run }: WorkbenchSnapshot) =>
   translating || (run.kind === 'translate' && (run.phase === 'running' || run.phase === 'waiting'));
 

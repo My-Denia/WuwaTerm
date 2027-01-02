@@ -2,7 +2,7 @@
 import type { ConsistencyScanResult, OfficialTermIndex } from './consistency-lqa.ts';
 import { directionOf } from './direction.js';
 import {
-  hasSourceContent, hasSourceText, hasTargetContent, hasTargetText, isTranslated, projection, sourceChars, summary,
+  hasSourceContent, hasSourceText, hasTargetContent, hasTargetText, isDraftLive, isTranslated, projection, sourceChars, summary,
 } from './draft-ownership.ts';
 import { isLong, openTermPlaces, segmentInputs, sessionReviewFeatures, termSegments } from './long-review.ts';
 import { manualSplitDetail, type ManualAttentionDetail } from './manual-split.ts';
@@ -125,17 +125,6 @@ export function hasNonTypingReviewChange(prev: WorkbenchSnapshot, next: Workbenc
   return false;
 }
 
-export function selectInspectorState(s: WorkbenchSnapshot) {
-  return {
-    choices: s.choices, semantic: s.semantic, structure: s.structure, targetedReview: s.targetedReview,
-    basis: s.basis, phase: s.phase, inFlight: s.inFlight, translating: s.translating, tmPreparing: s.tmPreparing,
-    run: s.run, pairTranslating: s.pairTranslating, resetSignal: s.resetSignal, entityProfiles: s.entityProfiles,
-    capabilities: s.capabilities, structuredFormat: s.structuredFormat, subtitleQa: s.subtitleQa,
-    subtitleQaPresetChoice: s.subtitleQaPresetChoice, documentEpoch: s.documentEpoch,
-    segmentPromptReferences: s.segmentPromptReferences, direction: directionOf(s.draft),
-  };
-}
-
 export type ConsistencyScanState = null | (SegmentRowSnapshotStamp & {
   scanRetry: number;
   termbaseEntries: readonly TermbaseEntry[];
@@ -151,14 +140,9 @@ export function syncSettledSlice<T>(
   isEqual: (a: T, b: T) => boolean,
 ): { snap: WorkbenchSnapshot; value: T; active: boolean } {
   if (!active) return settled.active ? { ...settled, active: false } : settled;
-  if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch) return settled;
+  if (settled.active && settled.snap.documentEpoch === liveSnap.documentEpoch && isDraftLive(settled.snap.draft)) return settled;
   const nextVal = read(liveSnap);
   return { snap: liveSnap, value: isEqual(settled.value, nextVal) ? settled.value : nextVal, active: true };
-}
-
-export function canRevealSemanticShortcut(snapshot: WorkbenchSnapshot, doc: WorkbenchController): boolean {
-  const live = doc.getSnapshot();
-  return live.documentEpoch === snapshot.documentEpoch && live.semantic.placed.length > 0;
 }
 
 export function selectDocumentPromptReference(s: WorkbenchSnapshot) {
