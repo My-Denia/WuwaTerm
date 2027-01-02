@@ -88,6 +88,13 @@ export function groupWrites(session: ManuscriptSessionHandle, group?: HistoryGro
   };
 }
 
+export function replayText(text: string, side: Side, step: ManuscriptStep) {
+  for (const edit of step.utf16_splices ?? []) {
+    if (edit.side === side) text = text.slice(0, edit.from_u16) + edit.text + text.slice(edit.to_u16);
+  }
+  return text;
+}
+
 export type Landing = { source: Span; at: number; over: Span | null; prefix: string; suffix: string; written: string };
 export type Reuse = readonly [Span, Span | null, string];
 export function land(
@@ -100,7 +107,5 @@ export function land(
   const result = session.land({ range: [start, end], sent: from.text.slice(from.unit(start), from.unit(end)), text, refs: [...refs], human });
   if (!result) return null;
   const value = result.landing as Landing;
-  const index = offsets(target);
-  return { ...value, step: result.step,
-    target: target.slice(0, index.unit(value.at)) + value.written + target.slice(index.unit(value.over?.[1] ?? value.at)) };
+  return { ...value, step: result.step, target: replayText(target, 'target', result.step) };
 }

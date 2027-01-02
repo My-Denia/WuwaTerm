@@ -2,7 +2,7 @@
 // No paragraph-count fallback or separate index of inferred translations.
 import { normMatch } from './content-intent.ts';
 import { projection, project } from './draft-ownership.ts';
-import { offsets, groupWrites, strip, type ManuscriptStep, type HistoryGroup, type Reuse } from './ownership.ts';
+import { offsets, replayText, groupWrites, strip, type ManuscriptStep, type HistoryGroup, type Reuse } from './ownership.ts';
 import { WHITESPACE, textSpans } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
 import { spanAt as span } from './text-offsets.js';
@@ -260,7 +260,7 @@ export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: 
   try {
     groupWrites(current.session, group);
     const step = current.query<ManuscriptStep>({ op: 'reuse', matches });
-    const next = { ...draft, target: current.query<string>({ op: 'text', side: 'target' }), alignments: null };
+    const next = { ...draft, target: replayText(draft.target, 'target', step), alignments: null };
     project(next, current.session, step, current.restoredProtection);
     const splices = step.splices.reverse().map(({ start, end, text }) => ({
       start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),

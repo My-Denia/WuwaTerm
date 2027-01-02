@@ -376,6 +376,16 @@ test('cleared entityProfiles leave the saved file, and switching/clearing/openin
   plain.dispose();
 });
 
+function profileWorkfile(doc, source, target, extra) {
+  return {
+    draft: { source, target, direction: 'en', alignments: null },
+    choices: [], reports: [], semantic: doc.getSnapshot().semantic,
+    importedBody: null, structuredFormat: null, formatEnvelope: null, notice: null,
+    entityProfiles: [{ ...jinhsi }],
+    ...extra,
+  };
+}
+
 test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, and over-44-MiB save fails closed', async () => {
   const doc = await open('id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n', 'table.csv');
   doc.editText('target', 'Jinhsi edited\n\nEcho edited');

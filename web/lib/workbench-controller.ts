@@ -697,7 +697,7 @@ export class WorkbenchController {
     const editing = next && next !== before.draft;
     if (editing || push) this.endTyping();
     const written = editing && !summary(next) ? writeDraft(this.host, next, splices) : undefined;
-    const edits = written?.edits ?? (editing && splices ? replacements(before.draft, next, splices) : undefined);
+    const edits = written?.edits ?? (editing && splices && !summary(next)?.utf16?.length ? replacements(before.draft, next, splices) : undefined);
     const native = !!editing && summary(next)?.info !== summary(before.draft)?.info;
     const patch = priorFields(before, next, !!update);
     const pushed = push ? this.pushUndo(patch, native) : null;

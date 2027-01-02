@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
-import { matchingSave, type SaveInput } from '../../../lib/workbench-store';
+import { matchingSave, workPresent } from '../../../lib/workbench-store';
+import type { WorkbenchController } from '../../../lib/workbench-controller';
 
 function unloadUrl(anchor: HTMLAnchorElement): string | null {
   if (anchor.hasAttribute('download') || anchor.target === '_blank') return null;
@@ -20,7 +21,9 @@ export type SidebarUnsavedState = {
   pendingReview: boolean;
 };
 
-export function useCanonicalAndLeaveGuard(options: SaveInput & {
+export function useCanonicalAndLeaveGuard(options: {
+  doc: WorkbenchController;
+  canonicalHash: string | null;
   holdsWork: boolean;
   importedCanonical: string | null;
   downloadedCanonical: string | null;
@@ -29,7 +32,7 @@ export function useCanonicalAndLeaveGuard(options: SaveInput & {
   sidebarUnsaved?: SidebarUnsavedState;
 }) {
   const {
-    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
+    doc, canonicalHash, holdsWork,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical = null, checkInFlight, sidebarUnsaved,
   } = options;
   const hasSidebarUnsaved = Boolean(
@@ -41,17 +44,18 @@ export function useCanonicalAndLeaveGuard(options: SaveInput & {
   const stayLeaveButton = useRef<HTMLButtonElement>(null);
   const leaveBypass = useRef(false);
 
-  // A profile-only file can diverge by becoming empty. Compare the exact
-  // inputs of a save, including a new ownership snapshot with identical text.
-  const baseline = importedCanonical !== null || downloadedCanonical !== null;
-  const track = holdsWork || baseline;
-  const input = useMemo(() => track ? { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } : null,
-    [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles]);
-  const canonicalHash = useMemo(() => input && matchingSave(input, importedCanonical, downloadedCanonical, localDraftSavedCanonical),
-    [input, importedCanonical, downloadedCanonical, localDraftSavedCanonical]);
   const saveView = manuscriptSaveView({ holdsWork, canonical: canonicalHash ?? '', importedCanonical, downloadedCanonical });
-  const shouldGuard = useEffectEvent(() => hasSidebarUnsaved || checkInFlight ||
-    (input !== null && !(canonicalHash && canonicalHash === localDraftSavedCanonical) && leaveGuardActive({ view: saveView })));
+  const shouldGuard = useEffectEvent(() => {
+    if (hasSidebarUnsaved || checkInFlight) return true;
+    // A browser navigation may precede React's next commit.
+    const live = doc.getSnapshot();
+    const hash = matchingSave(live, live.importedCanonical, live.downloadedCanonical, localDraftSavedCanonical);
+    if (hash && hash === localDraftSavedCanonical) return false;
+    return leaveGuardActive({ view: manuscriptSaveView({
+      holdsWork: workPresent(live.draft, live.choices, live.reports, live.semantic, live.formatEnvelope, live.entityProfiles),
+      canonical: hash ?? '', importedCanonical: live.importedCanonical, downloadedCanonical: live.downloadedCanonical,
+    }) });
+  });
 
   useEffect(() => {
     if (pendingLeaveUrl) {
@@ -102,7 +106,6 @@ export function useCanonicalAndLeaveGuard(options: SaveInput & {
   }
 
   return {
-    saveInput: input, canonicalHash,
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };

@@ -15,7 +15,7 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { openSession, query, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
+import { openSession, query, replayText, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
   project, projection, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
@@ -169,12 +169,6 @@ function applyRanges(text: string, ranges: TypedChanges['ranges']) {
   return text;
 }
 
-function replay(draft: Draft, step: ManuscriptStep) {
-  for (const { side, from_u16, to_u16, text } of step.utf16_splices ?? []) {
-    draft[side] = draft[side].slice(0, from_u16) + text + draft[side].slice(to_u16);
-  }
-}
-
 export function editText(
   host: WorkbenchHost, side: 'source' | 'target', rawValue: string | Omit<TypedChanges, 'base'>,
   options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges; changes?: readonly TextChange[] } = {},
@@ -202,7 +196,7 @@ export function editText(
     const restored = session.undo();
     const { direction = before.direction, alignments = before.alignments, quickReply } = top.patch;
     from = { ...before, direction, alignments };
-    replay(from, restored);
+    from[side] = replayText(before[side], side, restored);
     project(from, session, restored, projection(before).restoredProtection);
     semantic = top.patch.semantic ?? semantic;
     if (value === from[side]) {
@@ -214,9 +208,9 @@ export function editText(
     // before the next candidate changes the native review windows.
     captureChoiceBases(from, semantic.long);
     next.direction = direction;
-    const inverse = restored.splices[0];
+    const inverse = restored.utf16_splices?.[0];
     if (inverse && typed?.base === before[side] && restored.splices.length === 1) {
-      const at = offsets(from[side]), start = at.unit(inverse.start), end = start + inverse.text.length;
+      const start = inverse.from_u16, end = start + inverse.text.length;
       const insert = value.slice(start, end + value.length - from[side].length);
       typed = { base: from[side], ranges: [{ from: start, to: end, insert }] };
     }
@@ -647,7 +641,8 @@ function travel(host: WorkbenchHost, redo: boolean) {
       reviewOrigins(before);
     }
     const restored = redo ? session.redo() : session.undo();
-    replay(draft, restored);
+    draft.source = replayText(before.source, 'source', restored);
+    draft.target = replayText(before.target, 'target', restored);
     const legacy = projection(before).restoredProtection;
     if (protection !== undefined) inverse.protection = legacy;
     project(draft, session, restored, protection ?? legacy);

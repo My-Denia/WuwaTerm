@@ -24,11 +24,21 @@ function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, rest
   };
 }
 
+const current = new WeakMap<ManuscriptSessionHandle, object>();
 export const summary = (draft: Texts) => summaries.get(draft);
 export function project(draft: Texts, session: ManuscriptSessionHandle, step?: ManuscriptStep, protection = false) {
   const value = summarize(session, step, protection);
   summaries.set(draft, value);
+  current.set(session, value.info);
   return value;
+}
+
+// Old lazy review pages can outlive the step, or even the session.
+export function readCore(draft: Texts, side: 'source' | 'target', start: number, end: number) {
+  const doc = summary(draft);
+  if (doc && current.get(doc.session) === doc.info) return doc.session.readSlice(side, start, end);
+  const at = offsets(draft[side]);
+  return draft[side].slice(at.unit(start), at.unit(end));
 }
 
 export function projection(draft: Texts) {
@@ -41,6 +51,7 @@ export function shareProjection(before: Texts, after: Texts) {
 }
 
 export function releaseSession(draft: Texts, session = summary(draft)?.session) {
+  if (session) current.delete(session);
   session?.free();
   if (summary(draft)?.session === session) summaries.delete(draft);
 }

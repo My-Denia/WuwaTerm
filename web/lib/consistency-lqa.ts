@@ -5,7 +5,7 @@
 // Zero third-party libraries, zero React imports.
 import type { RuntimeRecord } from './long-review.ts';
 import { projection, project } from './draft-ownership.ts';
-import { groupWrites, offsets } from './ownership.ts';
+import { groupWrites, offsets, replayText } from './ownership.ts';
 import {
   wasmLqaPlan,
   wasmLqaScan,
@@ -737,7 +737,8 @@ export function applyConsistencyPatchesToDraft(
   const current = projection(draft);
   groupWrites(current.session);
   const step = current.session.editBatch(edits);
-  const next = { ...draft, target: current.query<string>({ op: 'text', side: 'target' }), alignments: null };
+  step.utf16_splices = edits.map(({ side, start, end, text }) => ({ side, from_u16: at.unit(start), to_u16: at.unit(end), text }));
+  const next = { ...draft, target: replayText(draft.target, 'target', step), alignments: null };
   project(next, current.session, step, current.restoredProtection);
   return {
     draft: next,

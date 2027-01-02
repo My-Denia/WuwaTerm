@@ -63,7 +63,6 @@ type UseLocalDraftOptions = {
   quick: boolean;
   documentEpoch: number;
   holdsWork: boolean;
-  saveInput: SaveInput | null;
   canonicalHash: string | null;
   onSavedCanonicalChange: (digest: string | null) => void;
   onNeedsConfirm: (workfile: PendingWorkfile, record: LocalDraftRecord) => void;
@@ -151,16 +150,21 @@ function resetToOff(
   runtime.options.onSavedCanonicalChange(null);
 }
 
+function sameInput(a: SaveInput, b: SaveInput | string | null) {
+  return b !== null && typeof b !== 'string' && a.draft === b.draft && a.choices === b.choices && a.reports === b.reports
+    && a.semantic === b.semantic && a.basis === b.basis && a.formatEnvelope === b.formatEnvelope && a.entityProfiles === b.entityProfiles;
+}
+
 /** Single unified save path: only marks "saved" after confirming disk has matching content. */
 async function saveCurrent(
   runtime: DraftRuntime,
   setView: SetView,
 ): Promise<void> {
-  const { quick, holdsWork, saveInput, canonicalHash, doc } = runtime.options;
-  if (!runtime.enabled || quick || !holdsWork || !saveInput || saveInput === runtime.cleared) return;
+  const { quick, holdsWork, canonicalHash, doc } = runtime.options;
+  const saveInput = doc.getSnapshot();
+  if (!runtime.enabled || quick || !holdsWork || sameInput(saveInput, runtime.cleared)) return;
   stopTimers(runtime);
   if (canonicalHash && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared)) return;
-  if (doc.getSnapshot().draft !== saveInput.draft) return;
   const before = runtime.seq;
   const computation = ++runtime.computation;
   const computed = saveSnapshot(saveInput);
@@ -226,7 +230,7 @@ export function useLocalDraftView() {
 }
 
 export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: ReturnType<typeof useLocalDraftView>): LocalDraftControls {
-  const { doc, quick, documentEpoch, holdsWork, saveInput, canonicalHash } = options;
+  const { doc, quick, documentEpoch, holdsWork, canonicalHash } = options;
   const runtimeRef = useRef<DraftRuntime>({
     options,
     lock: null,
@@ -241,7 +245,6 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
 
   useEffect(() => {
     const runtime = runtimeRef.current;
-    if (runtime.options.saveInput !== options.saveInput) runtime.computation++;
     runtime.options = options;
   });
 
@@ -308,7 +311,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     // Rule 1: handle manuscript replacement (or quick-mode edits/emptying) before checking emptiness;
     // the old record stays recoverable, and only the explicit "clear" button deletes it.
     const otherInQuick = quick && runtime.attempted !== null
-      && (!holdsWork || (canonicalHash !== null && canonicalHash !== runtime.attempted));
+      && (!holdsWork || canonicalHash !== runtime.attempted);
     if (documentEpoch !== runtime.lastEpoch || otherInQuick) {
       runtime.lastEpoch = documentEpoch;
       runtime.cleared = null;
@@ -339,25 +342,19 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       return;
     }
 
-    if (saveInput === runtime.cleared && canonicalHash !== null) runtime.cleared = canonicalHash;
-    const alreadyHandled = canonicalHash !== null && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared);
-    if (saveInput === runtime.cleared || alreadyHandled) {
-      // Undo may have restored a saved digest while a different revision
-      // is still serializing. Keep the matching write, discard the old computation.
-      runtime.computation += 1;
-      stopTimers(runtime);
-      return;
+    function schedule() {
+      runtime.computation++;
+      clearTimeout(runtime.idleTimer);
+      if (sameInput(doc.getSnapshot(), runtime.cleared) || (canonicalHash && (canonicalHash === runtime.attempted || canonicalHash === runtime.cleared))) {
+        stopTimers(runtime);
+        return;
+      }
+      runtime.idleTimer = setTimeout(() => void saveCurrent(runtime, setView), LOCAL_DRAFT_DEBOUNCE_MS);
+      runtime.maxWaitTimer ??= setTimeout(() => void saveCurrent(runtime, setView), LOCAL_DRAFT_MAX_WAIT_MS);
     }
-
-    clearTimeout(runtime.idleTimer);
-    runtime.idleTimer = setTimeout(() => void saveCurrent(runtime, setView), LOCAL_DRAFT_DEBOUNCE_MS);
-    if (runtime.maxWaitTimer === null) {
-      runtime.maxWaitTimer = setTimeout(() => {
-        runtime.maxWaitTimer = null;
-        void saveCurrent(runtime, setView);
-      }, LOCAL_DRAFT_MAX_WAIT_MS);
-    }
-  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonicalHash, setView]);
+    schedule();
+    return doc.subscribeSelector(s => s, schedule, sameInput);
+  }, [doc, view.enabled, quick, documentEpoch, holdsWork, canonicalHash, setView]);
 
   const completeRestore = (record: LocalDraftRecord) => {
     const runtime = runtimeRef.current;
@@ -433,7 +430,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       const runtime = runtimeRef.current;
       stopTimers(runtime);
       const seq = ++runtime.seq;
-      runtime.cleared = canonicalHash ?? saveInput;
+      runtime.cleared = canonicalHash ?? doc.getSnapshot();
       void Promise.all([removeCurrent(runtime), deleteUnheldDrafts()]).then(([ownOk, others]) => {
         if (runtime.seq !== seq || !runtime.enabled) return;
         if (!ownOk || !others.ok) {

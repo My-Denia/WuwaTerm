@@ -498,18 +498,18 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const draftView = useLocalDraftView();
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
   // Only consumers displaying a live version need to invalidate on every edit.
-  const live = quick || reviewOpen || draftView[0].enabled || !!structuredFormat || !!latest
+  const live = quick || reviewOpen || !!structuredFormat || !!latest
     || !!activeInspectTrigger || !!copy || !!choices.length || !!pendingImport || !!documentPromptReference
     || !!Object.keys(segmentPromptReferences).length;
-  useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) => live ? s.generation
-    : matchingSave(s, s.importedCanonical, s.downloadedCanonical, localDraftSavedCanonical),
-  [live, localDraftSavedCanonical]));
-  const { saveInput, canonicalHash, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
-    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
+  useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) => live ? s.generation : null, [live]));
+  const canonicalHash = useWorkbenchSelector(doc, useCallback((s: WorkbenchSnapshot) =>
+    matchingSave(s, s.importedCanonical, s.downloadedCanonical, localDraftSavedCanonical), [localDraftSavedCanonical]));
+  const { saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+    doc, canonicalHash, holdsWork,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, quick, documentEpoch, holdsWork, saveInput, canonicalHash,
+    doc, quick, documentEpoch, holdsWork, canonicalHash,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localRecord) => setPendingImport({ kind: 'workfile', workfile, localRecord }),
   }, draftView);
@@ -832,7 +832,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   // The closed review badge and editor marks need the same term evidence.
   const termRows = useMemo(() => !quick && longDocument && semantic.long.records.length
-    ? termSegments(semantic.long, { draft, basis: basis, features: reviewFeatures })
+    ? termSegments(semantic.long, { draft, basis, features: reviewFeatures })
     : [], [quick, longDocument, semantic.long, draft, basis, reviewFeatures]);
   const termAttention = useMemo(() => openTermPlaces(termRows), [termRows]);
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
