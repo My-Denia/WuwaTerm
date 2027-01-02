@@ -33,11 +33,14 @@ impl ManuscriptSession {
                     })
                     .as_slice()
             });
-            d.info_for(
-                self.stats.segmented,
-                self.stats.linked != 0,
-                d.progress(selected),
-            )
+            // All pending rows form one vacancy. The plan can only compare
+            // existing target ink or insert into an empty target.
+            let progress = if self.stats.total > 0 && self.stats.pending == self.stats.total {
+                (true, self.stats.target_non_ws_chars == 0, None)
+            } else {
+                d.progress(selected)
+            };
+            d.info_for(self.stats.segmented, self.stats.linked != 0, progress)
         })
     }
 

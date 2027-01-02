@@ -1,6 +1,6 @@
 //! One ordered manuscript, with a bounded timeline of user actions.
 use super::*;
-use std::{collections::VecDeque, mem::swap};
+use std::{collections::VecDeque, mem::swap, ops::Range};
 mod operations;
 mod windows;
 use windows::ReviewTable;
@@ -50,10 +50,7 @@ pub struct Step {
     pub utf16_splices: Vec<Utf16Splice>,
 }
 
-pub(super) fn compute_utf16_splices(
-    mut bodies: [Rope; 2],
-    splices: &[Splice],
-) -> Vec<Utf16Splice> {
+pub(super) fn compute_utf16_splices(mut bodies: [Rope; 2], splices: &[Splice]) -> Vec<Utf16Splice> {
     if splices.is_empty() {
         return vec![];
     }
@@ -159,9 +156,14 @@ impl Edit {
 
 #[derive(Clone)]
 enum UndoEntry {
-    Local {
+    Patch {
         gap: usize,
-        unit: Option<(usize, Unit)>,
+        range: Range<usize>,
+        units: Vec<Unit>,
+        reindex: bool,
+        orphans: Arc<Vec<Span>>,
+        detached: Arc<Vec<Detached>>,
+        inferred: bool,
         tickets: Arc<Vec<Ticket>>,
         cut: Option<Arc<Cut>>,
         insertion: Option<edit::Insertion>,
@@ -187,6 +189,52 @@ struct Change {
     delta: EditDelta,
 }
 
+// Keep the original rows of disjoint edits in current coordinates. Holding
+// an Arc to the entire directory would force a copy on the next gap move.
+#[derive(Default)]
+struct Replacements(Vec<(Range<usize>, Vec<Unit>)>);
+
+impl Replacements {
+    fn capture(&mut self, doc: &Document, entry: &UndoEntry) {
+        let (range, len) = match entry {
+            UndoEntry::Patch { range, units, .. } => (range.clone(), units.len()),
+            UndoEntry::Snapshot(next, _) => (0..doc.units.len(), next.units.len()),
+        };
+        let shift = len as isize - range.len() as isize;
+        let first = self.0.partition_point(|(r, _)| r.end < range.start);
+        let last = self.0.partition_point(|(r, _)| r.start <= range.end);
+        let mut span = range;
+        let mut original = vec![];
+        if first < last {
+            span.start = span.start.min(self.0[first].0.start);
+            span.end = span.end.max(self.0[last - 1].0.end);
+        }
+        let mut at = span.start;
+        for (r, old) in self.0.drain(first..last) {
+            original.extend_from_slice(&doc.units[at..r.start]);
+            original.extend(old);
+            at = r.end;
+        }
+        original.extend_from_slice(&doc.units[at..span.end]);
+        span.end = span.end.checked_add_signed(shift).unwrap();
+        if shift != 0 {
+            for (r, _) in &mut self.0[first..] {
+                r.start = r.start.checked_add_signed(shift).unwrap();
+                r.end = r.end.checked_add_signed(shift).unwrap();
+            }
+        }
+        self.0.insert(first, (span, original));
+    }
+
+    fn delta(&self, doc: &Document, ids: &HashSet<Arc<str>>) -> EditDelta {
+        edit::structural_runs(
+            self.0.iter().map(|(r, u)| (r.clone(), u.as_slice())),
+            &doc.units,
+            ids,
+        )
+    }
+}
+
 impl Change {
     // The end of the inverse splice is the current caret. Keep an exact
     // replacement there, even when the old and new letters are identical.
@@ -195,7 +243,7 @@ impl Change {
             return false;
         }
         match (&self.entry, entry) {
-            (UndoEntry::Local { gap: a, .. }, UndoEntry::Local { gap: b, .. }) if a == b => {}
+            (UndoEntry::Patch { gap: a, .. }, UndoEntry::Patch { gap: b, .. }) if a == b => {}
             (UndoEntry::Snapshot(..), _) => {}
             _ => return false,
         }
@@ -368,33 +416,36 @@ impl ManuscriptSession {
         Ok(())
     }
 
-    // The same ownership rules run on the touching rows. At most one row
-    // can own this edit. Everything after it moves with the gap.
+    // Multiple target ranks can share a patch only when their source
+    // indices are contiguous and in the same order.
     fn local(&self, e: &Edit) -> Option<(UndoEntry, EditDelta)> {
         if e.transfer.is_some()
-            || e.pasted
             || e.inferred
             || e.start > e.end
             || e.end > self.doc.body(e.side).len_chars()
+            || e.pasted && e.start == 0 && e.end == self.doc.body(e.side).len_chars()
             || e.side == Target
-                && (!self.doc.detached.is_empty()
-                    || !self.doc.orphans.is_empty()
-                    || e.start < e.end
-                        && (self.stats.doubt != 0 || self.doc.inferred)
-                        && count(&e.text) == 0)
+                && e.start < e.end
+                && (self.stats.doubt != 0 || self.doc.inferred)
+                && count(&e.text) == 0
+                && self.stats.target_non_ws_chars
+                    == self
+                        .doc
+                        .target
+                        .slice(e.start..e.end)
+                        .chars()
+                        .filter(|&c| !space(c))
+                        .count()
         {
             return None;
         }
         let start = self.doc.partition(e.side, |r| r[1] < e.start);
         let end = self.doc.partition(e.side, |r| r[0] <= e.end);
-        // Filling a file slot also changes a pending source outside the
-        // local projection. Restoring a prefix's neighbour needs no slot.
-        if end - start > 3
-            || e.side == Target
-                && e.start == e.end
-                && self.stats.pending != 0
-                && self.stats.linked != 0
-                && self.doc.may_fill_slot(e.start, &e.text, start == end)
+        if e.side == Target
+            && e.start == e.end
+            && self.stats.pending != 0
+            && self.stats.linked != 0
+            && self.doc.may_fill_slot(e.start, &e.text, start == end)
         {
             return None;
         }
@@ -406,24 +457,70 @@ impl ManuscriptSession {
         );
         doc.gaps = Default::default();
         doc.invalidate_caches();
-        let changed = doc.local_edit(e, self.stats.linked != 0)?;
-        let (gap, unit) = match changed.as_slice() {
-            [] => (self.doc.partition(e.side, |r| r[1] <= e.start), None),
+        let (changed, structural) =
+            doc.local_edit(e, self.stats.linked != 0, self.stats.pending)?;
+        let indices: Vec<_> = changed
+            .iter()
+            .map(|&i| self.doc.index(e.side, start + i))
+            .collect();
+        let (range, units, gap) = match indices.as_slice() {
+            _ if e.side == Source && (structural || indices.len() > 1) => {
+                (start..end, Arc::unwrap_or_clone(doc.units), end)
+            }
+            _ if e.side == Target && (structural || indices.len() > 1) && start < end => {
+                let index = self.doc.target_index();
+                let first = index.order[start];
+                if !index.ranks.is_empty() || index.order[end - 1] - first != end - start - 1 {
+                    return None;
+                }
+                (
+                    first..first + end - start,
+                    Arc::unwrap_or_clone(doc.units),
+                    end,
+                )
+            }
+            [] => (
+                0..0,
+                vec![],
+                self.doc.partition(e.side, |r| r[1] <= e.start),
+            ),
             &[i] => (
-                start + i + 1,
-                Some((self.doc.index(e.side, start + i), doc.units[i].clone())),
+                i..i + 1,
+                vec![doc.units[changed[0]].clone()],
+                start + changed[0] + 1,
             ),
             _ => return None,
         };
-        let delta = EditDelta {
-            unit_count: self.stats.total,
-            changed_units: unit.iter().map(|p| p.0).collect(),
-            ..Default::default()
+        let old = &self.doc.units[range.clone()];
+        let reindex = old.len() != units.len()
+            || old
+                .iter()
+                .zip(&units)
+                .any(|(a, b)| a.t.is_some() != b.t.is_some());
+        let delta = if structural {
+            let ids = indices
+                .iter()
+                .map(|&i| self.doc.units[i].record.id.clone())
+                .collect();
+            let mut delta = edit::structural_delta(old, &units, &ids);
+            delta.offset(range.start, self.stats.total - old.len());
+            delta
+        } else {
+            EditDelta {
+                unit_count: self.stats.total,
+                changed_units: indices,
+                ..Default::default()
+            }
         };
         Some((
-            UndoEntry::Local {
+            UndoEntry::Patch {
                 gap,
-                unit,
+                range,
+                units,
+                reindex,
+                orphans: doc.orphans,
+                detached: doc.detached,
+                inferred: doc.inferred,
                 tickets: doc.tickets,
                 cut: doc.cut,
                 insertion: doc.insertion,
@@ -451,9 +548,14 @@ impl ManuscriptSession {
                 .map_or_else(|| self.doc.body(e.side), |b| &b[e.side as usize]);
             let removed = prior.slice(e.start..e.end).to_string();
             let n = e.text.chars().count();
-            if let UndoEntry::Local {
+            if let UndoEntry::Patch {
                 gap,
-                unit,
+                range,
+                units,
+                reindex,
+                orphans,
+                detached,
+                inferred,
                 tickets,
                 cut,
                 insertion,
@@ -463,17 +565,71 @@ impl ManuscriptSession {
                 swap(tickets, &mut doc.tickets);
                 swap(cut, &mut doc.cut);
                 swap(insertion, &mut doc.insertion);
+                swap(orphans, &mut doc.orphans);
+                swap(detached, &mut doc.detached);
+                swap(inferred, &mut doc.inferred);
                 doc.move_gap(e.side, *gap);
-                doc.gaps[e.side as usize].1 += n as isize - (e.end - e.start) as isize;
-                if let Some((i, other)) = unit {
-                    let u = &mut Arc::make_mut(&mut doc.units)[*i];
-                    self.stats.adjust(u, false);
-                    swap(&mut u.record, &mut other.record);
-                    match e.side {
-                        Source => swap(&mut u.s, &mut other.s),
-                        Target => swap(&mut u.t, &mut other.t),
+                if *reindex && e.side == Target {
+                    // Ordered target edits can drop and restore links without
+                    // rebuilding the permutation from raw, gap-relative spans.
+                    doc.target_index();
+                    let index = doc.target_index.get_mut().unwrap();
+                    if Arc::get_mut(index).is_none() {
+                        *index = Arc::new(TargetIndex {
+                            order: index.order.clone(),
+                            ranks: vec![],
+                            crossed: vec![],
+                        });
                     }
-                    self.stats.adjust(u, true);
+                    let order = &mut Arc::get_mut(index).unwrap().order;
+                    let first = *gap
+                        - doc.units[range.clone()]
+                            .iter()
+                            .filter(|u| u.t.is_some())
+                            .count();
+                    let links = range
+                        .clone()
+                        .zip(units.iter())
+                        .filter_map(|(i, u)| u.t.map(|_| i));
+                    order.splice(first..*gap, links);
+                    *gap = first + units.iter().filter(|u| u.t.is_some()).count();
+                } else if *reindex {
+                    // A changed source directory may renumber target ranks.
+                    if doc.gaps[Target as usize].1 != 0 {
+                        doc.move_gap(Target, self.stats.linked);
+                    }
+                    doc.gaps[Target as usize] = (0, 0);
+                    if self.stats.linked != 0 || units.iter().any(|u| u.t.is_some()) {
+                        doc.invalidate_caches();
+                    }
+                    self.summary.take();
+                }
+                let shift = units.len() as isize - range.len() as isize;
+                *gap = gap.checked_add_signed(shift).unwrap();
+                let boundary = &mut doc.gaps[e.side as usize];
+                boundary.0 = *gap;
+                boundary.1 += n as isize - (e.end - e.start) as isize;
+                if !range.is_empty() || !units.is_empty() {
+                    let rows = Arc::make_mut(&mut doc.units);
+                    // The other rope's gap can move between undo and redo.
+                    // Preserve its current raw representation.
+                    if !*reindex || e.side == Target {
+                        for (new, old) in units.iter_mut().zip(&rows[range.clone()]) {
+                            match e.side {
+                                Source => new.t = old.t,
+                                Target => new.s = old.s,
+                            }
+                        }
+                    }
+                    for u in &rows[range.clone()] {
+                        self.stats.adjust(u, false);
+                    }
+                    for u in units.iter() {
+                        self.stats.adjust(u, true);
+                    }
+                    let end = range.start + units.len();
+                    *units = rows.splice(range.clone(), std::mem::take(units)).collect();
+                    range.end = end;
                 }
                 if e.start != e.end || !e.text.is_empty() {
                     doc.invalidate_body_digest();
@@ -485,16 +641,16 @@ impl ManuscriptSession {
                 *chars = *chars - count(&removed) + count(&e.text);
                 e.apply(body);
                 self.stats.refresh(doc);
-                if let Some((i, _)) = unit
-                    && let Some(indices) = self.summary.get_mut()
-                {
-                    let include = doc.summary_candidate(&doc.at(*i));
-                    match indices.binary_search(i) {
-                        Ok(j) if !include => {
-                            indices.remove(j);
+                if let Some(indices) = self.summary.get_mut() {
+                    for i in range.clone() {
+                        let include = doc.summary_candidate(&doc.at(i));
+                        match indices.binary_search(&i) {
+                            Ok(j) if !include => {
+                                indices.remove(j);
+                            }
+                            Err(j) if include => indices.insert(j, i),
+                            _ => {}
                         }
-                        Err(j) if include => indices.insert(j, *i),
-                        _ => {}
                     }
                 }
             } else if let Some(bodies) = &mut scratch {
@@ -560,8 +716,36 @@ impl ManuscriptSession {
         if edits.is_empty() {
             return Err(INVALID.into());
         }
-        let typing = self.group.is_none()
-            && matches!(edits.as_slice(), [e] if e.is_keystroke(&self.doc));
+        if edits.len() > 1
+            && self.group.is_none()
+            && edits
+                .iter()
+                .all(|e| !e.pasted && !e.inferred && e.transfer.is_none())
+        {
+            // Validate sequential editor coordinates before allocating IDs or
+            // mutating the journal. Clearing loose target text is a decision
+            // about the final batch, never an intermediate deletion.
+            let mut lengths = [self.stats.source_chars, self.stats.target_chars];
+            let mut target = self.doc.target.clone();
+            let mut removed = false;
+            for e in &edits {
+                let len = &mut lengths[e.side as usize];
+                if e.start > e.end || e.end > *len {
+                    return Err(INVALID.into());
+                }
+                *len = *len - (e.end - e.start) + e.text.chars().count();
+                if e.side == Target {
+                    removed |= e.start < e.end;
+                    target.remove(e.start..e.end);
+                    target.insert(e.start, &e.text);
+                }
+            }
+            if !removed || ink(&target, whole(&target)) {
+                return self.patch_batch(edits);
+            }
+        }
+        let typing =
+            self.group.is_none() && matches!(edits.as_slice(), [e] if e.is_keystroke(&self.doc));
         let splices = edits
             .iter()
             .map(|e| Splice {
@@ -586,6 +770,71 @@ impl ManuscriptSession {
             typing,
             coalesce,
         ))
+    }
+
+    fn patch_batch(&mut self, edits: Vec<Edit>) -> Result<Step> {
+        let mut changes = Vec::with_capacity(edits.len());
+        let mut before = Replacements::default();
+        let mut touched = HashSet::new();
+        let mut delta = EditDelta::default();
+        let mut review = self.unchanged_review();
+        let mut remaining = edits.into_iter();
+        while let Some(e) = remaining.next() {
+            let (mut entry, local, mut splices) = if let Some((entry, local)) = self.local(&e) {
+                (
+                    entry,
+                    local,
+                    vec![Splice {
+                        side: e.side,
+                        start: e.start,
+                        end: e.end,
+                        text: e.text,
+                    }],
+                )
+            } else {
+                // Global ownership checks must see all remaining splices,
+                // including any paste that follows a cut.
+                let tail: Vec<_> = std::iter::once(e).chain(remaining.by_ref()).collect();
+                let splices = tail
+                    .iter()
+                    .rev()
+                    .map(|e| Splice {
+                        side: e.side,
+                        start: e.start,
+                        end: e.end,
+                        text: e.text.clone(),
+                    })
+                    .collect();
+                let mut doc = self.doc.materialized();
+                let local = doc.edits(tail, &self.doc.units)?;
+                (
+                    UndoEntry::Snapshot(Box::new(doc), OnceLock::new()),
+                    local,
+                    splices,
+                )
+            };
+            let stats = self.stats;
+            before.capture(&self.doc, &entry);
+            self.exchange(&mut entry, &mut splices, None);
+            local.record_ids(&self.doc, &mut touched);
+            delta.structural_change |= local.structural_change;
+            delta.changed_units.extend_from_slice(&local.changed_units);
+            review = self.refresh_review(&local, &splices, review);
+            changes.push(Change {
+                entry,
+                stats,
+                splices,
+                delta: local,
+            });
+        }
+        if delta.structural_change {
+            delta = before.delta(&self.doc, &touched);
+        } else {
+            delta.unit_count = self.stats.total;
+            delta.changed_units.sort_unstable();
+            delta.changed_units.dedup();
+        }
+        Ok(self.record(changes, false, delta, review))
     }
 
     fn commit(
@@ -749,7 +998,7 @@ impl ManuscriptSession {
             }
             at = dest(r);
         }
-        let before = reindex.then(|| self.doc.units.clone());
+        let mut before = Replacements::default();
         let before_bodies = [self.doc.source.clone(), self.doc.target.clone()];
         let mut touched = HashSet::new();
         let mut changed = vec![];
@@ -766,15 +1015,22 @@ impl ManuscriptSession {
             r.changes.reverse();
             let start = splices.len();
             for c in &mut r.changes {
+                if reindex {
+                    before.capture(&self.doc, &c.entry);
+                }
                 if reindex && !forward {
                     c.delta.record_ids(&self.doc, &mut touched)
                 }
                 // Editors expect a single deletion when undoing a continuous
                 // insertion, even if the first character created a unit.
-                if r.typing && !forward && splices.len() > start
+                if r.typing
+                    && !forward
+                    && splices.len() > start
                     && let Some(prev) = splices.last_mut()
                     && let [e] = c.splices.as_slice()
-                    && prev.text.is_empty() && e.text.is_empty() && e.end == prev.start
+                    && prev.text.is_empty()
+                    && e.text.is_empty()
+                    && e.end == prev.start
                 {
                     prev.start = e.start;
                 } else {
@@ -797,8 +1053,8 @@ impl ManuscriptSession {
                 self.redo.push_back(r)
             }
         }
-        let delta = if let Some(before) = before {
-            edit::structural_delta(&before, &self.doc.units, &touched)
+        let delta = if reindex {
+            before.delta(&self.doc, &touched)
         } else {
             changed.sort_unstable();
             changed.dedup();
@@ -815,6 +1071,16 @@ impl ManuscriptSession {
 }
 
 impl EditDelta {
+    fn offset(&mut self, start: usize, outside: usize) {
+        self.unit_count += outside;
+        for i in &mut self.changed_units {
+            *i += start;
+        }
+        if let Some(span) = &mut self.removed_range {
+            *span = span.map(|i| i + start);
+        }
+    }
+
     fn record_ids(&self, doc: &Document, ids: &mut HashSet<Arc<str>>) {
         for &i in &self.changed_units {
             ids.insert(doc.units[i].record.id.clone());

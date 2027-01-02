@@ -51,6 +51,7 @@ pub(super) struct ReviewTable {
     windows: Vec<Window>,
     pending: Option<Vec<SegmentPair>>,
     unpaired: bool,
+    inferred: bool,
     version: &'static str,
     merge: bool,
     limit: usize,
@@ -65,11 +66,19 @@ impl ManuscriptSession {
     ) -> Option<ReviewDelta> {
         let mut t = self.review.take()?;
         let mut result = previous.unwrap_or_default();
-        if let ([i], [e]) = (delta.changed_units.as_slice(), inverse)
-            && !delta.structural_change
-            && (!t.unpaired || self.stats.total == self.stats.pending)
-            && let Some(j) = t.update(&self.doc, *i, e)
-        {
+        let updated = match (delta.changed_units.as_slice(), inverse) {
+            (_, [e])
+                if t.unpaired
+                    && self.stats.total == self.stats.pending
+                    && t.inferred == self.doc.inferred =>
+            {
+                t.update_pending(&self.doc, e)
+            }
+            ([i], [e]) if !t.unpaired && !delta.structural_change => t.update(&self.doc, *i, e),
+            _ => None,
+        };
+        if let Some(j) = updated {
+            result.window_structural_change |= delta.structural_change;
             result.window_count = t.windows.len();
             result.changed_windows.push(j);
         } else {
@@ -153,6 +162,7 @@ impl ReviewTable {
             windows: vec![],
             pending: Some(partition.pairs),
             unpaired: partition.unpaired,
+            inferred: s.doc.inferred,
             version: partition.version,
             merge,
             limit,
@@ -186,12 +196,154 @@ impl ReviewTable {
             .collect();
     }
 
+    // Unpaired review uses blank-line paragraphs, while pending manuscript
+    // identities can split at a single newline. An interior edit between
+    // ink on both sides cannot change paragraph pairing with at most one LF.
+    fn update_pending(&mut self, d: &Document, e: &Splice) -> Option<usize> {
+        use crate::text_spans::is_spec_whitespace;
+        let region = |p: SegmentPair| if e.side == Source { p.source } else { p.target };
+        let j = self
+            .windows
+            .partition_point(|w| region(w.pair).end <= e.start);
+        let w = self.windows.get(j)?;
+        let mut pair = w.pair;
+        let shift = (e.end - e.start) as isize - e.text.chars().count() as isize;
+        let body = d.body(e.side);
+        let r = if e.side == Source {
+            &mut pair.source
+        } else {
+            &mut pair.target
+        };
+        r.end = r.end.checked_add_signed(shift)?;
+        r.core_end = r.core_end.checked_add_signed(shift)?;
+        if e.start <= r.core_start
+            || e.end >= r.core_end
+            || is_spec_whitespace(body.char(e.start - 1))
+            || is_spec_whitespace(body.char(e.end))
+            || e.text.matches('\n').count() > 1
+            || body
+                .slice(e.start..e.end)
+                .chars()
+                .filter(|&c| c == '\n')
+                .count()
+                > 1
+        {
+            return None;
+        }
+        if pair.status == PairStatus::Untranslated && e.side == Source && self.windows.len() == 1 {
+            // The entire untranslated body is a single region at every size.
+        } else {
+            if pair.status != PairStatus::Ready
+                || pair.hard_cut
+                || r.core_end.checked_sub(r.core_start)? > self.limit
+            {
+                return None;
+            }
+            let boundary = |body: &Rope, at: usize| {
+                at == 0
+                    || at == body.len_chars()
+                    || (at >= 2
+                        && body.slice(at - 2..at) == "\n\n"
+                        && !is_spec_whitespace(body.char(at)))
+            };
+            for (body, span) in [(&d.source, pair.source), (&d.target, pair.target)] {
+                if !boundary(body, span.start) || !boundary(body, span.end) {
+                    return None;
+                }
+            }
+            if shift < 0 {
+                // Shrinking may let a neighbour take a paragraph. Replay the
+                // canonical greedy merge over whole neighbouring windows.
+                let start = j.saturating_sub(1);
+                let end = (j + 2).min(self.windows.len());
+                let mut expected = Vec::new();
+                for k in start..end {
+                    let mut p = self.windows[k].pair;
+                    if k == j {
+                        p = pair;
+                    }
+                    if k > j {
+                        shift_region(
+                            if e.side == Source {
+                                &mut p.source
+                            } else {
+                                &mut p.target
+                            },
+                            shift as usize,
+                        );
+                    }
+                    if p.status != PairStatus::Ready || p.hard_cut {
+                        return None;
+                    }
+                    expected.push(p);
+                }
+                let a = expected.first()?;
+                let b = expected.last()?;
+                if !boundary(&d.source, a.source.start)
+                    || !boundary(&d.target, a.target.start)
+                    || !boundary(&d.source, b.source.end)
+                    || !boundary(&d.target, b.target.end)
+                {
+                    return None;
+                }
+                let source: Vec<_> = d
+                    .source
+                    .slice(a.source.start..b.source.end)
+                    .chars()
+                    .collect();
+                let target: Vec<_> = d
+                    .target
+                    .slice(a.target.start..b.target.end)
+                    .chars()
+                    .collect();
+                let actual =
+                    crate::segmentation::pair_chars(&source, &target, self.limit, None).ok()?;
+                if actual.len() != expected.len()
+                    || actual.iter().zip(&expected).any(|(p, q)| {
+                        p.status != q.status
+                            || p.hard_cut != q.hard_cut
+                            || p.source.end + a.source.start != q.source.end
+                            || p.target.end + a.target.start != q.target.end
+                    })
+                {
+                    return None;
+                }
+            }
+        }
+        let units = d.range([pair.source.core_start, pair.source.core_end]);
+        let offset = units.end as isize - w.units.end as isize;
+        if w.units.start != units.start
+            || j > 0 && self.windows[j - 1].units.end > w.units.start
+            || self
+                .windows
+                .get(j + 1)
+                .is_some_and(|n| n.units.start < w.units.end)
+        {
+            return None;
+        }
+        for next in &mut self.windows[j + 1..] {
+            shift_region(
+                if e.side == Source {
+                    &mut next.pair.source
+                } else {
+                    &mut next.pair.target
+                },
+                shift as usize,
+            );
+            next.units.start = next.units.start.wrapping_add_signed(offset);
+            next.units.end = next.units.end.wrapping_add_signed(offset);
+        }
+        let w = &mut self.windows[j];
+        w.pair = pair;
+        w.units = units;
+        w.cache = None;
+        Some(j)
+    }
+
     fn update(&mut self, d: &Document, i: usize, e: &Splice) -> Option<usize> {
         let j = self.windows.partition_point(|w| w.units.end <= i);
         let w = self.windows.get(j)?;
-        if !self.unpaired {
-            w.anchor?;
-        }
+        w.anchor?;
         if !w.units.contains(&i)
             || w.pair.status != PairStatus::Ready
             || w.pair.hard_cut
@@ -208,8 +360,8 @@ impl ReviewTable {
         let [x, y] = core(body, d.at(i).range(e.side)?)?;
         if e.start < x
             || e.end > y
-            || e.text.chars().any(space)
-            || body.slice(e.start..e.end).chars().any(space)
+            || (e.text.chars().any(space) || body.slice(e.start..e.end).chars().any(space))
+                && (e.start == x || e.end == y)
         {
             return None;
         }
@@ -227,34 +379,6 @@ impl ReviewTable {
             || r.core_end.checked_sub(r.core_start)? > self.limit
         {
             return None;
-        }
-        if self.unpaired {
-            // pair_chars merges whole paragraphs greedily. Growing one inside
-            // the limit cannot enable a previously rejected merge. Exclude
-            // sentence fragments and insertions splitting a blank-line gap.
-            let boundary = |at: usize| {
-                at == 0 || at == body.len_chars() || (at >= 2 && body.slice(at - 2..at) == "\n\n")
-            };
-            if e.side != Source
-                || !e.text.is_empty()
-                || shift <= 0
-                || e.end > r.core_end
-                || e.start <= r.core_start
-                || space(body.char(e.start - 1))
-                || !boundary(r.start)
-                || !boundary(r.end)
-            {
-                return None;
-            }
-            // Pending rows have no target anchors. Shift only their source
-            // coordinates, keeping the relative projections and hashes.
-            for next in &mut self.windows[j + 1..] {
-                shift_region(&mut next.pair.source, shift as usize);
-            }
-            let w = &mut self.windows[j];
-            w.pair = p;
-            w.cache = None;
-            return Some(j);
         }
         // Shrinking can admit the first row of the next window, or move
         // this window's first row into the previous one.
@@ -301,7 +425,11 @@ impl ReviewTable {
             let a = [p.source.core_start, p.source.core_end];
             let b = [p.target.core_start, p.target.core_end];
 
-            let rows = d.rows_in(w.units.clone());
+            let rows = if self.unpaired {
+                vec![]
+            } else {
+                d.rows_in(w.units.clone())
+            };
             // Only a wholly inferred document delegates to sentence matching.
             let explicit = !(self.unpaired && d.inferred);
             let (links, reason, cut) = project_pair(&rows, &p, self.merge && explicit)?;
@@ -556,6 +684,108 @@ mod tests {
                 check_edit(&mut s, Edit::text(side, start, end, text.into()));
             }
         }
+    }
+
+    #[test]
+    fn pending_split_and_target_edits_keep_neighbour_projections() {
+        let source = "甲乙丙丁戊\n\n一二三四五\n\n春夏秋冬月";
+        let target = "ABCDE\n\nFGHIJ\n\nKLMNO";
+        let mut s = ManuscriptSession::open(&"1".repeat(32), source, target).unwrap();
+        let compare = |s: &mut ManuscriptSession| {
+            let mut fresh = ManuscriptSession::from_document(s.doc.materialized());
+            assert_eq!(json!(s.unit_stats()), json!(fresh.unit_stats()));
+            assert_eq!(s.state_digest(), fresh.state_digest());
+            assert_eq!(
+                s.save_state_json(false).unwrap(),
+                fresh.save_state_json(false).unwrap()
+            );
+            assert_eq!(
+                json!(s.review_range(8, true, 0, 10).unwrap()),
+                json!(fresh.review_range(8, true, 0, 10).unwrap())
+            );
+            assert_eq!(s.review_keys().unwrap(), fresh.review_keys().unwrap());
+            assert_eq!(
+                s.review_hashes(0, 10).unwrap(),
+                fresh.review_hashes(0, 10).unwrap()
+            );
+        };
+        compare(&mut s);
+        let check = |s: &mut ManuscriptSession| {
+            let table = s.review.as_ref().unwrap();
+            assert!(table.pending.is_none());
+            assert_eq!(table.windows.len(), 3);
+            assert!(table.windows[0].cache.is_some() && table.windows[2].cache.is_some());
+            compare(s);
+        };
+        for e in [
+            Edit::text(Source, 9, 9, "\n".into()),
+            Edit::text(Source, 9, 10, String::new()),
+            Edit::text(Target, 9, 9, "🌙".into()),
+            Edit::text(Target, 9, 10, String::new()),
+        ] {
+            s.edit(e, false).unwrap();
+            assert!(matches!(
+                &s.journal.back().unwrap().changes[0].entry,
+                UndoEntry::Patch { .. }
+            ));
+            check(&mut s);
+            s.undo().unwrap();
+            check(&mut s);
+            s.redo().unwrap();
+            check(&mut s);
+        }
+    }
+
+    #[test]
+    fn target_deletion_reindexes_links_across_both_moving_gaps() {
+        let mut s = aligned(&[("甲乙丙", "abc"); 12]);
+        for e in [
+            Edit::text(Source, 4, 4, "🌙".into()),
+            Edit::text(Target, 2, 2, "🌙".into()),
+        ] {
+            check_edit(&mut s, e);
+        }
+        let before = s.save_state_json(false).unwrap();
+        let mut flat = s.doc.materialized();
+        let edit = Edit::text(Target, 8, 15, String::new());
+        flat.edits(vec![edit.clone()], &s.doc.units).unwrap();
+        check_edit(&mut s, edit);
+        assert!(matches!(
+            &s.journal.back().unwrap().changes[0].entry,
+            UndoEntry::Patch { .. }
+        ));
+        assert_eq!(s.save_state_json(false).unwrap(), flat.save(false).unwrap());
+        s.undo().unwrap();
+        assert_eq!(s.save_state_json(false).unwrap(), before);
+        s.redo().unwrap();
+        assert_eq!(s.save_state_json(false).unwrap(), flat.save(false).unwrap());
+    }
+
+    #[test]
+    fn distant_cursors_keep_only_touching_rows_in_one_transaction() {
+        let source = vec!["甲乙丙丁"; 3200].join("\n");
+        let mut s = ManuscriptSession::open(&"1".repeat(32), &source, "").unwrap();
+        let before = s.save_state_json(false).unwrap();
+        let edits = vec![
+            Edit::text(Source, 15002, 15002, "\n".into()),
+            Edit::text(Source, 10001, 10013, String::new()),
+            Edit::text(Source, 5004, 5005, String::new()),
+            Edit::text(Source, 2, 2, "🌙".into()),
+        ];
+        s.edit_batch(edits, false).unwrap();
+        let changes = &s.journal.back().unwrap().changes;
+        assert_eq!(changes.len(), 4);
+        for change in changes {
+            let UndoEntry::Patch { units, .. } = &change.entry else {
+                panic!("unexpected snapshot")
+            };
+            assert!(units.len() <= 4);
+        }
+        let after = s.save_state_json(false).unwrap();
+        assert_eq!(s.undo().unwrap().splices.len(), 4);
+        assert_eq!(s.save_state_json(false).unwrap(), before);
+        assert_eq!(s.redo().unwrap().splices.len(), 4);
+        assert_eq!(s.save_state_json(false).unwrap(), after);
     }
 
     #[test]

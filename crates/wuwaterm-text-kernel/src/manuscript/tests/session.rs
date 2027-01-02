@@ -1107,3 +1107,58 @@ fn reuse_into_non_empty_target_invalidates_body_digest_and_roundtrips_v8_state()
     assert_eq!(restored.state_digest(), digest_after);
     assert_eq!(restored.save_state_json(true).unwrap(), saved_after);
 }
+
+#[test]
+fn multicursor_pending_edits_match_flat_ownership_and_atomic_history() {
+    let source = vec!["甲乙丙丁🌙戊己"; 24].join("\n\n");
+    let target = vec!["abcdef"; 24].join("\n\n");
+    let (mut doc, mut s) = opened(json!({
+        "op":"open","key":KEY,"source":source,"target":target
+    }));
+    let mut seed = 918273u32;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    let replay = |before: &Document, after: &Document, step: &crate::manuscript::Step| {
+        assert_eq!(
+            replay_utf16(&before.source.to_string(), &before.target.to_string(), step),
+            (after.source.to_string(), after.target.to_string())
+        );
+        for side in [Side::Source, Side::Target] {
+            let mut chars: Vec<_> = before.body(side).chars().collect();
+            for e in step.splices.iter().filter(|e| e.side == side) {
+                chars.splice(e.start..e.end, e.text.chars());
+            }
+            assert_eq!(
+                chars.into_iter().collect::<String>(),
+                after.body(side).to_string()
+            );
+        }
+    };
+    for round in 0..36 {
+        let prior = doc.clone();
+        let n = 3 + pick(2);
+        let mut edits = vec![];
+        for k in (0..n).rev() {
+            let side = if k == 0 || pick(3) != 0 {
+                Side::Source
+            } else {
+                Side::Target
+            };
+            let width = doc.body(side).len_chars() / n;
+            let start = k * width + pick(width - 5);
+            let end = start + pick(4);
+            let text = ["月", "🌊", "\n", "", "\r\n", "x"][pick(6)];
+            edits.push(json!({"side":side,"start":start,"end":end,"text":text}));
+        }
+        run(&mut doc, &mut s, json!({"op":"edit","edits":edits}));
+        let undo = s.undo().unwrap();
+        assert_eq!(undo.splices.len(), n, "round {round}");
+        replay(&doc, &prior, &undo);
+        check(&prior, &mut s);
+        let redo = s.redo().unwrap();
+        replay(&prior, &doc, &redo);
+        check(&doc, &mut s);
+    }
+}
