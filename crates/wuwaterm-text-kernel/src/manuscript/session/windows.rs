@@ -1,13 +1,13 @@
 //! Reuse the segmentation contract. Ordinary aligned windows are anchored
 //! to a source occurrence, so moving an entire suffix changes no windows.
 use super::*;
-use crate::segmentation::{PairStatus, Region, SEGMENT_LIMIT, SEGMENTATION_VERSION, SegmentPair};
+use crate::segmentation::{PairStatus, Region, SEGMENT_LIMIT, SegmentPair};
 use review::{Link, project_pair};
 
 #[derive(Clone)]
 struct Window {
     units: std::ops::Range<usize>,
-    anchor: Option<[usize; 2]>,
+    anchored: bool,
     edge_trust: [bool; 2],
     pair: SegmentPair,
     cache: Option<Projection>,
@@ -29,26 +29,74 @@ fn shift_region(r: &mut Region, by: usize) {
     r.core_end = r.core_end.wrapping_add(by);
 }
 
+fn is_paragraph_cut(body: &Rope, at: usize) -> bool {
+    use crate::text_spans::is_spec_whitespace;
+    if at == 0 || at == body.len_chars() {
+        return true;
+    }
+    if is_spec_whitespace(body.char(at)) {
+        return false;
+    }
+    let mut newlines = 0usize;
+    let mut saw_non_ws = false;
+    for c in body.chars_at(at).reversed() {
+        if is_spec_whitespace(c) {
+            if c == '\n' {
+                newlines += 1;
+            }
+        } else {
+            saw_non_ws = true;
+            break;
+        }
+    }
+    saw_non_ws && newlines >= 2
+}
+
+fn interior_paragraph_cuts(
+    chars: impl Iterator<Item = char>,
+    touch_start: bool,
+    touch_end: bool,
+) -> usize {
+    use crate::text_spans::is_spec_whitespace;
+    let mut cuts = 0usize;
+    let mut in_ws = false;
+    let mut ws_at_start = true;
+    let mut newlines = 0usize;
+    for c in chars {
+        if is_spec_whitespace(c) {
+            if !in_ws {
+                in_ws = true;
+                newlines = 0;
+            }
+            if c == '\n' {
+                newlines += 1;
+            }
+        } else {
+            if in_ws && newlines >= 2 && (!ws_at_start || !touch_start) {
+                cuts += 1;
+            }
+            in_ws = false;
+            ws_at_start = false;
+            newlines = 0;
+        }
+    }
+    if in_ws && newlines >= 2 && !touch_end && (!ws_at_start || !touch_start) {
+        cuts += 1;
+    }
+    cuts
+}
+
 impl Window {
     // Only the first and last units can have fragments in other windows.
     fn edge_trust(rows: &[Unit]) -> [bool; 2] {
         [rows.first(), rows.last()].map(|u| u.is_some_and(Unit::trust))
-    }
-
-    fn pair(&self, d: &Document) -> SegmentPair {
-        let mut p = self.pair;
-        if let Some([a, b]) = self.anchor {
-            let u = d.at(self.units.start);
-            shift_region(&mut p.source, u.s[0].wrapping_sub(a));
-            shift_region(&mut p.target, u.t.unwrap()[0].wrapping_sub(b));
-        }
-        p
     }
 }
 
 #[derive(Clone)]
 pub(super) struct ReviewTable {
     windows: Vec<Window>,
+    gaps: [(usize, isize); 2],
     unpaired: bool,
     inferred: bool,
     version: &'static str,
@@ -142,13 +190,14 @@ impl ReviewUpdates {
                         result.window_structural_change = true;
                         break;
                     }
-                    let source = changed(Source, old.pair.source, new.pair.source);
-                    let target = changed(Target, old.pair.target, new.pair.target);
+                    let old_pair = t.pair_at(j);
+                    let source = changed(Source, old_pair.source, new.pair.source);
+                    let target = changed(Target, old_pair.target, new.pair.target);
                     if source
                         || target
                         || old.edge_trust != new.edge_trust
-                        || old.pair.status != new.pair.status
-                        || old.pair.hard_cut != new.pair.hard_cut
+                        || old_pair.status != new.pair.status
+                        || old_pair.hard_cut != new.pair.hard_cut
                     {
                         result.changed_windows.push(j);
                     }
@@ -174,6 +223,49 @@ thread_local! {
 }
 
 impl ReviewTable {
+    fn pair_at(&self, i: usize) -> SegmentPair {
+        let mut p = self.windows[i].pair;
+        let [(sg, sd), (tg, td)] = self.gaps;
+        if i >= sg && sd != 0 {
+            shift_region(&mut p.source, sd as usize);
+        }
+        if i >= tg && td != 0 {
+            shift_region(&mut p.target, td as usize);
+        }
+        p
+    }
+
+    fn move_gap(&mut self, side: Side, to: usize) {
+        let (from, delta) = self.gaps[side as usize];
+        if from != to && delta != 0 {
+            let shift = (if to > from { delta } else { -delta }) as usize;
+            for w in &mut self.windows[from.min(to)..from.max(to)] {
+                let r = if side == Source {
+                    &mut w.pair.source
+                } else {
+                    &mut w.pair.target
+                };
+                shift_region(r, shift);
+            }
+        }
+        self.gaps[side as usize].0 = to;
+    }
+
+    fn partition_side(&self, side: Side, pred: impl Fn(Region) -> bool) -> usize {
+        let (mut lo, mut hi) = (0, self.windows.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let p = self.pair_at(mid);
+            let r = if side == Source { p.source } else { p.target };
+            if pred(r) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
     fn new(s: &ManuscriptSession, limit: usize, merge: bool) -> Self {
         #[cfg(test)]
         PARTITIONS.with(|n| n.set(n.get() + 1));
@@ -181,23 +273,28 @@ impl ReviewTable {
         let partition = d
             .review_partition(limit, merge)
             .expect("positive segment limit");
-        let ordered = !partition.unpaired
-            && partition.version == SEGMENTATION_VERSION
-            && d.target_index().order.len() == d.units.len()
-            && d.target_index().ranks.is_empty();
+        let idx = d.target_index();
         let windows = partition
             .pairs
             .into_iter()
             .map(|pair| {
-                let units = d.range([pair.source.core_start, pair.source.core_end]);
-                let anchor = (ordered && !units.is_empty()).then(|| {
-                    let u = d.at(units.start);
-                    [u.s[0], u.t.unwrap()[0]]
-                });
+                let units = if pair.source.core_start < pair.source.core_end {
+                    d.range([pair.source.core_start, pair.source.core_end])
+                } else {
+                    let at = d.partition(Source, |r| r[1] <= pair.source.core_start);
+                    at..at
+                };
+                let anchored = !partition.unpaired
+                    && pair.status == PairStatus::Ready
+                    && !pair.hard_cut
+                    && !units.is_empty()
+                    && units
+                        .clone()
+                        .all(|k| d.units[k].t.is_some() && idx.crossed.get(k) != Some(&true));
                 Window {
                     edge_trust: Window::edge_trust(&d.units[units.clone()]),
                     units,
-                    anchor,
+                    anchored,
                     pair,
                     cache: None,
                 }
@@ -205,6 +302,7 @@ impl ReviewTable {
             .collect();
         Self {
             windows,
+            gaps: [(0, 0); 2],
             unpaired: partition.unpaired,
             inferred: d.inferred,
             version: partition.version,
@@ -214,30 +312,33 @@ impl ReviewTable {
     }
 
     // Unpaired review uses blank-line paragraphs, while pending manuscript
-    // identities can split at a single newline. An interior edit between
-    // ink on both sides cannot change paragraph pairing with at most one LF.
+    // identities can split at a single newline. Allow ordinary typing inside,
+    // adjacent to spaces, or at paragraph ends as long as the blank-line cuts
+    // and window bounds stay intact.
     fn update_pending(&mut self, d: &Document, e: &Splice) -> Option<usize> {
         use crate::text_spans::is_spec_whitespace;
-        let region = |p: SegmentPair| if e.side == Source { p.source } else { p.target };
-        let j = self
-            .windows
-            .partition_point(|w| region(w.pair).end <= e.start);
-        let w = self.windows.get(j)?;
-        let mut pair = w.pair;
-        let shift = (e.end - e.start) as isize - e.text.chars().count() as isize;
+        if self.windows.is_empty() {
+            return None;
+        }
+        let mut j = self.partition_side(e.side, |r| r.end <= e.start);
+        if j == self.windows.len() {
+            j -= 1;
+        }
+        let mut pair = self.pair_at(j);
+        let removed_len = e.text.chars().count();
+        let inserted_len = e.end - e.start;
+        let shift = inserted_len as isize - removed_len as isize;
         let body = d.body(e.side);
-        let r = if e.side == Source {
-            &mut pair.source
+        let old_r = if e.side == Source {
+            pair.source
         } else {
-            &mut pair.target
+            pair.target
         };
-        r.end = r.end.checked_add_signed(shift)?;
-        r.core_end = r.core_end.checked_add_signed(shift)?;
-        if e.start <= r.core_start
-            || e.end >= r.core_end
-            || is_spec_whitespace(body.char(e.start - 1))
-            || is_spec_whitespace(body.char(e.end))
-            || e.text.matches('\n').count() > 1
+        let old_edit_end = e.start.checked_add(removed_len)?;
+        if e.start < old_r.start || old_edit_end > old_r.end {
+            return None;
+        }
+        if e.text.matches('\n').count() > 1
             || body
                 .slice(e.start..e.end)
                 .chars()
@@ -247,6 +348,81 @@ impl ReviewTable {
         {
             return None;
         }
+        let new_start = old_r.start;
+        let new_end = old_r.end.checked_add_signed(shift)?;
+        if new_start >= new_end || new_end > body.len_chars() {
+            return None;
+        }
+        let new_core_start = if old_r.core_start < old_r.core_end && e.start > old_r.core_start {
+            old_r.core_start
+        } else {
+            let lead = body
+                .slice(new_start..new_end)
+                .chars()
+                .take_while(|&c| is_spec_whitespace(c))
+                .count();
+            let cs = new_start + lead;
+            if cs >= new_end {
+                return None;
+            }
+            cs
+        };
+        let new_core_end = if old_r.core_start < old_r.core_end && old_edit_end < old_r.core_end {
+            old_r.core_end.checked_add_signed(shift)?
+        } else {
+            let trail = body
+                .chars_at(new_end)
+                .reversed()
+                .take(new_end - new_core_start)
+                .take_while(|&c| is_spec_whitespace(c))
+                .count();
+            let ce = new_end - trail;
+            if ce <= new_core_start {
+                return None;
+            }
+            ce
+        };
+        let mut lo = e.start;
+        for c in body.chars_at(e.start).reversed().take(e.start - new_start) {
+            if is_spec_whitespace(c) {
+                lo -= 1;
+            } else {
+                break;
+            }
+        }
+        let mut hi = e.end;
+        for c in body.chars_at(e.end).take(new_end - e.end) {
+            if is_spec_whitespace(c) {
+                hi += 1;
+            } else {
+                break;
+            }
+        }
+        let touch_start = lo == new_start;
+        let touch_end = hi == new_end;
+        let cuts_before = interior_paragraph_cuts(
+            body.slice(lo..e.start)
+                .chars()
+                .chain(e.text.chars())
+                .chain(body.slice(e.end..hi).chars()),
+            touch_start,
+            touch_end,
+        );
+        let cuts_after =
+            interior_paragraph_cuts(body.slice(lo..hi).chars(), touch_start, touch_end);
+        if cuts_before != cuts_after {
+            return None;
+        }
+        let r = if e.side == Source {
+            &mut pair.source
+        } else {
+            &mut pair.target
+        };
+        r.start = new_start;
+        r.end = new_end;
+        r.core_start = new_core_start;
+        r.core_end = new_core_end;
+        let core_shrunk = (new_core_end - new_core_start) < (old_r.core_end - old_r.core_start);
         if pair.status == PairStatus::Untranslated && e.side == Source && self.windows.len() == 1 {
             // The entire untranslated body is a single region at every size.
         } else {
@@ -256,29 +432,19 @@ impl ReviewTable {
             {
                 return None;
             }
-            let boundary = |body: &Rope, at: usize| {
-                at == 0
-                    || at == body.len_chars()
-                    || (at >= 2
-                        && body.slice(at - 2..at) == "\n\n"
-                        && !is_spec_whitespace(body.char(at)))
-            };
             for (body, span) in [(&d.source, pair.source), (&d.target, pair.target)] {
-                if !boundary(body, span.start) || !boundary(body, span.end) {
+                if !is_paragraph_cut(body, span.start) || !is_paragraph_cut(body, span.end) {
                     return None;
                 }
             }
-            if shift < 0 {
+            if shift < 0 || core_shrunk || (j > 0 && cuts_after > 0 && !e.text.is_empty()) {
                 // Shrinking may let a neighbour take a paragraph. Replay the
                 // canonical greedy merge over whole neighbouring windows.
                 let start = j.saturating_sub(1);
                 let end = (j + 2).min(self.windows.len());
                 let mut expected = Vec::new();
                 for k in start..end {
-                    let mut p = self.windows[k].pair;
-                    if k == j {
-                        p = pair;
-                    }
+                    let mut p = if k == j { pair } else { self.pair_at(k) };
                     if k > j {
                         shift_region(
                             if e.side == Source {
@@ -296,10 +462,10 @@ impl ReviewTable {
                 }
                 let a = expected.first()?;
                 let b = expected.last()?;
-                if !boundary(&d.source, a.source.start)
-                    || !boundary(&d.target, a.target.start)
-                    || !boundary(&d.source, b.source.end)
-                    || !boundary(&d.target, b.target.end)
+                if !is_paragraph_cut(&d.source, a.source.start)
+                    || !is_paragraph_cut(&d.target, a.target.start)
+                    || !is_paragraph_cut(&d.source, b.source.end)
+                    || !is_paragraph_cut(&d.target, b.target.end)
                 {
                     return None;
                 }
@@ -319,8 +485,14 @@ impl ReviewTable {
                     || actual.iter().zip(&expected).any(|(p, q)| {
                         p.status != q.status
                             || p.hard_cut != q.hard_cut
+                            || p.source.start + a.source.start != q.source.start
                             || p.source.end + a.source.start != q.source.end
+                            || p.source.core_start + a.source.start != q.source.core_start
+                            || p.source.core_end + a.source.start != q.source.core_end
+                            || p.target.start + a.target.start != q.target.start
                             || p.target.end + a.target.start != q.target.end
+                            || p.target.core_start + a.target.start != q.target.core_start
+                            || p.target.core_end + a.target.start != q.target.core_end
                     })
                 {
                     return None;
@@ -328,47 +500,51 @@ impl ReviewTable {
             }
         }
         let units = d.range([pair.source.core_start, pair.source.core_end]);
-        let offset = units.end as isize - w.units.end as isize;
-        if w.units.start != units.start
-            || j > 0 && self.windows[j - 1].units.end > w.units.start
+        let old_units = self.windows[j].units.clone();
+        let offset = units.end as isize - old_units.end as isize;
+        if old_units.start != units.start
+            || j > 0 && self.windows[j - 1].units.end > old_units.start
             || self
                 .windows
                 .get(j + 1)
-                .is_some_and(|n| n.units.start < w.units.end)
+                .is_some_and(|n| n.units.start < old_units.end)
         {
             return None;
         }
-        for next in &mut self.windows[j + 1..] {
-            shift_region(
-                if e.side == Source {
-                    &mut next.pair.source
-                } else {
-                    &mut next.pair.target
-                },
-                shift as usize,
-            );
-            next.units.start = next.units.start.wrapping_add_signed(offset);
-            next.units.end = next.units.end.wrapping_add_signed(offset);
+        self.move_gap(e.side, j + 1);
+        if offset != 0 {
+            for next in &mut self.windows[j + 1..] {
+                next.units.start = next.units.start.wrapping_add_signed(offset);
+                next.units.end = next.units.end.wrapping_add_signed(offset);
+            }
         }
         let w = &mut self.windows[j];
-        w.pair = pair;
+        if e.side == Source {
+            w.pair.source = pair.source;
+        } else {
+            w.pair.target = pair.target;
+        }
         w.units = units;
         w.cache = None;
+        self.gaps[e.side as usize].1 += shift;
         Some(j)
     }
 
     fn update(&mut self, d: &Document, i: usize, e: &Splice) -> Option<usize> {
         let j = self.windows.partition_point(|w| w.units.end <= i);
-        let w = self.windows.get(j)?;
-        w.anchor?;
-        if !w.units.contains(&i)
-            || w.pair.status != PairStatus::Ready
-            || w.pair.hard_cut
-            || j > 0 && self.windows[j - 1].units.end > w.units.start
+        let (w_units, w_anchored, w_status, w_hard_cut) = {
+            let w = self.windows.get(j)?;
+            (w.units.clone(), w.anchored, w.pair.status, w.pair.hard_cut)
+        };
+        if !w_anchored
+            || !w_units.contains(&i)
+            || w_status != PairStatus::Ready
+            || w_hard_cut
+            || j > 0 && self.windows[j - 1].units.end > w_units.start
             || self
                 .windows
                 .get(j + 1)
-                .is_some_and(|next| next.units.start < w.units.end)
+                .is_some_and(|next| next.units.start < w_units.end)
         {
             return None;
         }
@@ -382,7 +558,7 @@ impl ReviewTable {
         {
             return None;
         }
-        let mut p = w.pair(d);
+        let mut p = self.pair_at(j);
         let r = if e.side == Source {
             &mut p.source
         } else {
@@ -391,8 +567,8 @@ impl ReviewTable {
         r.end = r.end.checked_add_signed(shift)?;
         r.core_end = r.core_end.checked_add_signed(shift)?;
         // An insertion beyond trimmed padding can turn it into interior text.
-        if i == w.units.start && r.core_start != x
-            || i + 1 == w.units.end && r.core_end != y
+        if i == w_units.start && r.core_start != x
+            || i + 1 == w_units.end && r.core_end != y
             || r.core_end.checked_sub(r.core_start)? > self.limit
         {
             return None;
@@ -405,10 +581,19 @@ impl ReviewTable {
                     continue;
                 }
                 let left = &self.windows[k - 1];
-                if left.units.len() >= crate::formats::MAX_AUTO_ALIGNMENTS {
+                let right = &self.windows[k];
+                if left.pair.status != PairStatus::Ready
+                    || left.pair.hard_cut
+                    || right.pair.status != PairStatus::Ready
+                    || right.pair.hard_cut
+                    || left.units.len() >= crate::formats::MAX_AUTO_ALIGNMENTS
+                {
                     continue;
                 }
-                let first = self.windows[k].units.start;
+                if right.units.is_empty() {
+                    return None;
+                }
+                let first = right.units.start;
                 // A split row can contribute just its first fragment.
                 if self
                     .windows
@@ -417,7 +602,7 @@ impl ReviewTable {
                 {
                     return None;
                 }
-                let prev = left.pair(d);
+                let prev = if k - 1 == j { p } else { self.pair_at(k - 1) };
                 let next = d.at(first);
                 if core(&d.source, next.s)?[1] - prev.source.core_start <= self.limit
                     && core(&d.target, next.t?)?[1] - prev.target.core_start <= self.limit
@@ -426,17 +611,21 @@ impl ReviewTable {
                 }
             }
         }
+        self.move_gap(e.side, j + 1);
         let w = &mut self.windows[j];
-        let u = d.at(w.units.start);
-        w.anchor = Some([u.s[0], u.t?[0]]);
         w.edge_trust = Window::edge_trust(&d.units[w.units.clone()]);
-        w.pair = p;
+        if e.side == Source {
+            w.pair.source = p.source;
+        } else {
+            w.pair.target = p.target;
+        }
         w.cache = None;
+        self.gaps[e.side as usize].1 += shift;
         Some(j)
     }
 
     fn project(&mut self, d: &Document, i: usize) -> Result<&Projection> {
-        let p = self.windows[i].pair(d);
+        let p = self.pair_at(i);
         let w = &mut self.windows[p.index];
         if w.cache.is_none() {
             let a = [p.source.core_start, p.source.core_end];
@@ -510,7 +699,7 @@ impl ManuscriptSession {
             cuts: vec![],
         };
         for i in from..to {
-            let p = t.windows[i].pair(d);
+            let p = t.pair_at(i);
             let cached = t.project(d, i)?;
             out.pairs.push(p);
             if let Some(links) = &mut out.windows {
@@ -909,6 +1098,7 @@ mod tests {
         );
         assert_eq!(actual_keys, fresh.review_keys().unwrap());
         assert_eq!(actual_hashes, fresh.review_hashes(0, usize::MAX).unwrap());
+        PARTITIONS.with(|n| n.set(before_partitions));
     }
 
     #[test]
@@ -1139,5 +1329,338 @@ mod tests {
         }
         assert_eq!(PARTITIONS.with(|n| n.get()), 0);
         assert_review_matches_fresh(&mut s, 8);
+    }
+
+    #[test]
+    fn half_translated_with_omitted_untranslated_and_crossed_updates_incrementally() {
+        let source = "甲乙丙丁戊。\n\n跳过段落一。\n\n未译段落二。\n\n己庚辛壬癸。";
+        let target = "Alpha.\n\nOmega.";
+        let mut s = ManuscriptSession::reopen(
+            &"1".repeat(32),
+            source,
+            target,
+            Some(vec![
+                ([0, 6], Some([0, 6])),
+                ([8, 14], None),
+                ([16, 22], None),
+                ([24, 30], Some([8, 14])),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        s.request_json(
+            &json!({
+                "op": "align",
+                "action": "omit",
+                "pairs": [{"source": {"start": 8, "end": 14}, "target": null}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let slice = s.review_range(24, true, 0, usize::MAX).unwrap();
+        assert_eq!(slice.total, 4);
+        assert_eq!(slice.pairs[0].status, PairStatus::Ready);
+        assert_eq!(slice.pairs[1].status, PairStatus::Untranslated);
+        assert_eq!(slice.pairs[2].status, PairStatus::Untranslated);
+        assert_eq!(slice.pairs[3].status, PairStatus::Ready);
+
+        PARTITIONS.with(|n| n.set(0));
+        // 10 edits inside the translated window before omitted/untranslated segments.
+        for i in 0..5 {
+            let at = s.doc.at(0).t.unwrap()[0] + 2 + i;
+            let delta = s
+                .edit(Edit::text(Target, at, at, "x".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [0]);
+        }
+        for i in 0..5 {
+            let at = s.doc.at(0).s[0] + 2 + i;
+            let delta = s
+                .edit(Edit::text(Source, at, at, "新".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [0]);
+        }
+        // Shrink window 0 right before an Untranslated window (tests shift < 0 neighbour check).
+        let del_t = s.doc.at(0).t.unwrap()[0] + 2;
+        let delta = s
+            .edit(Edit::text(Target, del_t, del_t + 1, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(!delta.window_structural_change);
+        assert_eq!(delta.changed_windows, [0]);
+
+        // 10 edits inside the translated window after omitted/untranslated segments.
+        for i in 0..5 {
+            let at = s.doc.at(3).t.unwrap()[0] + 2 + i;
+            let delta = s
+                .edit(Edit::text(Target, at, at, "y".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [3]);
+        }
+        for i in 0..5 {
+            let at = s.doc.at(3).s[0] + 2 + i;
+            let delta = s
+                .edit(Edit::text(Source, at, at, "旧".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [3]);
+        }
+        let del_s = s.doc.at(3).s[0] + 2;
+        let delta = s
+            .edit(Edit::text(Source, del_s, del_s + 1, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(!delta.window_structural_change);
+        assert_eq!(delta.changed_windows, [3]);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s, 24);
+
+        // Undo & redo stay incremental and exact.
+        PARTITIONS.with(|n| n.set(0));
+        for _ in 0..4 {
+            let delta = s.undo().unwrap().review.unwrap();
+            assert!(!delta.window_structural_change);
+        }
+        for _ in 0..4 {
+            let delta = s.redo().unwrap().review.unwrap();
+            assert!(!delta.window_structural_change);
+        }
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s, 24);
+
+        // Crossed links + loose unpaired target gap alongside an uncrossed Ready window.
+        let crossed_src = "一二三\n\n四五六\n\n七八九\n\n十百千";
+        let crossed_tgt = "BBB\n\nAAA\n\nLOOSE\n\nCCC";
+        let mut sc = ManuscriptSession::reopen(
+            &"2".repeat(32),
+            crossed_src,
+            crossed_tgt,
+            Some(vec![
+                ([0, 3], Some([5, 8])),
+                ([5, 8], Some([0, 3])),
+                ([10, 13], None),
+                ([15, 18], Some([17, 20])),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        assert!(!sc.doc.target_index().ranks.is_empty());
+        let cslice = sc.review_range(24, true, 0, usize::MAX).unwrap();
+        let last = cslice.total - 1;
+        assert_eq!(cslice.pairs[last].status, PairStatus::Ready);
+
+        PARTITIONS.with(|n| n.set(0));
+        for i in 0..4 {
+            let at = sc.doc.at(3).t.unwrap()[0] + 1 + i;
+            let delta = sc
+                .edit(Edit::text(Target, at, at, "z".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [last]);
+        }
+        for i in 0..4 {
+            let at = sc.doc.at(3).s[0] + 1 + i;
+            let delta = sc
+                .edit(Edit::text(Source, at, at, "万".into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [last]);
+        }
+        let at = sc.doc.at(3).t.unwrap()[0] + 1;
+        let delta = sc
+            .edit(Edit::text(Target, at, at + 1, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(!delta.window_structural_change);
+        assert_eq!(delta.changed_windows, [last]);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut sc, 24);
+    }
+
+    #[test]
+    fn unpaired_end_of_paragraph_and_space_adjacent_typing_stays_incremental() {
+        // Part 1: Untranslated multi-paragraph manuscript (empty target).
+        let mut s =
+            ManuscriptSession::open(&"1".repeat(32), "甲乙丙丁\n\nHello world\n\n最后一段", "")
+                .unwrap();
+        assert_eq!(s.review_slice(0, usize::MAX).unwrap().total, 1);
+
+        PARTITIONS.with(|n| n.set(0));
+        // End of paragraph 0 (right before \n\n): CJK, space, word, backspace.
+        for (start, end, text) in [
+            (4, 4, "戊"),
+            (5, 5, " "),
+            (6, 6, "己"),
+            (6, 7, ""),
+            // Space-adjacent inside paragraph 1 ("Hello world" -> starts at 8).
+            (14, 14, "big "),
+            (18, 18, "rust"),
+            (21, 22, ""),
+        ] {
+            let delta = s
+                .edit(Edit::text(Source, start, end, text.into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [0]);
+            assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+            assert_review_matches_fresh(&mut s.fork(), SEGMENT_LIMIT);
+        }
+        // End of last paragraph (EOF): append Chinese, space, ASCII word, backspace.
+        for text in ["落", " ", "e", "n", "d"] {
+            let end = s.text_len(Source);
+            let delta = s
+                .edit(Edit::text(Source, end, end, text.into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [0]);
+            assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+            assert_review_matches_fresh(&mut s.fork(), SEGMENT_LIMIT);
+        }
+        let end = s.text_len(Source);
+        let delta = s
+            .edit(Edit::text(Source, end - 1, end, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(!delta.window_structural_change);
+        assert_eq!(delta.changed_windows, [0]);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+        assert_review_matches_fresh(&mut s.fork(), SEGMENT_LIMIT);
+
+        // Inserting \n\n at paragraph end must still trigger repartition.
+        PARTITIONS.with(|n| n.set(0));
+        let eof = s.text_len(Source);
+        s.edit(Edit::text(Source, eof, eof, "\n\n".into()), false)
+            .unwrap();
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+        assert_review_matches_fresh(&mut s, SEGMENT_LIMIT);
+
+        // Part 2: Unpaired bilingual multi-paragraph manuscript (3 Ready windows).
+        let limit = 30;
+        let src = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰\n\n一二三四五六七八九十甲乙丙丁戊\n\n春夏秋冬日月星辰风花雪月天地人";
+        let tgt = "Alpha beta gamma\n\nDelta epsilon eta\n\nTheta iota kappa";
+        let mut b = ManuscriptSession::open(&"2".repeat(32), src, tgt).unwrap();
+        assert_eq!(b.review_range(limit, true, 0, usize::MAX).unwrap().total, 3);
+
+        PARTITIONS.with(|n| n.set(0));
+        // End of paragraph 0 on Source (core_end == 15) and Target (core_end == 16):
+        // append chars, trailing space, next word, backspace, and interior space-adjacent edit.
+        for (side, start, end, text, win) in [
+            (Source, 15, 15, "巳", 0),
+            (Source, 16, 16, " ", 0),
+            (Source, 17, 17, "午", 0),
+            (Source, 17, 18, "", 0),
+            (Source, 16, 17, "", 0),
+            (Source, 15, 16, "", 0),
+            (Target, 16, 16, " ", 0),
+            (Target, 17, 17, "z", 0),
+            (Target, 6, 6, "x", 0),
+            (Target, 6, 7, "", 0),
+            (Target, 17, 18, "", 0),
+            (Target, 16, 17, "", 0),
+        ] {
+            let delta = b
+                .edit(Edit::text(side, start, end, text.into()), false)
+                .unwrap()
+                .review
+                .unwrap();
+            assert!(!delta.window_structural_change);
+            assert_eq!(delta.changed_windows, [win]);
+            assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+            assert_review_matches_fresh(&mut b.fork(), limit);
+        }
+        // End of last paragraph (EOF) on both sides.
+        for side in [Source, Target] {
+            for text in [" ", "X", "Y"] {
+                let end = b.text_len(side);
+                let delta = b
+                    .edit(Edit::text(side, end, end, text.into()), false)
+                    .unwrap()
+                    .review
+                    .unwrap();
+                assert!(!delta.window_structural_change);
+                assert_eq!(delta.changed_windows, [2]);
+                assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+                assert_review_matches_fresh(&mut b.fork(), limit);
+            }
+            for _ in 0..3 {
+                let end = b.text_len(side);
+                let delta = b
+                    .edit(Edit::text(side, end - 1, end, String::new()), false)
+                    .unwrap()
+                    .review
+                    .unwrap();
+                assert!(!delta.window_structural_change);
+                assert_eq!(delta.changed_windows, [2]);
+                assert_eq!(PARTITIONS.with(|n| n.get()), 0);
+                assert_review_matches_fresh(&mut b.fork(), limit);
+            }
+        }
+
+        // Inserting \n\n at end of paragraph 0 triggers repartition.
+        PARTITIONS.with(|n| n.set(0));
+        b.edit(Edit::text(Source, 15, 15, "\n\n".into()), false)
+            .unwrap();
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+        assert_review_matches_fresh(&mut b.fork(), limit);
+        b.undo().unwrap();
+
+        // Deleting an entire paragraph triggers repartition.
+        PARTITIONS.with(|n| n.set(0));
+        let deleted = b
+            .edit(Edit::text(Source, 17, 32, String::new()), false)
+            .unwrap()
+            .review
+            .unwrap();
+        assert!(deleted.window_structural_change);
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+        assert_review_matches_fresh(&mut b, limit);
+    }
+
+    #[test]
+    fn equal_length_space_replacement_merges_interior_paragraph_into_previous_window() {
+        let limit = 10;
+        let mut s =
+            ManuscriptSession::open(&"3".repeat(32), "123456\n\n789\n\nab", "1234\n\n78\n\nab")
+                .unwrap();
+        let before = s.review_range(limit, true, 0, usize::MAX).unwrap();
+        assert_eq!(before.total, 2);
+        assert_eq!(before.pairs[0].source.core_end, 6);
+
+        PARTITIONS.with(|n| n.set(0));
+        s.edit(Edit::text(Source, 10, 11, " ".into()), false)
+            .unwrap();
+        assert_eq!(PARTITIONS.with(|n| n.get()), 1);
+        let after = s.review_range(limit, true, 0, usize::MAX).unwrap();
+        assert_eq!(after.total, 2);
+        assert_eq!(after.pairs[0].source.core_end, 10);
+        assert_review_matches_fresh(&mut s, limit);
+
+        s.undo().unwrap();
+        assert_review_matches_fresh(&mut s, limit);
+        s.redo().unwrap();
+        assert_review_matches_fresh(&mut s, limit);
     }
 }
